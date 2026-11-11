@@ -1574,9 +1574,13 @@ DECISIONS 75.
   inside Hermes agent turns, which tethr never runs). `memory/notes.ts` is the one place a store plugs in.
 - **The always-loaded set** (Hermes MEMORY.md / USER.md, or the built-in files) is a curated part of the table
   (`notesService.curate`, serialized per store): past 85% of the store's size (`CORE_HIGH`), notes move out
-  until ~70% (`CORE_LOW`) in this order: never a pinned one while another can go, status-like first
-  (`isStatusLike`: money, ids, dates, "this week", live/paused), then the least recently saved or recalled.
-  Notes recalled `PROMOTE_AFTER_RECALLS` (3) times come back in when there's room. It writes the difference
+  until ~70% (`CORE_LOW`) in this order: never a pinned one while another can go, the most status-like first
+  (`statusScore`: one point per kind of moment signal, namely a live/paused state, "right now" words, "as of", a
+  deadline, a campaign/account id, a rate like $30/day; one off for a decision or rule such as "<name>'s call",
+  "must", a sentence starting "Don't"), then the least recently saved or recalled. **A date alone never counts**
+  (2026-11-10: tethr stamps notes "Mark's call (11/10)", so the old any-date rule flagged 11 of Mark's 12 notes
+  and curation fell back to oldest-first); a plain $ amount doesn't either. Notes scoring above 0 are
+  `isStatusLike`. Notes recalled `PROMOTE_AFTER_RECALLS` (3) times and not status-like come back in when there's room. It writes the difference
   through `changeMemory`, so Hermes's own scans still run on what enters the file. Curation never deletes.
 - **Saving never fails for space.** The `memory` tool, the Memory page and lessons go through `notesService`:
   add (screens: health, keys, instructions; a near-duplicate, word overlap ≥ 0.8, updates that note; an agent

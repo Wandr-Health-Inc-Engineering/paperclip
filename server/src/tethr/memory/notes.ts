@@ -27,10 +27,47 @@ export const DUPLICATE_OVERLAP = 0.8;
 export const TURN_NOTES = 6;
 export const TURN_NOTE_CHARS = 1500;
 
-/** Dates, money, ids, or words for a moment rather than a lasting fact. */
-const STATUS_LIKE =
-  /(\$\s?\d|\b\d{5,}\b|\b(19|20)\d\d\b|\b\d{1,2}\/\d{1,2}\b|\b(today|tomorrow|yesterday|this (week|month|quarter)|next (week|month)|currently|right now|as of|is live|went live|paused|launched|pending|in progress|on hold)\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d)/i;
-export const isStatusLike = (text: string): boolean => STATUS_LIKE.test(text);
+const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?";
+
+/**
+ * What marks a note as being about a moment. Each kind counts once. A date on its
+ * own isn't one: tethr stamps notes with when something was decided or found
+ * ("Mark's call (11/10)", "checked Nov 2026"), and a stamp doesn't make a decision
+ * go stale. A plain amount isn't one either (a lesson cites prices as evidence); a
+ * rate is, since a budget is a setting that changes.
+ */
+const MOMENT_SIGNALS: RegExp[] = [
+  // a live or paused state
+  /\b(?:is|are|was|went|now|already|still|go|goes|going) live\b|\blive (?:now|since)\b|\bbuilt (?:&|and) live\b|\b\d+ live\b|\b(?:paused|pausing|unpaused|resumed|pending|in progress|on hold|in review)\b/i,
+  // "right now" words
+  /\b(?:today|tonight|tomorrow|yesterday|currently|right now|at the moment|so far|(?<!up )to date|for now|this (?:week|month|quarter|year|season)|(?:next|last) (?:week|month|quarter)|(?:last|past) \d+ (?:days|weeks|months))\b/i,
+  // a snapshot
+  /\bas of\b/i,
+  // a deadline
+  new RegExp(`\\b(?:until|till|by|due|expires?|ends?|ending)\\s+(?:on\\s+)?(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}/\\d{1,2}|${MONTH}\\s+\\d)`, "i"),
+  // a campaign or account id
+  /\b\d{8,}\b|\bids?:?\s?#?\d{4,}\b/i,
+  // a rate: $30/day, $1,200 a month
+  /\$\s?\d[\d,.]*\s?k?\s?(?:\/\s?|per |a |an |each )(?:day|wk|week|mo|month|yr|year)\b/i,
+];
+
+/**
+ * A decision, preference or rule outlives the numbers in it. "Don't" and the like
+ * count only as an instruction that starts a sentence ("Don't build…"), not in a
+ * finding ("conversions don't match").
+ */
+const LASTING =
+  /\b[a-z]+['’]s call\b|\b(?:decided|decision|agreed|prefers|preference|must)\b|(?:^|[.;:!?]\s+|\(\s*)(?:don['’]t|do not|never|always)\b|^(?:rule|how we do it|not for us):/i;
+
+/**
+ * How much a note is about a moment rather than a lasting fact: one point per kind
+ * of moment signal, one off for a decision or rule. Above 0 it's status-like.
+ */
+export function statusScore(text: string): number {
+  const signals = MOMENT_SIGNALS.filter((re) => re.test(text)).length;
+  return signals - (LASTING.test(text) ? 1 : 0);
+}
+export const isStatusLike = (text: string): boolean => statusScore(text) > 0;
 
 const joinedLength = (texts: string[]): number => (texts.length ? texts.join(ENTRY_DELIMITER).length : 0);
 const freshness = (n: Pick<Note, "updatedAt" | "lastRecalledAt">): number => Math.max(n.updatedAt.getTime(), n.lastRecalledAt?.getTime() ?? 0);
@@ -40,8 +77,8 @@ type CoreCandidate = Pick<Note, "id" | "text" | "pinned" | "inCore" | "status" |
 /**
  * Which notes the always-loaded set should hold (pure). Keeps what's in it while
  * it fits; past `CORE_HIGH` of `limit`, moves out the least useful until it's
- * near `CORE_LOW`: never a pinned note while another can go, status-like before
- * lasting facts, the least recently saved or recalled first. With room to
+ * near `CORE_LOW`: never a pinned note while another can go, the most status-like
+ * first (`statusScore`), then the least recently saved or recalled. With room to
  * spare, notes recalled often come back in.
  */
 export function chooseCore(notes: CoreCandidate[], limit: number, prefer?: string): Set<string> {
@@ -51,9 +88,10 @@ export function chooseCore(notes: CoreCandidate[], limit: number, prefer?: strin
   const size = () => joinedLength([...set].map((id) => byId.get(id)!.text));
   const low = Math.floor(limit * CORE_LOW);
   if (size() > limit * CORE_HIGH) {
+    const score = new Map([...set].map((id) => [id, statusScore(byId.get(id)!.text)]));
     const order = [...set]
       .map((id) => byId.get(id)!)
-      .sort((a, b) => Number(a.pinned) - Number(b.pinned) || Number(isStatusLike(b.text)) - Number(isStatusLike(a.text)) || freshness(a) - freshness(b));
+      .sort((a, b) => Number(a.pinned) - Number(b.pinned) || score.get(b.id)! - score.get(a.id)! || freshness(a) - freshness(b));
     for (const n of order) {
       if (size() <= low) break;
       if (n.pinned && size() <= limit) break; // pinned notes go only when they alone don't fit

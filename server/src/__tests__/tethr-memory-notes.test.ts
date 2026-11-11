@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { createDb, tethrMemoryNotes } from "@paperclipai/db";
-import { chooseCore, isStatusLike, replaceOnce, CORE_HIGH, CORE_LOW, PROMOTE_AFTER_RECALLS } from "../tethr/memory/notes.ts";
+import { chooseCore, isStatusLike, replaceOnce, statusScore, CORE_HIGH, CORE_LOW, PROMOTE_AFTER_RECALLS } from "../tethr/memory/notes.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 // Memory without a ceiling (2026-11-10, Mark: "I don't want a cap like this. The
@@ -33,6 +33,43 @@ describe("the always-loaded set", () => {
     expect(isStatusLike("Paused the spring campaign on 11/10")).toBe(true);
     expect(isStatusLike("Wandr sells travel prescriptions through a licensed telehealth visit")).toBe(false);
     expect(isStatusLike("Mark prefers short answers with one recommendation")).toBe(false);
+  });
+
+  it("doesn't count a date stamp as status; live states, snapshots, deadlines, ids and rates count", () => {
+    // A date says when something was decided or found; it doesn't make the note stale.
+    expect(isStatusLike("Mark's call (11/10): stop trying to resume the 6 legacy campaigns; build one new campaign instead.")).toBe(false);
+    expect(isStatusLike("Wandr has a Google Ads account with real history (discovered Nov 10, 2026): 57 conversions, blended CPA $80.")).toBe(false);
+    expect(isStatusLike("Stripe charges before Aug 2026 mostly lack a customer_id, so clean counts start Aug 2026.")).toBe(false);
+    expect(isStatusLike("The catalog (checked Nov 2026) doesn't list UTI treatment. Don't build content for it.")).toBe(false);
+    expect(isStatusLike("Broad match produced single clicks of $13-26 vs $1-6 on phrase/exact.")).toBe(false);
+    expect(isStatusLike("Keep the blog up to date with destination angles")).toBe(false);
+    // About a moment.
+    expect(isStatusLike("5 live partner channels as of Nov 2026")).toBe(true);
+    expect(isStatusLike("Trying until 2026-12-09: embed telehealth in travel insurance plans")).toBe(true);
+    expect(isStatusLike("Mark approved a $1,200 a month test budget for Google search ads.")).toBe(true);
+    expect(isStatusLike("No partner kit has sold in the last 90 days")).toBe(true);
+    // A decision outweighs one number, not a live campaign; a finding's "don't" isn't a rule.
+    expect(isStatusLike("Mark's call: one campaign sharing the ~$1,200/mo budget")).toBe(false);
+    expect(statusScore("Built & live (11/10): campaign id 24459419164, $30/day")).toBe(3);
+    expect(statusScore("Built & live (11/10): campaign id 24459419164, $30/day. Mark's call: phrase match only")).toBe(2);
+    expect(statusScore("All campaigns paused; reported conversions don't match Stripe")).toBe(1);
+  });
+
+  it("moves the most status-like notes out first, so a dated decision stays", () => {
+    const filler = " " + "x".repeat(1200);
+    const notes = [
+      note("decision", `Mark's call (11/10): build one new campaign, not several.${filler}`, { daysAgo: 30 }),
+      note("snapshot", `5 live partner channels as of Nov 2026.${filler}`, { daysAgo: 1 }),
+      note("live", `Built & live (11/10): campaign 24459419164 at $30/day.${filler}`, { daysAgo: 0 }),
+      note("fact", `Wandr sells one-time paid visits.${filler}`, { daysAgo: 60 }),
+    ];
+    expect([...chooseCore(notes, 3600)].sort()).toEqual(["decision", "fact"]);
+    // And a dated decision recalled often earns its way back in.
+    const back = chooseCore(
+      [note("core", "A lasting fact"), note("dated", "Mark's call (11/10): phrase and exact match only", { inCore: false, recallCount: PROMOTE_AFTER_RECALLS, recalledDaysAgo: 0 })],
+      6000,
+    );
+    expect(back.has("dated")).toBe(true);
   });
 
   it("keeps what fits, moves status and stale notes out past 85%, never a pinned one, and lands near 70%", () => {
