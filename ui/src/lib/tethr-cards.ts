@@ -169,3 +169,35 @@ export function checklistQuestionText(title: string, step: number | null, messag
   const about = title.length > 120 ? `${title.slice(0, 120)}…` : title;
   return `About the checklist "${about}"${step !== null ? `, step ${step + 1}` : ""}: ${message}`;
 }
+
+/** How many things a card holds that wait on a person (approvals, questions, checklists). */
+export function waitingCount(needs: { approvals: unknown[]; questions: unknown[]; checklists?: unknown[] } | null | undefined): number {
+  if (!needs) return 0;
+  return needs.approvals.length + needs.questions.length + (needs.checklists?.length ?? 0);
+}
+
+/** "Mon, Nov 16, 9:00 am" in the viewer's own clock (the card says the zone in its words). */
+export function nextRunShort(iso: string, now: Date = new Date()): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const sameYear = at.getFullYear() === now.getFullYear();
+  const day = at.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+  const time = at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" AM", " am").replace(" PM", " pm");
+  return `${day}, ${time}`;
+}
+
+/**
+ * How often an agent runs, in a few words: "Mondays 9:00 am" (with `next`:
+ * "Mondays 9:00 am · next Mon, Nov 16, 9:00 am"), "Paused", or for one with no
+ * schedule "When tethr assigns it" (or its lead).
+ */
+export function cadenceWords(
+  agent: { paused?: boolean; leadTag?: string | null; schedule: { words: string; short?: string; nextRunAt?: string | null } | null },
+  opts: { next?: boolean; now?: Date } = {},
+): string {
+  if (agent.paused) return "Paused";
+  if (!agent.schedule) return `When ${agent.leadTag ?? "tethr"} assigns it`;
+  const every = agent.schedule.short ?? agent.schedule.words;
+  const next = opts.next && agent.schedule.nextRunAt ? nextRunShort(agent.schedule.nextRunAt, opts.now) : "";
+  return next ? `${every} · next ${next}` : every;
+}

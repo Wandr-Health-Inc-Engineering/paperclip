@@ -172,6 +172,8 @@ export const TETHR_NOTIFICATION_KINDS = [
   "inbox",
   "lesson",
   "decision",
+  // a growth map area earned an unlock (growth-map/levels.ts)
+  "level",
 ] as const;
 export type TethrNotificationKind = (typeof TETHR_NOTIFICATION_KINDS)[number];
 

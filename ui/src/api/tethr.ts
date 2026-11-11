@@ -178,6 +178,8 @@ export interface TethrChatRun extends TethrRouteRun {
   lesson?: TethrLesson | null;
   /** The learner's study card (in its chat, and "Sage learned" in the main chat). */
   study?: TethrStudy | null;
+  /** A card a person dismissed from the chat (left out of it; what it asked still waits in Needs you). */
+  dismissed?: boolean;
   /** Phase 27: questions this turn asked as cards with buttons. */
   questions?: TethrQuestion[];
   /** Phase 27: on an agent's newest report card, what it (and its sub-team) waits on a person for. */
@@ -674,7 +676,8 @@ export interface TethrTeamAgent {
   subTeam: string[];
   goal: { id: string; title: string | null } | null;
   connectors: string[];
-  schedule: { cron: string; brief: string; words: string } | null;
+  /** `short`: "Mondays 9:00 am". `nextRunAt`: when its schedule fires next (null while paused). */
+  schedule: { cron: string; brief: string; words: string; short?: string; nextRunAt?: string | null } | null;
   ownerRole: "tech" | "exec" | "growth";
   ownerName: string | null;
   maxRunsPerDay: number;
@@ -1291,6 +1294,9 @@ export const tethrApi = {
   },
   removeSideChat: (c: string, threadId: string) =>
     api.delete<{ removed: boolean }>(`/tethr/${c}/chats/${threadId}`),
+  /** Dismiss a card from the chat (an agent's report, "joined the team"…), or bring it back. */
+  dismissCard: (c: string, runId: string, dismissed: boolean) =>
+    api.post<{ dismissed: boolean }>(`/tethr/${c}/chats/cards/${runId}/dismiss`, { dismissed }),
   chatRuns: (c: string, threadId: string, limit = 40) =>
     api.get<TethrChatRun[]>(`/tethr/${c}/chats/${threadId}/runs?limit=${limit}`),
   /** Phase 18: send a message into a chat thread (runs as a turn of its Claude session). */

@@ -73,3 +73,8 @@ export function writeClosed(companyId: string, closed: Set<string>): void {
     // Private mode: it just won't be remembered.
   }
 }
+
+/** tethr itself (the chat brain, @tethr), which the sidebar draws with its own mark instead of a job icon. */
+export function isTethrAgent(agent: { adapterConfig?: Record<string, unknown> | null }): boolean {
+  return agent.adapterConfig?.agentTag === "@tethr";
+}

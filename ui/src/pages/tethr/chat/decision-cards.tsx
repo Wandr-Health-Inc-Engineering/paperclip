@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, ChevronDown, CornerUpLeft, Lock, MessageCircleQuestion, Pause, Plug, Send } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, Clock, CornerUpLeft, Lock, MessageCircleQuestion, Pause, Plug, Send } from "lucide-react";
 import { StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrChatOutput, type TethrQuestion } from "@/api/tethr";
 import { cardDetails, cardHeading, decidedLine, previewText } from "@/lib/tethr-cards";
@@ -18,7 +18,8 @@ import { enterSends } from "@/lib/tethr-composer";
 // Used in the chat and on the Needs you page. What a card says it wants comes
 // from lib/tethr-cards.ts, so it reads the same everywhere.
 
-const CARD = "tethr-glass flex max-w-2xl flex-col gap-2.5 p-4";
+// 42rem in the chat; a page that wants its cards full width sets --tethr-card-max (the Needs you page does).
+const CARD = "tethr-glass flex max-w-[var(--tethr-card-max,42rem)] flex-col gap-2.5 p-4";
 const PRIMARY = "tethr-btn tethr-btn-primary h-8 px-4 text-[12.5px]";
 const GHOST = "tethr-btn tethr-btn-ghost h-8 px-3.5 text-[12.5px]";
 const GLASS = "tethr-btn tethr-btn-glass h-8 px-3.5 text-[12.5px]";
@@ -88,6 +89,10 @@ export function ApprovalCard({ output, companyId, threadId, from }: { output: Te
   const details = useMemo(() => cardDetails(output.body), [output.body]);
   // An agent that would start out waiting on a connection says so on the card itself.
   const missing = details?.rows.find(([label, value]) => label === "Needs" && /not connected/.test(value))?.[1] ?? null;
+  // A new agent's card says when it would run and what it does first, without opening Details
+  // (Mark, 2026-11-10: "I don't know if it's running daily, hourly or what's happening").
+  const runs = output.kind === "team_agent" ? (details?.rows.find(([label]) => label === "Runs")?.[1] ?? null) : null;
+  const firstTask = output.kind === "team_agent" ? (details?.blocks.find((b) => b.heading === "First task")?.text.split("\n")[0]?.trim() ?? null) : null;
   const isAction = output.kind === "external_action";
   const actionBody = isAction ? output.body.split("\n").slice(2).join("\n").trim() : "";
   if (done && (output.status === "gated" || output.status === "changes_requested")) return <DoneCard label={done} />;
@@ -111,6 +116,14 @@ export function ApprovalCard({ output, companyId, threadId, from }: { output: Te
         <CardDetailsView body={output.body} details={details} />
       ) : snippet ? (
         <p className="line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">{snippet}</p>
+      ) : null}
+      {runs && !open ? (
+        <p className="flex items-start gap-2 text-[12.5px] leading-relaxed">
+          <Clock className="mt-[0.2em] h-3.5 w-3.5 shrink-0 tethr-text-3" />
+          <span>
+            Runs {runs}.{firstTask ? ` First, right after you approve: ${firstTask}.` : " Nothing runs until you approve."}
+          </span>
+        </p>
       ) : null}
       {missing && !open ? (
         <p className="flex items-start gap-2 text-[12.5px] leading-relaxed">
@@ -355,7 +368,7 @@ export function QuestionCard({ question, companyId, from }: { question: TethrQue
   if (question.status === "open" && question.connection) return <ConnectionCard question={question} connection={question.connection.key} companyId={companyId} from={from} />;
   if (question.status !== "open") {
     return (
-      <div className="flex min-w-0 max-w-2xl flex-col gap-1 text-[12.5px]">
+      <div className="flex min-w-0 max-w-[var(--tethr-card-max,42rem)] flex-col gap-1 text-[12.5px]">
         <span className="flex min-w-0 items-center gap-2">
           <Check className="h-3.5 w-3.5 shrink-0 tethr-text-3" />
           <span className="shrink-0 font-medium">{answeredWords(question)}</span>

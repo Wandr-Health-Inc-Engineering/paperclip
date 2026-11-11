@@ -19,6 +19,7 @@ describe("tethr team in the chat", () => {
     expect(agentStatusWords({ ...base, running: true, waitingOnYou: 1, waitingFor: ["Google Ads"] })).toBe("Waiting for Google Ads");
     expect(agentStatusWords({ ...base, running: true })).toBe("Working now");
     expect(agentStatusWords({ ...base, schedule: { cron: "0 9 * * 1", brief: "x", words: "every Monday at 9:00 am" } })).toBe("Runs every Monday at 9:00 am");
+    expect(agentStatusWords({ ...base, schedule: { cron: "0 9 * * 1", brief: "x", words: "every Monday at 9:00 am (America/Los_Angeles)", short: "Mondays 9:00 am" } })).toBe("Runs Mondays 9:00 am");
     expect(agentStatusWords(base)).toBe("Works when tethr assigns it");
     expect(agentStatusWords({ ...base, leadTag: "@paid-search" })).toBe("Works when @paid-search assigns it");
   });

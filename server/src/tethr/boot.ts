@@ -51,6 +51,9 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // Phase 26.3: tethr's Inbox (the Drive's 00 Inbox folder), once a minute.
   const { startInboxWatcher } = await import("./inbox/pipeline.js");
   startInboxWatcher(db);
+  // Growth map level-ups: a bell notification, and Growth map marked in the sidebar.
+  const { startLevelWatch } = await import("./growth-map/levels.js");
+  startLevelWatch(db);
 }
 
 /**

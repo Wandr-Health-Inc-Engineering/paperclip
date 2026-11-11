@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardDetails, cardHeading, checklistProgress, checklistQuestionText, decidedLine } from "./tethr-cards";
+import { cadenceWords, cardDetails, cardHeading, checklistProgress, checklistQuestionText, decidedLine, nextRunShort, waitingCount } from "./tethr-cards";
 
 const AGENT_BODY = `Paid Ads (@paid-ads): Paid acquisition lead
 Mission: Owns paid search for new customers.
@@ -101,5 +101,29 @@ describe("checklists", () => {
   it("says which checklist, and which step, a question is about", () => {
     expect(checklistQuestionText("Launch the campaign", 1, "Where's the budget setting?")).toBe('About the checklist "Launch the campaign", step 2: Where\'s the budget setting?');
     expect(checklistQuestionText("x".repeat(130), null, "Hi")).toBe(`About the checklist "${"x".repeat(120)}…": Hi`);
+  });
+});
+
+describe("how often an agent runs", () => {
+  const schedule = { words: "every Monday at 9:00 am (America/Los_Angeles)", short: "Mondays 9:00 am", nextRunAt: "2026-11-16T17:00:00.000Z" };
+  it("says the cadence in a few words, and the next run when asked", () => {
+    expect(cadenceWords({ schedule })).toBe("Mondays 9:00 am");
+    const next = cadenceWords({ schedule }, { next: true, now: new Date("2026-11-10T12:00:00Z") });
+    expect(next.startsWith("Mondays 9:00 am · next Mon, Nov 16, ")).toBe(true);
+    expect(cadenceWords({ schedule: { ...schedule, short: undefined } })).toBe(schedule.words);
+    expect(cadenceWords({ schedule: null })).toBe("When tethr assigns it");
+    expect(cadenceWords({ schedule: null, leadTag: "@paid-ads" })).toBe("When @paid-ads assigns it");
+    expect(cadenceWords({ schedule, paused: true })).toBe("Paused");
+  });
+
+  it("adds the year only when the next run is in another one", () => {
+    expect(nextRunShort("2027-01-04T17:00:00.000Z", new Date("2026-11-10T12:00:00Z"))).toMatch(/2027/);
+    expect(nextRunShort("not a date")).toBe("");
+  });
+
+  it("counts what a card holds that waits on a person", () => {
+    expect(waitingCount(null)).toBe(0);
+    expect(waitingCount({ approvals: [1], questions: [1, 2], checklists: [1] })).toBe(4);
+    expect(waitingCount({ approvals: [], questions: [] })).toBe(0);
   });
 });

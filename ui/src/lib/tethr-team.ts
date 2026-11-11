@@ -20,7 +20,7 @@ export function agentStatusWords(
   if (agent.waitingOnYou > 0) return agent.waitingOnYou === 1 ? "Needs you" : `${agent.waitingOnYou} need you`;
   if (agent.running) return "Working now";
   if (agent.paused) return "Paused";
-  return agent.schedule ? `Runs ${agent.schedule.words}` : `Works when ${agent.leadTag ?? "tethr"} assigns it`;
+  return agent.schedule ? `Runs ${agent.schedule.short ?? agent.schedule.words}` : `Works when ${agent.leadTag ?? "tethr"} assigns it`;
 }
 
 export function dollars(cents: number): string {

@@ -12,6 +12,7 @@ import { sortIntoArea } from "../tethr/growth-map/sort.ts";
 import { exploreBrief, growthMapContextText, growthMapToolText } from "../tethr/growth-map/text.ts";
 import { companyDomain, growthMap } from "../tethr/growth-map/evidence.ts";
 import { getMapState } from "../tethr/growth-map/store.ts";
+import { levelUpNotice, newUnlocks } from "../tethr/growth-map/levels.ts";
 import { runTethrTool } from "../tethr/assistant/tethr-tools.ts";
 import { classify, decide } from "../tethr/assistant/policy.ts";
 import { ensureWorkspace } from "../tethr/assistant/workspace.ts";
@@ -293,6 +294,53 @@ describe("tethr growth map — unlocks from evidence", () => {
   it("reads the company's website from the addresses inside the company", () => {
     expect(companyDomain({ ...DEFAULT_INTEGRATIONS, internalAddresses: ["gmail.com", "acme.com"] })).toBe("acme.com");
     expect(companyDomain({ ...DEFAULT_INTEGRATIONS, internalAddresses: ["mark@gmail.com"] })).toBeNull();
+  });
+});
+
+describe("tethr growth map — level-ups", () => {
+  it("records where things stand on the first check, then announces each new unlock once", () => {
+    const start = computeGrowthMap(evidence({ notes: seoNotes }), NOW);
+    const first = newUnlocks(start, undefined);
+    expect(first.ups).toEqual([]); // no backlog announced
+    expect(first.next.seo).toEqual(["informed"]);
+
+    const later = computeGrowthMap(masteredSeo(), NOW);
+    const { ups, next } = newUnlocks(later, first.next);
+    const seo = ups.filter((u) => u.area === "seo");
+    expect(seo.map((u) => u.unlock).sort()).toEqual(["Aimed", "Equipped", "Mapped", "Proven", "Staffed"].sort());
+    expect(seo.every((u) => u.level === 6)).toBe(true);
+    // Google Ads connected equips Paid ads too: announced under its own area.
+    expect(ups.find((u) => u.area === "paid_ads")?.unlock).toBe("Equipped");
+    // Lost and earned again: quiet.
+    expect(newUnlocks(start, next).ups).toEqual([]);
+    expect(newUnlocks(later, newUnlocks(start, next).next).ups).toEqual([]);
+  });
+
+  it("never announces a hidden area's unlocks", () => {
+    const hidden = computeGrowthMap(masteredSeo({ state: { ...masteredSeo().state, hidden: ["seo"] } }), NOW);
+    const before = newUnlocks(computeGrowthMap(evidence(), NOW), undefined).next;
+    const { ups, next } = newUnlocks(hidden, before);
+    expect(ups.filter((u) => u.area === "seo")).toEqual([]);
+    expect(next.seo?.length).toBe(6);
+  });
+
+  it("says what leveled up, and links to it", () => {
+    const company = { name: "Acme", level: 14, max: 72 };
+    const one = levelUpNotice([{ area: "seo", name: "Search (SEO)", unlock: "Equipped", detail: "Google Ads is connected.", level: 2, levelName: "Charted" }], company);
+    expect(one).toEqual({
+      title: "Search (SEO) leveled up: Equipped",
+      body: "Google Ads is connected. Search (SEO) is level 2, Charted. Company level 14 of 72.",
+      href: "/growth-map?area=seo",
+    });
+    const two = levelUpNotice(
+      [
+        { area: "seo", name: "Search (SEO)", unlock: "Equipped", detail: "x", level: 2, levelName: "Charted" },
+        { area: "paid_ads", name: "Paid ads", unlock: "Aimed", detail: "y", level: 1, levelName: "Explored" },
+      ],
+      company,
+    );
+    expect(two).toMatchObject({ title: "2 growth areas leveled up", href: "/growth-map" });
+    expect(two.body).toBe("Search (SEO): Equipped. Paid ads: Aimed. Company level 14 of 72.");
   });
 });
 

@@ -89,7 +89,8 @@ export function TethrQueue() {
   if (isLoading) return <PageSkeleton variant="approvals" />;
 
   return (
-    <div className="space-y-5">
+    // One centred column (Mark, 2026-11-10: "not centered or not wide enough"); the cards fill it.
+    <div className="mx-auto w-full max-w-4xl space-y-5 [--tethr-card-max:none]">
       <div className="flex flex-wrap items-center gap-3">
         <PillTabs
           value={tab}

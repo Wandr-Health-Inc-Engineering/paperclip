@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Lock, TrendingUp } from "lucide-react";
+import { ArrowRight, CircleDot, Lock, Repeat, Target, TrendingUp } from "lucide-react";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { MonoTag, StatusDot, formatRelative, type StatusTone } from "@/components/tethr/primitives";
 import { Scorecard } from "@/components/tethr/Scorecard";
@@ -134,6 +134,13 @@ function Stat({ label, value, tone, sub, to }: { label: string; value: string; t
   );
 }
 
+/** The pages behind growth work: goals, every task, every schedule (routines). */
+const WORK_LINKS = [
+  { to: "/goals", label: "Goals", icon: Target },
+  { to: "/issues", label: "All tasks", icon: CircleDot },
+  { to: "/routines", label: "Schedules", icon: Repeat },
+] as const;
+
 export function TethrGrowth() {
   const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
@@ -157,7 +164,18 @@ export function TethrGrowth() {
 
   return (
     <div className="space-y-8">
-      <Scorecard companyId={selectedCompanyId!} />
+      <div className="space-y-3">
+        {/* What used to be the sidebar's "Work" section lives here now (Mark, 2026-11-10). */}
+        <nav aria-label="Growth work" className="flex flex-wrap justify-end gap-2">
+          {WORK_LINKS.map(({ to, label, icon: Icon }) => (
+            <Link key={to} to={to} className="tethr-btn tethr-btn-glass h-8 px-3.5 text-[12.5px]">
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </Link>
+          ))}
+        </nav>
+        <Scorecard companyId={selectedCompanyId!} />
+      </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-tethr-stagger>
         <Stat

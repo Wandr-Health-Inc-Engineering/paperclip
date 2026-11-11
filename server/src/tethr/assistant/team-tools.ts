@@ -9,7 +9,7 @@ import { orgService } from "../org.js";
 import { getRoster } from "../overseers.js";
 import { getSetup } from "../setup.js";
 import { findConnection, needResolver } from "../connections.js";
-import { announceNewAgent } from "../team-report.js";
+import { announceNewAgent, postJoinedCard } from "../team-report.js";
 import { taskIssueForRun } from "../team-run.js";
 import {
   goalLine,
@@ -334,7 +334,9 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
       const agent = await team.create(ctx.companyId, spec, { via: "auto", agentId: lead?.agentId ?? router?.agent.id ?? null }, { lead });
       await announceNewAgent(ctx.db, ctx.companyId, agent, why);
       const { openNeedCards } = await import("../team-needs.js");
-      await openNeedCards(ctx.db, ctx.companyId, await team.unmetNeeds(ctx.companyId, agent), ctx.runId ?? null);
+      const unmet = await team.unmetNeeds(ctx.companyId, agent);
+      await openNeedCards(ctx.db, ctx.companyId, unmet, ctx.runId ?? null);
+      await postJoinedCard(ctx.db, ctx.companyId, agent, { firstTask: unmet.length ? null : (spec.firstTask?.title ?? null), waitingFor: [...new Set(unmet.map((n) => n.key))] });
       return {
         text: [
           `Created ${agent.tag} (${agent.name}, ${agent.title})${forTeam}. It's live${agent.schedule ? ` and runs ${scheduleWords(agent.schedule.cron, tz)}` : ""}.`,
@@ -345,7 +347,7 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
             : spec.firstTask
               ? `Its first task, "${spec.firstTask.title}", has started; the report will come back to ${lead?.tag ?? "you"}.`
               : "Give it work with assign_task.",
-          lead ? "" : "Tell the person what you created and why.",
+          lead ? "" : "Tell the person what you created and why (a card under your reply already says when it runs).",
         ]
           .filter(Boolean)
           .join(" "),

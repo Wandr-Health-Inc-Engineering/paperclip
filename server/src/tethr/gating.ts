@@ -721,7 +721,9 @@ export function gatingService(db: Db) {
           : spec.firstTask
             ? ` Its first task, "${spec.firstTask.title}", has started; the report will come back to ${lead ? lead.tag : "you"}.`
             : " Give it work with assign_task.";
-        note = `Approved: ${agent.tag} (${agent.name}) is on ${lead ? `${lead.tag}'s team` : "the team"}${agent.schedule ? ` and runs ${scheduleWords(agent.schedule.cron)}` : ""}.${goal}${start}`;
+        note = `Approved: ${agent.tag} (${agent.name}) is on ${lead ? `${lead.tag}'s team` : "the team"}${agent.schedule ? ` and runs ${scheduleWords(agent.schedule.cron)}` : ""}.${goal}${start} The person has a "joined the team" card saying when it runs; don't repeat it.`;
+        const { postJoinedCard } = await import("./team-report.js");
+        await postJoinedCard(db, companyId, agent, { firstTask: unmet.length ? null : (spec.firstTask?.title ?? null), waitingFor: [...new Set(unmet.map((n) => n.key))] });
         if (lead) noteThread = lead.threadId;
         // A lead whose new sub-agent has no first task is woken to hand it one,
         // so approving it starts the work instead of waiting for the schedule.

@@ -15,7 +15,7 @@ import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { getRoster } from "../tethr/overseers.js";
 import { getSetup } from "../tethr/setup.js";
 import { AGENT_REPORT_SOURCE } from "../tethr/team-report.js";
-import { scheduleWords, TEAM_LIMITS, TeamInputError, teamProposalBrief, validateConnectors } from "../tethr/team-spec.js";
+import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposalBrief, validateConnectors } from "../tethr/team-spec.js";
 import { describePatch, teamConnectorLabels, teamService, type TeamAgent, type TeamPatch } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { requirePerson } from "./tethr-people.js";
@@ -75,7 +75,9 @@ export function tethrTeamRoutes(db: Db): Router {
           subTeam: agents.filter((s) => s.leadTag === a.tag).map((s) => s.tag),
           goal: a.goalId ? { id: a.goalId, title: a.goalTitle } : null,
           connectors: a.connectors,
-          schedule: a.schedule ? { ...a.schedule, words: scheduleWords(a.schedule.cron, tz) } : null,
+          schedule: a.schedule
+            ? { ...a.schedule, words: scheduleWords(a.schedule.cron, tz), short: scheduleShort(a.schedule.cron), nextRunAt: (await team.nextRunAt(a))?.toISOString() ?? null }
+            : null,
           ownerRole: a.ownerRole,
           ownerName: roster[a.ownerRole]?.name || null,
           maxRunsPerDay: a.maxRunsPerDay,

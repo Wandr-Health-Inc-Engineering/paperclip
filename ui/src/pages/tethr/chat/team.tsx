@@ -4,6 +4,7 @@ import { ChevronRight, Pause, Play, Settings2, Users } from "lucide-react";
 import { AgentGlyph, StatusDot } from "@/components/tethr/primitives";
 import { tethrApi, tethrKeys, type TethrTeamAgent } from "@/api/tethr";
 import { readClosed, writeClosed } from "@/lib/tethr-agent-tree";
+import { nextRunShort } from "@/lib/tethr-cards";
 import { agentStatusWords, agentTone, dollars, orderTeam } from "@/lib/tethr-team";
 import { cn } from "@/lib/utils";
 
@@ -127,7 +128,15 @@ export function AgentAbout({ agent, companyId, onOpenSettings }: { agent: TethrT
           </>
         ) : null}
         <dt className="tethr-text-3">Runs</dt>
-        <dd>{agent.schedule ? agent.schedule.words : `When ${agent.leadTag ?? "tethr"} assigns it work`}</dd>
+        <dd>
+          {agent.schedule ? `${agent.schedule.words}, and when ${agent.leadTag ?? "tethr"} assigns it work` : `Only when ${agent.leadTag ?? "tethr"} assigns it work (no schedule)`}
+        </dd>
+        {agent.schedule?.nextRunAt && !agent.paused ? (
+          <>
+            <dt className="tethr-text-3">Next run</dt>
+            <dd>{nextRunShort(agent.schedule.nextRunAt)}</dd>
+          </>
+        ) : null}
         <dt className="tethr-text-3">Reports to</dt>
         <dd>{agent.leadTag ? `${agent.leadTag}, its lead` : `${agent.ownerName ?? agent.ownerRole} on Slack, and to tethr`}</dd>
         {agent.lead ? (

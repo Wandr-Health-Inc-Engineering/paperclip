@@ -4,7 +4,7 @@ import { tethrApi, tethrKeys, type TethrChatRun } from "@/api/tethr";
 import { seenInChat } from "@/lib/tethr-notify-seen";
 
 /** True while the page is in front (not a background tab or a hidden app window). */
-function usePageVisible(): boolean {
+export function usePageVisible(): boolean {
   const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
   useEffect(() => {
     const update = () => setVisible(document.visibilityState === "visible");

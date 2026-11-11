@@ -24,7 +24,10 @@ import {
   agentDenyRules,
   agentTaskText,
   agentToolRefusal,
+  joinedText,
+  nextRunWords,
   reportBody,
+  scheduleShort,
   scheduleWords,
   splitSlackSummary,
   TeamInputError,
@@ -70,6 +73,25 @@ describe("tethr team — the spec, in words", () => {
     expect(bad({ connectors: ["Fax machine"] })).toThrow(/Unknown connector/);
     expect(bad({ budget_usd: 500 })).toThrow(/between 1 and 50/);
     expect(bad({ instructions: "x".repeat(4_001) })).toThrow(TeamInputError);
+  });
+
+  it("says schedules in a few words, and when the next run is", () => {
+    expect(scheduleShort("0 9 * * 1")).toBe("Mondays 9:00 am");
+    expect(scheduleShort("30 14 * * 1-5")).toBe("weekdays 2:30 pm");
+    expect(scheduleShort("0 8 * * *")).toBe("daily 8:00 am");
+    expect(scheduleShort("0 9 * * 1,3,5")).toBe("Mon, Wed, Fri 9:00 am");
+    expect(scheduleShort("0 9 1 * *")).toBe("monthly, day 1, 9:00 am");
+    expect(scheduleShort("15 * * * *")).toBe("hourly at :15");
+    expect(scheduleShort("0 9 * 6 *")).toBe("on a schedule");
+    const monday = new Date("2026-11-16T17:00:00Z");
+    expect(nextRunWords(monday, "America/Los_Angeles")).toBe("Monday, Nov 16 at 9:00 am");
+    expect(nextRunWords(monday, "Not/AZone")).toBe("Monday, Nov 16 at 5:00 pm");
+    const base = { mission: "Checks prices.", maxRunsPerDay: 4, budgetMonthlyCents: 1500 };
+    expect(joinedText({ ...base, schedule: null, leadTag: "@paid-ads" }, { waitingFor: ["Google Ads"] })).toMatch(
+      /^It has no schedule: it works only when @paid-ads hands it a task\. It's waiting for Google Ads: nothing runs until that's connected or you say to carry on without it\. It reports to @paid-ads, which reports here\./,
+    );
+    expect(joinedText({ ...base, schedule: { cron: "0 9 * * 1", brief: "Weekly." }, leadTag: null })).toContain("Nothing has started yet: its first run is the next one on its schedule.");
+    expect(joinedText({ ...base, schedule: null, leadTag: null })).toContain("Limits: up to 4 runs a day, $15 a month (hard stop).");
   });
 
   it("says schedules in plain words", () => {
@@ -217,6 +239,14 @@ describePg("tethr team — agents that work in their own chats and report back",
     const [trigger] = await db.select().from(routineTriggers).where(eq(routineTriggers.routineId, routine.id));
     expect(trigger).toMatchObject({ cronExpression: "0 9 * * 1", enabled: true });
     expect((await takeNotes(companyId, companyId)).some((n) => n.startsWith("Approved: @price-scout (Price Scout) is on the team"))).toBe(true);
+    // A "joined the team" card in the main chat says when it runs, when next, and what happens first.
+    const [joined] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, companyId), eq(tethrRouteRuns.sourceKey, "tethr-agent-joined")));
+    expect(joined).toMatchObject({ requestText: "@price-scout joined the team", agentId: scout.agentId, status: "done" });
+    expect(joined.resultText).toMatch(
+      /^It runs every Monday at 9:00 am( \([^)]+\))?, next on Monday, [A-Z][a-z]{2} \d+ at 9:00 am, and whenever tethr hands it work\. Its first task, "Baseline the competitors' prices", has started\. Its reports land here/,
+    );
+    expect(joined.resultText).toContain("What it does: Tracks what competitors charge");
+    expect(await teamService(db).nextRunAt(scout)).toBeInstanceOf(Date);
 
     // The first task: core wakes the agent, it works in its own chat, the task closes.
     const [first] = await db.select().from(issues).where(and(eq(issues.assigneeAgentId, scout.agentId), eq(issues.originId, "tethr:team")));
@@ -288,6 +318,9 @@ describePg("tethr team — agents that work in their own chats and report back",
       budget_usd: 20,
     });
     expect(made.text).toMatch(/^Created @review-digest/);
+    // Made on its own, it still gets a "joined" card: no schedule, so it works only when handed a task.
+    const [joined] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.sourceKey, "tethr-agent-joined"), eq(tethrRouteRuns.requestText, "@review-digest joined the team")));
+    expect(joined.resultText).toMatch(/^It has no schedule: it works only when tethr hands it a task\. Nothing has started yet\./);
     // $15 + $20 already committed; another $10 would pass $40.
     const over = await tool("create_agent", {
       name: "Ad Watch",

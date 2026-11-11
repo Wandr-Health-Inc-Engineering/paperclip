@@ -399,6 +399,70 @@ export function scheduleWords(cron: string, timezone?: string): string {
   return `on the schedule "${cron}"${zone}`;
 }
 
+const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** "0 9 * * 1" → "Mondays 9:00 am": the schedule in a few words, for a card's header or a list row. */
+export function scheduleShort(cron: string): string {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return "on a schedule";
+  const [m, h, dom, mon, dow] = parts as [string, string, string, string, string];
+  if (!/^\d+$/.test(m) || mon !== "*") return "on a schedule";
+  if (h === "*" && dom === "*" && dow === "*") return `hourly at :${String(Number(m)).padStart(2, "0")}`;
+  if (!/^\d+$/.test(h)) return "on a schedule";
+  const at = clock(Number(h), Number(m));
+  if (dom === "*" && dow === "*") return `daily ${at}`;
+  if (dom === "*" && (dow === "1-5" || dow === "MON-FRI")) return `weekdays ${at}`;
+  if (dom === "*" && /^[0-7]$/.test(dow)) return `${DAY_NAMES[Number(dow) % 7]}s ${at}`;
+  if (dom === "*" && /^[0-7](,[0-7])+$/.test(dow)) return `${dow.split(",").map((d) => SHORT_DAYS[Number(d) % 7]).join(", ")} ${at}`;
+  if (/^\d+$/.test(dom) && dow === "*") return `monthly, day ${dom}, ${at}`;
+  return "on a schedule";
+}
+
+/** "Monday, Nov 16 at 9:00 am", in the company's time zone (UTC when it has none or it isn't a real zone). */
+export function nextRunWords(at: Date, timezone?: string): string {
+  const fmt = (timeZone: string) =>
+    `${new Intl.DateTimeFormat("en-US", { timeZone, weekday: "long", month: "short", day: "numeric" }).format(at)} at ${new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" })
+      .format(at)
+      .replace(" AM", " am")
+      .replace(" PM", " pm")}`;
+  try {
+    return fmt(timezone || "UTC");
+  } catch {
+    return fmt("UTC");
+  }
+}
+
+/**
+ * The "joined your team" card (Mark, 2026-11-10: "When the agents were set up it
+ * didn't give me any context… I don't know if it's running daily, hourly or
+ * what's happening"). First paragraph: when it runs and when next, what happens
+ * first, where its reports land. Then what it does and its limits.
+ */
+export function joinedText(
+  agent: { mission: string; schedule: TeamSchedule | null; leadTag: string | null; maxRunsPerDay: number; budgetMonthlyCents: number },
+  opts: { timezone?: string; nextRunAt?: Date | null; firstTask?: string | null; waitingFor?: string[] } = {},
+): string {
+  const boss = agent.leadTag ?? "tethr";
+  const when = agent.schedule
+    ? `It runs ${scheduleWords(agent.schedule.cron, opts.timezone)}${opts.nextRunAt ? `, next on ${nextRunWords(opts.nextRunAt, opts.timezone)}` : ""}, and whenever ${boss} hands it work.`
+    : `It has no schedule: it works only when ${boss} hands it a task.`;
+  const first = opts.waitingFor?.length
+    ? `It's waiting for ${listWords(opts.waitingFor)}: nothing runs until that's connected or you say to carry on without it.`
+    : opts.firstTask
+      ? `Its first task, "${opts.firstTask}", has started.`
+      : agent.leadTag
+        ? `Nothing has started yet: ${agent.leadTag} hands it its first task.`
+        : agent.schedule
+          ? "Nothing has started yet: its first run is the next one on its schedule."
+          : "Nothing has started yet.";
+  const reports = agent.leadTag ? `It reports to ${agent.leadTag}, which reports here.` : "Its reports land here, with a heads-up on Slack.";
+  return [
+    `${when} ${first} ${reports}`,
+    `What it does: ${agent.mission}`,
+    `Limits: up to ${agent.maxRunsPerDay} runs a day, $${Math.round(agent.budgetMonthlyCents / 100)} a month (hard stop). Change any of it from its avatar, under Settings.`,
+  ].join("\n\n");
+}
+
 // ---- what people and agents read ------------------------------------------------
 
 /** One line for a goal: "Moves: Revenue" or "New goal: … (saved when you approve)". */

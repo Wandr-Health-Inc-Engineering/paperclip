@@ -29,7 +29,8 @@ import {
   type AgentSidebarSortMode,
   writeAgentSortMode,
 } from "../lib/agent-order";
-import { agentTree, descendantCount, nodeHolds, readClosed, writeClosed, type AgentNode } from "../lib/tethr-agent-tree";
+import { agentTree, descendantCount, isTethrAgent, nodeHolds, readClosed, writeClosed, type AgentNode } from "../lib/tethr-agent-tree";
+import { Nebula } from "./tethr/Nebula";
 import { AgentIcon } from "./AgentIconPicker";
 import { BudgetSidebarMarker } from "./BudgetSidebarMarker";
 import { SidebarSection, type SidebarSectionRadioChoice } from "./SidebarSection";
@@ -134,7 +135,7 @@ function SidebarAgentItem({
             : "text-foreground/80 hover:bg-accent/50 hover:text-foreground"
         )}
       >
-        <AgentIcon icon={agent.icon} className="shrink-0 h-3.5 w-3.5 text-muted-foreground" />
+        {isTethrAgent(agent) ? <Nebula still className="shrink-0 text-[14px] text-foreground/80" /> : <AgentIcon icon={agent.icon} className="shrink-0 h-3.5 w-3.5 text-muted-foreground" />}
         <span className="flex-1 truncate">{agent.name}</span>
         {(agent.pauseReason === "budget" || runCount > 0) && (
           <span className="ml-auto flex items-center gap-1.5 shrink-0">

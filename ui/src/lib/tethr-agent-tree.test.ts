@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentTree, descendantCount, nodeHolds } from "./tethr-agent-tree";
+import { agentTree, descendantCount, isTethrAgent, nodeHolds } from "./tethr-agent-tree";
 
 const a = (id: string, reportsTo: string | null = null) => ({ id, reportsTo });
 const shape = (nodes: ReturnType<typeof agentTree<{ id: string; reportsTo: string | null }>>): unknown =>
@@ -32,5 +32,14 @@ describe("the sidebar's agent tree", () => {
     expect(descendantCount(lead!)).toBe(2);
     expect(nodeHolds(lead!, (agent) => agent.id === "deep")).toBe(true);
     expect(nodeHolds(lead!, (agent) => agent.id === "paid-ads")).toBe(false);
+  });
+});
+
+describe("tethr in the sidebar", () => {
+  it("knows tethr by its tag, not its name or icon", () => {
+    expect(isTethrAgent({ adapterConfig: { agentTag: "@tethr", heartbeatMode: "digest" } })).toBe(true);
+    expect(isTethrAgent({ adapterConfig: { agentTag: "@paid-ads" } })).toBe(false);
+    expect(isTethrAgent({ adapterConfig: null })).toBe(false);
+    expect(isTethrAgent({})).toBe(false);
   });
 });

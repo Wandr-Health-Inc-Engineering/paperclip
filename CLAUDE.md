@@ -1612,6 +1612,42 @@ DECISIONS 75.
   moved out came back into a turn and tethr answered from it with no tool call; "remember …" saved through
   the notes table; Sage's tidy proposed 11 sensible changes; pin moved a note into every turn.
 
+## Six UI notes: cards that fold, agents that say when they run, level-ups, a lighter sidebar (2026-11-10)
+
+Mark's notes after using the chat with his first agents. Verified on a throwaway (tethr-verify) in Night,
+Day and phone; nothing run on his instance.
+- **Cards fold and dismiss** (`chat/card-shell.tsx` `CardShell`): an agent's report card (or "updates from
+  your team" group) and a "joined" card have a fold chevron and an X. Folding is per device (localStorage
+  `tethr.chat.collapsed.<company>`, keyed by the card's newest run, so a report joining a folded group opens
+  it again); the folded line says what it is and "N waiting on you". **Dismissing is server-side**
+  (`chats.ts` `dismissedCards` / `setCardDismissed`, in tethr-chats.json, newest 500): `POST
+  /tethr/:c/chats/cards/:runId/dismiss {dismissed}` (people only, `CARD_SOURCES` runs only, exported from
+  runner.ts), and the runs route marks `dismissed`. A card dismissed this page-load shows "Dismissed: … · Undo";
+  otherwise the chat leaves it out (`hiddenCard`). What the card asked for still waits in Needs you.
+- **Agents say when they run** (Mark: "I don't know if it's running daily, hourly or what's happening"):
+  - A **"joined the team" card** in the main chat whenever an agent is created (approval or Automatic):
+    `team-report.ts postJoinedCard`, sourceKey `tethr-agent-joined` (a `CARD_SOURCES` entry, never replayed as
+    conversation), text from `team-spec.ts joinedText` (when it runs and when next, what happens first, where
+    reports land; then what it does and its limits). UI `JoinedCard` in `chat/team-updates.tsx`.
+  - `teamService.nextRunAt` reads the routine trigger; the roster's `schedule` carries `short`
+    (`scheduleShort`: "Mondays 9:00 am") and `nextRunAt`. Report headers show the cadence
+    (`lib/tethr-cards.ts cadenceWords`), the drawer says "Runs Mondays 9:00 am", About adds "Next run".
+  - The New agent approval card shows "Runs … First, right after you approve: …" without opening Details.
+- **tethr's icon:** the chats drawer's tethr row has the nebula in the same 28px frame as each agent; the app
+  sidebar draws it for the agent with `adapterConfig.agentTag === "@tethr"` (`isTethrAgent`; its stored icon
+  is `target`, the same as Paid Ads).
+- **Needs you page** is one centred column (`max-w-4xl`); cards there fill it via `--tethr-card-max:none`
+  (decision and checklist cards use `max-w-[var(--tethr-card-max,42rem)]`, so the chat keeps 42rem).
+- **Level-ups** (`growth-map/levels.ts`): every 5 minutes (`startLevelWatch` from boot, never under tests) the
+  map is compared with `announced` unlocks in the map store; a new one is a bell notification of kind
+  **`level`** ("Search (SEO) leveled up: Informed", links to the area). The first check records a baseline;
+  hidden areas and re-earned unlocks stay quiet. The sidebar's Growth map item says "level up" while one is
+  unread (`components/tethr/GrowthMapNavItem.tsx`); opening the map reads them (`useLevelUpsSeen`).
+- **Sidebar:** no Work section. Goals, All tasks (Issues) and Schedules (Routines) are links at the top of
+  Growth; Projects shows only once a company has one. Core edits logged in DECISIONS.md.
+- Tests: `tethr-team` (+2: schedule words, joined card on approval and Automatic, next run), `tethr-growth-map`
+  (+3 level-ups), `tethr-chats` (+1 dismiss), UI `tethr-cards` (+3), `tethr-team`, `tethr-agent-tree` (+1).
+
 ## The growth map: a galaxy of growth areas (phase 26.9, 2026-11-09)
 
 Mark: "a growth map… like a galaxy solar star style system… RPG games… skills and improvement. I

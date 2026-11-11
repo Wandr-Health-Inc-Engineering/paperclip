@@ -163,6 +163,49 @@ async function postReportToSlack(db: Db, r: AgentReport, summary: string | null,
 }
 
 /** tethr added an agent on its own (Automatic): the bell, and a Slack heads-up to the admin. */
+export const AGENT_JOINED_SOURCE = "tethr-agent-joined";
+
+/**
+ * A card in the main chat when an agent joins (approved or made automatically):
+ * when it runs and when next, what happens first, where its reports land, then
+ * what it does. A sub-agent's card says whose team it joined. Best effort: a
+ * failure here never undoes the agent.
+ */
+export async function postJoinedCard(
+  db: Db,
+  companyId: string,
+  agent: TeamAgent,
+  opts: { firstTask?: string | null; waitingFor?: string[] } = {},
+): Promise<string | null> {
+  try {
+    const { getSetup } = await import("./setup.js");
+    const { joinedText } = await import("./team-spec.js");
+    const timezone = getSetup(companyId).timezone;
+    const nextRunAt = await teamService(db).nextRunAt(agent);
+    const now = new Date();
+    const [card] = await db
+      .insert(tethrRouteRuns)
+      .values({
+        companyId,
+        requestText: agent.leadTag ? `${agent.tag} joined ${agent.leadTag}'s team` : `${agent.tag} joined the team`,
+        invocationSource: "chat",
+        threadId: chats.mainThreadId(companyId),
+        sourceKey: AGENT_JOINED_SOURCE,
+        status: "done",
+        resultText: joinedText(agent, { timezone, nextRunAt, firstTask: opts.firstTask, waitingFor: opts.waitingFor }),
+        hops: [],
+        agentId: agent.agentId,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: tethrRouteRuns.id });
+    return card?.id ?? null;
+  } catch (err) {
+    logger.warn({ err, tag: agent.tag }, "[tethr] couldn't post the joined card");
+    return null;
+  }
+}
+
 export async function announceNewAgent(db: Db, companyId: string, agent: TeamAgent, why: string, deps: { post?: SlackPoster } = {}): Promise<void> {
   const title = `tethr added ${agent.tag} to the team: ${agent.title}`;
   const { notificationService } = await import("./notify.js");

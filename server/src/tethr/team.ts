@@ -406,6 +406,16 @@ export function teamService(db: Db) {
     return routineId;
   }
 
+  /** When the agent's schedule fires next (its routine's trigger), or null: no schedule, or switched off. */
+  async function nextRunAt(agent: Pick<TeamAgent, "routineId" | "schedule" | "paused">): Promise<Date | null> {
+    if (!agent.routineId || !agent.schedule || agent.paused) return null;
+    const [trigger] = await db
+      .select({ nextRunAt: routineTriggers.nextRunAt })
+      .from(routineTriggers)
+      .where(and(eq(routineTriggers.routineId, agent.routineId), eq(routineTriggers.kind, "schedule"), eq(routineTriggers.enabled, true)));
+    return trigger?.nextRunAt ?? null;
+  }
+
   /** Save a new goal (and its metric) an agent will own; returns its id. */
   async function saveNewGoal(companyId: string, goal: Extract<NonNullable<TeamAgentSpec["goal"]>, { kind: "new" }>): Promise<string> {
     const svc = goalsService(db);
@@ -773,6 +783,7 @@ export function teamService(db: Db) {
     activeBudgetCents,
     runsToday,
     openTasks,
+    nextRunAt,
     create,
     update,
     setPaused,

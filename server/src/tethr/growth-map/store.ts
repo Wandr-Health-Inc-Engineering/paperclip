@@ -48,6 +48,8 @@ export interface CompanyMapState {
   focus?: MapFocus;
   /** Saved skill name → the area it's about. */
   skillAreas?: Record<string, AreaId>;
+  /** Unlocks already announced as level-ups, per area (levels.ts). Absent = never checked. */
+  announced?: Partial<Record<AreaId, string[]>>;
 }
 
 interface FileShape {

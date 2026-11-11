@@ -31,6 +31,7 @@ import { CHIP_HOVER, CHIP_SURFACE } from "@/components/tethr/Chip";
 import { OutputPanel, type PanelFile } from "@/components/tethr/OutputPanel";
 import { TethrSetupNudge } from "@/components/tethr/SetupNavItem";
 import { Orbit } from "@/components/tethr/Orbit";
+import { Nebula } from "@/components/tethr/Nebula";
 import { StreamingMarkdown } from "@/components/tethr/StreamingMarkdown";
 import { OutputStatusBadge, StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
@@ -62,7 +63,8 @@ import { useCardsLast } from "./chat/cards-last";
 import { STUDY_CARD_SOURCE, StudyCard } from "./chat/study-card";
 import { useNotificationsSeenHere } from "./chat/seen";
 import { FileChip, FileChips } from "./chat/file-chip";
-import { TeamUpdates } from "./chat/team-updates";
+import { AGENT_JOINED_SOURCE, JoinedCard, TeamUpdates } from "./chat/team-updates";
+import { hiddenCard } from "./chat/card-shell";
 import { groupReports, kindLabel } from "@/lib/tethr-cards";
 import { enterSends, isTouchOnly } from "@/lib/tethr-composer";
 
@@ -350,7 +352,8 @@ export function TethrChat() {
   // not in the transcript: one conversation, one progress pill.
   const queued = waitingBehind(conversation, TERMINAL);
   const queuedIds = new Set(queued.map((r) => r.id));
-  const visibleRuns = allRuns.filter((r) => !queuedIds.has(r.id));
+  // A card dismissed earlier is left out (one dismissed just now shows an Undo line).
+  const visibleRuns = allRuns.filter((r) => !queuedIds.has(r.id) && !hiddenCard(r));
   const threadBusy = conversation.some((r) => !TERMINAL.has(r.status));
   const pendingHere = pending && (pending.threadId === threadId || (isDraft && !pending.threadId)) && !allRuns.some((r) => r.id === pending.runId) ? pending : null;
   // On its way to the server: a bubble when it will start at once, a tray row when it will wait.
@@ -379,6 +382,8 @@ export function TethrChat() {
       <LessonCard key={run.id} run={run} companyId={c} />
     ) : run.sourceKey === STUDY_CARD_SOURCE ? (
       <StudyCard key={run.id} run={run} companyId={c} inMainChat={isMain} />
+    ) : run.sourceKey === AGENT_JOINED_SOURCE ? (
+      <JoinedCard key={run.id} run={run} agent={team?.agents.find((a) => a.agentId === run.agentId)} companyId={c} onOpenChat={openChat} />
     ) : run.invocationSource === "chat" ? (
       <SessionTurn
         key={run.id}
@@ -697,10 +702,14 @@ function SideChats({
           onClick={() => pick(onOpenMain)}
           aria-current={isMain ? "page" : undefined}
           className={cn(
-            "flex items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors",
+            "flex items-center gap-2.5 rounded-[10px] py-1.5 pl-2 pr-2 text-left transition-colors",
             isMain ? "bg-[var(--tethr-select-blur)]" : "hover:bg-[var(--tethr-select-blur)]",
           )}
         >
+          {/* tethr's mark, in the same round frame as each agent's icon below it. */}
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[var(--tethr-frost-strong)] shadow-[inset_0_0_0_1px_var(--tethr-rim)]">
+            <Nebula still className="text-[17px] text-foreground" />
+          </span>
           <span className="min-w-0 flex-1">
             <span className="block text-[13px]">tethr</span>
             <span className="block text-[11px] tethr-text-3">Your ongoing chat · always here</span>

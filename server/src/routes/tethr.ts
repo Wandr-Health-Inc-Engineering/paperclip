@@ -39,7 +39,7 @@ import { notificationService } from "../tethr/notify.js";
 import { orgService } from "../tethr/org.js";
 import { routingService } from "../tethr/routing.js";
 import * as chats from "../tethr/chats.js";
-import { getAssistantRunner } from "../tethr/assistant/runner.js";
+import { CARD_SOURCES, getAssistantRunner } from "../tethr/assistant/runner.js";
 import { resolveHookToken } from "../tethr/assistant/gate.js";
 import { readableRoots, workspaceDir } from "../tethr/assistant/workspace.js";
 import { memoryToolRefusal } from "../tethr/assistant/memory-tools.js";
@@ -667,6 +667,33 @@ export function tethrRoutes(db: Db) {
     res.json({ removed: await chats.removeSideChat(companyId, threadId) });
   });
 
+  // A card in the chat (an agent's report, "joined the team", a lesson…) dismissed
+  // or brought back by a person. Only cards: a conversation turn can't be hidden.
+  router.post("/tethr/:companyId/chats/cards/:runId/dismiss", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res)) return;
+    const runId = req.params.runId as string;
+    if (!UUID_RE.test(runId)) {
+      res.status(400).json({ error: "runId must be a uuid" });
+      return;
+    }
+    const [run] = await db
+      .select({ id: tethrRouteRuns.id, sourceKey: tethrRouteRuns.sourceKey })
+      .from(tethrRouteRuns)
+      .where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)));
+    if (!run) {
+      res.status(404).json({ error: "No such card" });
+      return;
+    }
+    if (!CARD_SOURCES.has(run.sourceKey ?? "")) {
+      res.status(400).json({ error: "Only cards can be dismissed" });
+      return;
+    }
+    const dismissed = req.body?.dismissed !== false;
+    res.json({ dismissed: await chats.setCardDismissed(companyId, runId, dismissed) });
+  });
+
   // A thread's messages for the chat view: the newest runs, oldest first, each
   // with its outputs (so gated items render as inline approval cards).
   router.get("/tethr/:companyId/chats/:threadId/runs", async (req, res) => {
@@ -741,6 +768,7 @@ export function tethrRoutes(db: Db) {
     const allCards = [...[...questionsOfRuns.values()].flat(), ...[...waitingOnCreation.values()].flat(), ...[...needsYouByCard.values()].flatMap((n) => n.questions)];
     const accessIds = new Set((await withAccess(db, companyId, allCards)).filter((q) => q.access).map((q) => q.id));
     const markAccess = <Q extends { id: string }>(q: Q) => ({ ...q, access: accessIds.has(q.id) });
+    const dismissed = chats.dismissedCards(companyId);
     res.json(
       runs.map((run) => {
         // Attached files come back as their own list; the bubble shows only the words.
@@ -761,6 +789,8 @@ export function tethrRoutes(db: Db) {
           // Step-by-step jobs this turn handed the person, ticked off on the card.
           checklists: checklistsOfRuns.get(run.id) ?? [],
           needsYou: needsYouByCard.has(run.id) ? { ...needsYouByCard.get(run.id)!, questions: needsYouByCard.get(run.id)!.questions.map(markAccess) } : null,
+          // A card a person dismissed: the chat leaves it out (what it asked still waits in Needs you).
+          dismissed: dismissed.has(run.id),
         };
       }),
     );

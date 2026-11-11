@@ -1,17 +1,13 @@
 import {
-  CircleDot,
-  Target,
   LayoutDashboard,
   History,
   Search,
   Network,
   Boxes,
-  Repeat,
   GitBranch,
   Settings,
   MessagesSquare,
   TrendingUp,
-  Orbit,
   Sprout,
   HardDrive,
   Wallet,
@@ -24,6 +20,8 @@ import { SidebarSection } from "./SidebarSection";
 import { SidebarNavItem } from "./SidebarNavItem";
 import { TethrSetupNavItem } from "./tethr/SetupNavItem";
 import { TethrNeedsYouNavItem } from "./tethr/NeedsYouNavItem";
+import { TethrGrowthMapNavItem } from "./tethr/GrowthMapNavItem";
+import { projectsApi } from "../api/projects";
 import { SidebarProjects } from "./SidebarProjects";
 import { SidebarAgents } from "./SidebarAgents";
 import { useCompany } from "../context/CompanyContext";
@@ -47,6 +45,13 @@ export function Sidebar() {
     refetchInterval: 10_000,
   });
   const liveRunCount = liveRuns?.length ?? 0;
+  // Same query (and key) as SidebarProjects, so this adds no request of its own.
+  const { data: projects } = useQuery({
+    queryKey: queryKeys.projects.list(selectedCompanyId!),
+    queryFn: () => projectsApi.list(selectedCompanyId!),
+    enabled: !!selectedCompanyId,
+  });
+  const hasProjects = (projects ?? []).some((p) => !p.archivedAt);
   const showWorkspacesLink = experimentalSettings?.enableIsolatedWorkspaces === true;
 
   const pluginContext = {
@@ -95,7 +100,7 @@ export function Sidebar() {
         {/* Tethr operate surfaces (see DECISIONS.md "Core changes") */}
         <SidebarSection label="Operate">
           <SidebarNavItem to="/growth" label="Growth" icon={TrendingUp} />
-          <SidebarNavItem to="/growth-map" label="Growth map" icon={Orbit} />
+          <TethrGrowthMapNavItem />
           <SidebarNavItem to="/learning" label="Learning" icon={Sprout} />
           <SidebarNavItem to="/company-view" label="Company" icon={Network} />
           <SidebarNavItem to="/drive" label="Drive" icon={HardDrive} />
@@ -105,16 +110,16 @@ export function Sidebar() {
           <SidebarNavItem to="/environment" label="Environment" icon={KeyRound} />
         </SidebarSection>
 
-        <SidebarSection label="Work">
-          <SidebarNavItem to="/issues" label="Issues" icon={CircleDot} />
-          <SidebarNavItem to="/routines" label="Routines" icon={Repeat} />
-          <SidebarNavItem to="/goals" label="Goals" icon={Target} />
-          {showWorkspacesLink ? (
+        {/* Tethr: no "Work" section (Mark, 2026-11-10: "the work tabs aren't really needed").
+            Goals, tasks (Issues) and schedules (Routines) open from the Growth page; Projects
+            shows only once a company has one. See DECISIONS.md "Core changes". */}
+        {showWorkspacesLink ? (
+          <SidebarSection label="Work">
             <SidebarNavItem to="/workspaces" label="Workspaces" icon={GitBranch} />
-          ) : null}
-        </SidebarSection>
+          </SidebarSection>
+        ) : null}
 
-        <SidebarProjects />
+        {hasProjects ? <SidebarProjects /> : null}
 
         <SidebarAgents />
 

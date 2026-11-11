@@ -176,9 +176,10 @@ const state: QueueState = {
   preparing: new Set(),
 };
 
+/** Cards in a chat that aren't turns of the conversation (never replayed as one; a person may dismiss them). */
+export const CARD_SOURCES: ReadonlySet<string> = new Set(["tethr-agent-report", "tethr-agent-joined", "tethr-lesson", "tethr-inbox", "tethr-idea", "tethr-study-card"]);
+
 /** Lines of builtin tools the chat session may use (Bash only when the shell is on). */
-/** Cards in a chat that aren't turns of the conversation. */
-const CARD_SOURCES = new Set(["tethr-agent-report", "tethr-lesson", "tethr-inbox", "tethr-idea", "tethr-study-card"]);
 
 function builtinTools(shell: "off" | "ask"): string {
   const tools = ["Read", "Glob", "Grep", "Write", "Edit", "MultiEdit", "ToolSearch", "TodoWrite", "WebSearch", "WebFetch", "Skill"];

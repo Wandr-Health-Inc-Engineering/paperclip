@@ -8,7 +8,10 @@ import {
   isSideChat,
   listSideChats,
   mainThreadId,
+  dismissedCards,
+  DISMISSED_KEPT,
   removeSideChat,
+  setCardDismissed,
 } from "../tethr/chats.js";
 
 // Phase 17 chat model: one ongoing main chat (thread id = company id) plus
@@ -61,6 +64,20 @@ describe("tethr chats", () => {
     expect(await removeSideChat(COMPANY, "t1")).toBe(true);
     expect(await removeSideChat(COMPANY, "t1")).toBe(false);
     expect(listSideChats(COMPANY)).toEqual([]);
+  });
+
+  it("remembers dismissed cards per company, brings one back, and keeps the newest", async () => {
+    expect(await setCardDismissed(COMPANY, "r1", true)).toBe(true);
+    expect(await setCardDismissed(COMPANY, "r1", true)).toBe(true); // idempotent
+    expect([...dismissedCards(COMPANY)]).toEqual(["r1"]);
+    expect(dismissedCards(OTHER).size).toBe(0);
+    expect(await setCardDismissed(COMPANY, "r1", false)).toBe(false);
+    expect(dismissedCards(COMPANY).size).toBe(0);
+    for (let i = 0; i < DISMISSED_KEPT + 3; i++) await setCardDismissed(COMPANY, `x${i}`, true);
+    const kept = dismissedCards(COMPANY);
+    expect(kept.size).toBe(DISMISSED_KEPT);
+    expect(kept.has("x0")).toBe(false);
+    expect(kept.has(`x${DISMISSED_KEPT + 2}`)).toBe(true);
   });
 
   it("tolerates a corrupt file", () => {

@@ -43,7 +43,7 @@ export function tapAction(n: TethrNotification): { kind: "decide" } | { kind: "g
   return { kind: "read" };
 }
 
-const KIND_WORDS: Record<string, string> = { run: "report", approval: "approval", idea: "idea", goal: "goal", inbox: "inbox", budget: "budget", system: "tethr" };
+const KIND_WORDS: Record<string, string> = { run: "report", approval: "approval", idea: "idea", goal: "goal", inbox: "inbox", budget: "budget", system: "tethr", level: "level up" };
 
 /** A notification's kind, in a word a person would use. */
 export function kindWord(kind: string): string {

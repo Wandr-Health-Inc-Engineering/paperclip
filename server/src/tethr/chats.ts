@@ -50,7 +50,14 @@ interface CompanyChats {
   /** Phase 26.1: which chat a Slack conversation drives, by its Slack source key
    * ("slack:im:D…" for a DM, "slack:C…:<thread ts>" for a channel thread). */
   slackLinks?: Record<string, string>;
+  /** Cards a person dismissed from the chat (run ids, newest last, at most
+   * DISMISSED_KEPT). Kept here, not in the browser, so a card dismissed on the
+   * computer is gone on the phone too. */
+  dismissedCards?: string[];
 }
+
+/** How many dismissed cards are remembered (the chat shows at most 100 runs). */
+export const DISMISSED_KEPT = 500;
 
 interface ChatsFile {
   [companyId: string]: CompanyChats;
@@ -229,6 +236,24 @@ export function clearTaint(companyId: string, threadId: string): Promise<void> {
     const { [threadId]: _cleared, ...rest } = c.tainted;
     data[companyId] = { ...c, tainted: rest };
     return { value: undefined, changed: true };
+  });
+}
+
+/** The cards a person dismissed from the chat. */
+export function dismissedCards(companyId: string): Set<string> {
+  return new Set(readFile()[companyId]?.dismissedCards ?? []);
+}
+
+/** Dismiss a card from the chat, or bring it back. Its run is untouched. */
+export function setCardDismissed(companyId: string, runId: string, dismissed: boolean): Promise<boolean> {
+  return mutate((data) => {
+    const c = data[companyId] ?? { sideChats: [] };
+    const list = c.dismissedCards ?? [];
+    const has = list.includes(runId);
+    if (has === dismissed) return { value: dismissed, changed: false };
+    const next = dismissed ? [...list, runId].slice(-DISMISSED_KEPT) : list.filter((id) => id !== runId);
+    data[companyId] = { ...c, dismissedCards: next };
+    return { value: dismissed, changed: true };
   });
 }
 

@@ -13,7 +13,8 @@ import { CommentBox } from "./decision-cards";
 // ticked off as they go. Ticking the last one tells the chat, so tethr can check
 // it took. Same card look as the approvals; its text is shown as plain text.
 
-const CARD = "tethr-glass flex max-w-2xl flex-col gap-3 p-4";
+// 42rem in the chat; the Needs you page sets --tethr-card-max so its cards fill its column.
+const CARD = "tethr-glass flex max-w-[var(--tethr-card-max,42rem)] flex-col gap-3 p-4";
 const GHOST = "tethr-btn tethr-btn-ghost h-8 px-3.5 text-[12.5px]";
 
 function CopyBlock({ text }: { text: string }) {
@@ -52,7 +53,7 @@ function ClosedChecklist({ checklist }: { checklist: TethrChecklist }) {
   const [open, setOpen] = useState(false);
   const done = checklist.status === "done";
   return (
-    <div className="flex min-w-0 max-w-2xl flex-col gap-1.5 text-[12.5px]">
+    <div className="flex min-w-0 max-w-[var(--tethr-card-max,42rem)] flex-col gap-1.5 text-[12.5px]">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex min-w-0 items-center gap-2 text-left">
         {done ? <Check className="h-3.5 w-3.5 shrink-0 tethr-text-3" /> : <ListChecks className="h-3.5 w-3.5 shrink-0 tethr-text-3" />}
         <span className="shrink-0 font-medium">{done ? "Done" : "Put away"}</span>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useQuery } from "@tanstack/react-query";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { OutputPanel } from "@/components/tethr/OutputPanel";
+import { useLevelUpsSeen } from "@/components/tethr/GrowthMapNavItem";
 import { Segmented } from "@/pages/tethr/setup/controls";
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
@@ -92,6 +93,8 @@ function GrowthMapPage({ selectedCompanyId }: { selectedCompanyId: string | null
     refetchInterval: 30_000,
   });
   const fresh = useFreshUnlocks(selectedCompanyId, data);
+  // The sidebar's "level up" clears once you've looked.
+  useLevelUpsSeen(selectedCompanyId ?? "");
 
   const selectedId = (searchParams.get("area") as TethrAreaId | null) ?? null;
   const selected = data?.areas.find((a) => a.id === selectedId) ?? null;
