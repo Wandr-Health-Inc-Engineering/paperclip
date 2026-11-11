@@ -294,4 +294,43 @@ describePg("an agent's own settings: in its pane and at the gate", () => {
     const cards = await db.select().from(tethrOutputs).where(and(eq(tethrOutputs.companyId, companyId), eq(tethrOutputs.status, "gated")));
     expect(cards.some((c) => c.title.startsWith("Change @calendar-helper") && c.body.includes("Runs on its own: Changes in Google Calendar"))).toBe(true);
   });
+
+  // Mark, 2026-11-11: agents "cannot change their icon once created which is annoying
+  // if it is not relevant", and "when I submit a comment it doesn't resolve the card".
+  it("an agent's icon changes at once, by tethr or in its pane; a comment closes a card like a decision", async () => {
+    await updateIntegrations(companyId, { team: { newAgents: "ask" } as never });
+    const team = teamService(db);
+    // How it looks is all an icon changes: at once, even while other changes ask first.
+    expect((await tool("update_agent", { agent: "@calendar-helper", icon: "rocket" })).text).toBe("@calendar-helper's icon is now rocket.");
+    expect((await team.get(companyId, "@calendar-helper"))!.icon).toBe("rocket");
+    expect((await tool("update_agent", { agent: "@calendar-helper", icon: "bot" })).isError).toBe(true);
+    await request(app).put(`/api/tethr/${companyId}/team/@calendar-helper/settings`).send({ icon: "zap" }).expect(200);
+    expect((await request(app).get(`/api/tethr/${companyId}/team/@calendar-helper/settings`).expect(200)).body.icon).toBe("zap");
+    await request(app).put(`/api/tethr/${companyId}/team/@calendar-helper/settings`).send({ icon: "not-an-icon" }).expect(400);
+
+    // A change that asks first is a card; a comment closes it, and nothing is applied.
+    const asked = await tool("update_agent", { agent: "@calendar-helper", title: "Calendar lead" });
+    expect(asked.text).toMatch(/for approval/);
+    const outputId = asked.meta!.outputId as string;
+    const res = await request(app).post(`/api/tethr/${companyId}/outputs/${outputId}/comment`).send({ comment: "Call it Scheduler instead." }).expect(200);
+    const [card] = await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, outputId));
+    expect(card!.status).toBe("rejected");
+    expect((card!.meta as { closedBy?: { via?: string } }).closedBy?.via).toBe("comment");
+    expect((await team.get(companyId, "@calendar-helper"))!.title).toBe("Calendar keeper");
+    // The comment goes to the chat that asked, as the person's message.
+    const [run] = await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, res.body.routeRunId));
+    expect(run!.threadId).toBe(companyId);
+    expect(run!.requestText).toContain('About your request "Change @calendar-helper: title": Call it Scheduler instead.');
+    // A closed card takes no second comment; an empty comment is refused; agents can't comment.
+    await request(app).post(`/api/tethr/${companyId}/outputs/${outputId}/comment`).send({ comment: "Again" }).expect(409);
+    await request(app).post(`/api/tethr/${companyId}/outputs/${outputId}/comment`).send({ comment: "  " }).expect(400);
+    const agentId = (await team.get(companyId, "@calendar-helper"))!.agentId;
+    await request(appFor({ type: "agent", agentId, companyId })).post(`/api/tethr/${companyId}/outputs/${outputId}/comment`).send({ comment: "Me" }).expect(403);
+    // Let the comment's turn finish before the database goes away.
+    for (let i = 0; i < 100; i++) {
+      const [now] = await db.select({ status: tethrRouteRuns.status }).from(tethrRouteRuns).where(eq(tethrRouteRuns.id, res.body.routeRunId));
+      if (now && ["done", "failed", "stopped"].includes(now.status)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  });
 });

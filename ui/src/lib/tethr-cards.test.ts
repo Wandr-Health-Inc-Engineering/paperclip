@@ -38,6 +38,8 @@ describe("what a waiting card says", () => {
     expect(decidedLine({ kind: "team_agent", status: "published" })).toEqual({ tone: "ok", label: "Approved: it's on the team" });
     expect(decidedLine({ kind: "team_change", status: "published" })).toEqual({ tone: "ok", label: "Approved" });
     expect(decidedLine({ kind: "team_agent", status: "rejected" })).toEqual({ tone: "bad", label: "Rejected" });
+    // Closed by a comment, not turned down (Mark, 2026-11-11).
+    expect(decidedLine({ kind: "external_action", status: "rejected", meta: { closedBy: { via: "comment" } } })).toEqual({ tone: "idle", label: "You commented" });
     expect(decidedLine({ kind: "team_agent", status: "rejected", meta: { applyError: "that tag is taken" } })).toEqual({
       tone: "bad",
       label: "Couldn't be applied: that tag is taken",

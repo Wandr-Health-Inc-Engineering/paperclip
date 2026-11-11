@@ -90,6 +90,18 @@ export interface TeamAgentSpec {
 
 /** The learner's icon. */
 export const LEARNER_ICON = "microscope";
+
+/** The icons a team agent can have: core's agent icons, minus the robot every agent
+ * used to get (healTeamIcons replaces it at boot). */
+export const TEAM_ICON_CHOICES: string[] = AGENT_ICON_NAMES.filter((name) => name !== "bot");
+
+/** A new icon for an agent, checked (Mark, 2026-11-11: an icon picked at creation
+ * that doesn't fit the job could never be changed). */
+export function validateIcon(raw: unknown): string {
+  const icon = typeof raw === "string" ? raw.trim() : "";
+  if (!TEAM_ICON_CHOICES.includes(icon)) throw new TeamInputError(`icon must be one of: ${TEAM_ICON_CHOICES.join(", ")}.`);
+  return icon;
+}
 const DEFAULT_ICON = "sparkles";
 
 // An icon for a job, from the words that describe it. The more telling word wins:

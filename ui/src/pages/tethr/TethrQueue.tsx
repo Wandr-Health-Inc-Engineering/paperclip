@@ -35,6 +35,7 @@ import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { useNavigate, useParams } from "../../lib/router";
 import { cn } from "@/lib/utils";
+import { closedByComment } from "@/lib/tethr-cards";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrOutputListItem } from "@/api/tethr";
 import { NeedsYouList, NOTHING_NEEDS_YOU, useNeedsYou } from "./chat/needs-you";
 
@@ -482,9 +483,11 @@ function QueueDetail({
               <span className="font-medium">
                 {approval.status === "approved"
                   ? "Approved"
-                  : approval.status === "rejected"
-                    ? "Rejected"
-                    : "Changes requested"}
+                  : closedByComment(output)
+                    ? "Closed with a comment"
+                    : approval.status === "rejected"
+                      ? "Rejected"
+                      : "Changes requested"}
               </span>{" "}
               by <span className="font-mono text-[13px]">{approval.decidedByUserId}</span>
               {approval.decidedAt ? ` · ${formatRelative(approval.decidedAt)}` : null}

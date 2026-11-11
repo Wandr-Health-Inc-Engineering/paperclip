@@ -590,9 +590,8 @@ remembered nothing Mark said, and could only read). Spike findings: `tasks/phase
   of the turn (`Working`: nebula, what it's doing, elapsed, "N steps" that opens the list, Stop),
   and after it a one-line steps summary under the answer (`StepsSummary`). Steps never list
   above the answer, so the text doesn't jump (Mark, 2026-11-08). File chips; approval cards have
-  Approve / Reject / **Reply** (`CardReply`: sends `About your request "<title>": …` to the
-  thread and leaves the card open; the per-turn CLAUDE.md "Talking with the team" tells tethr to
-  answer it and not repeat the call). Older routing-engine turns keep `Turn`.
+  Approve / Reject / **Comment** (`CardReply`; since 2026-11-11 a comment CLOSES the card, see
+  "A comment closes the card" under phase 27). Older routing-engine turns keep `Turn`.
 - **Side panel + Memory page (phase 18.5)** — files open in the chat like Claude artifacts:
   `ui/src/components/tethr/OutputPanel.tsx` is an opaque (`tethr-window`) right slide-out (~600px /
   52%; full-width sheet on phones; Esc/X closes; Drive link) that reuses the Drive's `PreviewBody` +
@@ -1225,8 +1224,17 @@ DECISIONS 57-64. No migration. One new store: `tethr-questions.json` (in the res
     decision record draws the same check. `refreshAfterDecision` invalidates **every** chat's runs:
     a card can sit in a chat other than the one open, and before this the main chat kept showing a
     decided card until a reload, so a second tap said it was already decided.
-  - **A comment on an approval card draws the check too** ("Sent to tethr. It answers below; this stays open
-    until you approve or reject.", ~6s, `COMMENT_NOTE_MS`); the card stays for the decision.
+  - **A comment closes the card** (Mark, 2026-11-11: "when I submit a comment it doesn't resolve the card…
+    unlike approve or reject"). `POST /tethr/:c/outputs/:id/comment {comment}` (people only, ≤ 4,000 chars)
+    → `gating.commentOnOutput`: finds the card's chat (`meta.threadId`, else its turn's thread; none → 409,
+    so a card is never closed with nowhere to send the comment), decides it `reject` with `via: "comment"`
+    (output `meta.closedBy = {via: "comment", by, at}`; none of the "Rejected… don't ask again" notes; a
+    linked task gets "changes requested", not cancelled), adds a note that the card closed and nothing ran,
+    then the route sends `About your request "<title>": <comment>` into that chat as the person's message.
+    The card draws the check ("Comment sent, nothing ran: …") and folds to "You commented"
+    (`lib/tethr-cards.ts closedByComment`; the Queue record says "Closed with a comment"). CLAUDE.md's
+    "Talking with the team" tells tethr the card is closed: ask again with any change (a new card), and
+    repeat the same call only if they say so. Test: `tethr-agent-settings.test.ts` (last case).
   - **What's on screen isn't news** (Mark: notifications showed "even though I am in chat right there"):
     `chat/seen.ts useNotificationsSeenHere` + `lib/tethr-notify-seen.ts seenInChat` mark read, while the page
     is visible, every notification pointing at the open chat: a card in it (`/queue/<output>`, outputs and
@@ -1247,6 +1255,13 @@ DECISIONS 57-64. No migration. One new store: `tethr-questions.json` (in the res
 - **Icons and the sidebar:** `iconFor` (team-spec.ts) picks an icon from the job; `healTeamIcons` at
   boot fixes team agents still on the robot. Core `SidebarAgents.tsx` renders
   `lib/tethr-agent-tree.ts`: a lead's sub-team nests and folds (remembered per company).
+  **An icon can change** (Mark, 2026-11-11: agents "cannot change their icon once created"): a person
+  picks one at the top of the agent's settings sheet (`chat/agent-settings.tsx` `IconPicker`, saved on
+  tap through `PUT /team/:tag/settings {icon}`, a sub-agent's too; no note to tethr for an icon alone),
+  and tethr or a lead with `update_agent {icon}`, applied at once with no card (it's only how the agent
+  looks). Both check `validateIcon` / `TEAM_ICON_CHOICES` (team-spec.ts: core's agent icons minus the
+  robot, which `healTeamIcons` would replace). The agent's empty chat shows its own icon. @tethr keeps
+  the nebula (it isn't a team agent).
 - **Bell:** `NotificationDetail` is portaled to the page (inside the blurred top bar it was laid out in
   a 48px box and couldn't blur what's behind it). Anything fixed-position opened from the top bar
   needs the same.

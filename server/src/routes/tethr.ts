@@ -33,7 +33,7 @@ import {
   proposeAgent,
 } from "../tethr/proposals.js";
 import { driveService } from "../tethr/drive.js";
-import { gatingService } from "../tethr/gating.js";
+import { CARD_COMMENT_MAX, cardCommentText, gatingService } from "../tethr/gating.js";
 import { memoryService } from "../tethr/memory.js";
 import { notificationService } from "../tethr/notify.js";
 import { orgService } from "../tethr/org.js";
@@ -1362,6 +1362,39 @@ export function tethrRoutes(db: Db) {
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  // A comment on a pending card closes it the way Approve and Reject do (nothing it
+  // asked for runs), and goes into the chat that asked as the person's message.
+  router.post("/tethr/:companyId/outputs/:id/comment", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res)) return;
+    const actor = getActorInfo(req);
+    const comment = String(req.body?.comment ?? "").trim();
+    if (!comment) {
+      res.status(400).json({ error: "Write a comment first." });
+      return;
+    }
+    if (comment.length > CARD_COMMENT_MAX) {
+      res.status(400).json({ error: `A comment is at most ${CARD_COMMENT_MAX} characters.` });
+      return;
+    }
+    let closed;
+    try {
+      closed = await gating.commentOnOutput({ companyId, outputId: req.params.id as string, reviewer: actor.actorId, comment });
+    } catch (err) {
+      // A card that's gone or already decided, or one with no chat to send it to.
+      res.status(409).json({ error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    const ids = await getAssistantRunner(db).send({
+      companyId,
+      threadId: closed.threadId,
+      text: cardCommentText(closed.output?.title ?? "", comment),
+      requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
+    });
+    res.json({ output: closed.output, ...ids });
   });
 
   // ---- Drive -------------------------------------------------------------------

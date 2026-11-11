@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AGENT_ICON_NAMES } from "@paperclipai/shared";
 import { ArrowRight, Pause, Play, Plus, Settings2, X } from "lucide-react";
+import { queryKeys } from "@/lib/queryKeys";
 import { AgentGlyph, StatusDot } from "@/components/tethr/primitives";
 import { tethrApi, tethrKeys, type TethrAgentSettingsPatch, type TethrAgentTool } from "@/api/tethr";
 import { cn } from "@/lib/utils";
@@ -129,6 +131,55 @@ function ToolRow({
   );
 }
 
+/** The icons an agent can have: core's agent icons, minus the robot (the server's TEAM_ICON_CHOICES). */
+const ICON_CHOICES = AGENT_ICON_NAMES.filter((name) => name !== "bot");
+
+/** Its icon, changed in place (Mark, 2026-11-11: an icon picked when it was made
+ * that doesn't fit the job could never be changed). Saved on tap. */
+function IconPicker({ current, saving, onPick }: { current: string | null; saving: boolean; onPick: (icon: string) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Section
+      title="icon"
+      aside={
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="tethr-btn tethr-btn-ghost tethr-touch-sized h-7 px-2.5 text-[12px] pointer-coarse:h-9">
+          {open ? "Done" : "Change"}
+        </button>
+      }
+    >
+      {open ? (
+        <div role="radiogroup" aria-label="Icon" className="tethr-inset grid grid-cols-8 gap-1 p-2">
+          {ICON_CHOICES.map((name) => (
+            <button
+              key={name}
+              type="button"
+              role="radio"
+              aria-checked={name === current}
+              aria-label={name}
+              title={name}
+              disabled={saving}
+              onClick={() => name !== current && onPick(name)}
+              className={cn(
+                "tethr-touch-sized flex aspect-square items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-[var(--tethr-frost)] hover:text-foreground disabled:opacity-60",
+                name === current && "bg-[var(--tethr-frost-strong)] text-foreground shadow-[inset_0_0_0_1px_var(--tethr-rim-strong)]",
+              )}
+            >
+              <AgentGlyph icon={name} className="h-4 w-4" />
+            </button>
+          ))}
+        </div>
+      ) : (
+        <button type="button" onClick={() => setOpen(true)} className="flex items-center gap-2.5 text-left" aria-label="Change its icon">
+          <span className="tethr-inset flex h-9 w-9 items-center justify-center rounded-[10px]">
+            <AgentGlyph icon={current} className="h-4 w-4" />
+          </span>
+          <span className="text-[12.5px] text-muted-foreground">Shows in the sidebar, its chat and its cards.</span>
+        </button>
+      )}
+    </Section>
+  );
+}
+
 export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: string; tag: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [current, setCurrent] = useState(tag);
@@ -141,6 +192,8 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
   const { data: learning } = useQuery({ queryKey: tethrKeys.learning(companyId), queryFn: () => tethrApi.learning(companyId) });
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["tethr", companyId, "team"] });
+    // The sidebar draws agents from core's list (a new icon shows there too).
+    void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(companyId) });
   };
   const save = useMutation({
     mutationFn: (patch: TethrAgentSettingsPatch) => tethrApi.updateAgentSettings(companyId, current, patch),
@@ -183,6 +236,8 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
             loadError ? null : <p className="text-[12.5px] tethr-text-3">Loading…</p>
           ) : (
             <>
+              <IconPicker current={data.icon} saving={save.isPending} onPick={(icon) => save.mutate({ icon })} />
+
               {locked ? (
                 <div className="tethr-inset flex flex-wrap items-center gap-2 px-3 py-2.5 text-[12.5px]">
                   <span className="min-w-0 flex-1 text-muted-foreground">

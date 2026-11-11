@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { approvals, tethrAgentProfiles, tethrOutputs, tethrSubagents } from "@paperclipai/db";
+import { approvals, tethrAgentProfiles, tethrOutputs, tethrRouteRuns, tethrSubagents } from "@paperclipai/db";
 import {
   TETHR_GATED_SENSITIVITIES,
   TETHR_OUTPUT_APPROVAL_TYPE,
@@ -382,6 +382,9 @@ export function gatingService(db: Db) {
     decision: "approve" | "reject" | "request_changes";
     reviewer: string;
     note?: string;
+    /** A person's comment closed the card (commentOnOutput): nothing runs, and the
+     * comment, not a "rejected" note, is what the chat hears. */
+    via?: "comment";
   };
 
   /**
@@ -396,8 +399,11 @@ export function gatingService(db: Db) {
       const after = await getOutput(input.companyId, input.outputId);
       const meta = (after?.meta ?? {}) as Record<string, unknown>;
       if (after && typeof meta.taskIssueId === "string") {
+        // A comment asks for something different, so its task stays open for the next try.
         const effective =
-          after.status === "rejected"
+          input.via === "comment"
+            ? "request_changes"
+            : after.status === "rejected"
             ? "reject"
             : after.status === "changes_requested"
               ? "request_changes"
@@ -414,6 +420,37 @@ export function gatingService(db: Db) {
       logger.warn({ err, outputId: input.outputId }, "[tethr] task sync after decision failed (decision unaffected)");
     }
     return result;
+  }
+
+  /** The chat a card belongs to: the one it names, else the turn that made it. */
+  async function threadOfCard(output: typeof tethrOutputs.$inferSelect): Promise<string | null> {
+    const meta = (output.meta ?? {}) as Record<string, unknown>;
+    if (typeof meta.threadId === "string" && meta.threadId) return meta.threadId;
+    if (!output.routeRunId) return null;
+    const [run] = await db
+      .select({ threadId: tethrRouteRuns.threadId })
+      .from(tethrRouteRuns)
+      .where(and(eq(tethrRouteRuns.companyId, output.companyId), eq(tethrRouteRuns.id, output.routeRunId)))
+      .limit(1);
+    return run?.threadId ?? null;
+  }
+
+  /**
+   * A person comments on a pending card instead of approving or rejecting it
+   * (Mark, 2026-11-11: "when I submit a comment it doesn't resolve the card").
+   * The card closes like a decision, nothing it asked for runs, and the chat
+   * that asked is told so; the caller then sends the comment into that chat as
+   * the person's message. Throws CardCommentError for a card with no chat.
+   */
+  async function commentOnOutput(input: { companyId: string; outputId: string; reviewer: string; comment: string }) {
+    const output = await getOutput(input.companyId, input.outputId);
+    if (!output) throw new CardCommentError("That card isn't there anymore.");
+    const threadId = await threadOfCard(output);
+    if (!threadId) throw new CardCommentError("This card has no chat to comment in. Approve or reject it.");
+    const decided = await decide({ companyId: input.companyId, outputId: input.outputId, decision: "reject", reviewer: input.reviewer, note: input.comment, via: "comment" });
+    const chats = await import("./chats.js");
+    await chats.addNote(input.companyId, threadId, cardClosedByCommentNote(output.title)).catch(() => {});
+    return { output: decided, threadId };
   }
 
   async function decideOutput(input: DecideInput) {
@@ -456,6 +493,7 @@ export function gatingService(db: Db) {
         sensitivity: output.sensitivity,
         reviewer: input.reviewer,
         note: input.note ?? null,
+        ...(input.via ? { via: input.via } : {}),
       },
     });
 
@@ -500,9 +538,17 @@ export function gatingService(db: Db) {
     }
 
     const nextStatus = input.decision === "reject" ? "rejected" : "changes_requested";
+    const byComment = input.decision === "reject" && input.via === "comment";
     const [updated] = await db
       .update(tethrOutputs)
-      .set({ status: nextStatus, updatedAt: new Date() })
+      .set({
+        status: nextStatus,
+        // The card's record says it was closed by a comment, not turned down.
+        ...(byComment
+          ? { meta: { ...((output.meta ?? {}) as Record<string, unknown>), closedBy: { via: "comment", by: input.reviewer, at: new Date().toISOString() } } }
+          : {}),
+        updatedAt: new Date(),
+      })
       .where(eq(tethrOutputs.id, output.id))
       .returning();
     if (output.kind === "memory_change") {
@@ -522,7 +568,9 @@ export function gatingService(db: Db) {
         await refuseSkillCard(input.companyId, meta.studyId, meta.skill).catch(() => {});
       }
     }
-    if ((output.kind === "team_agent" || output.kind === "team_change") && input.decision === "reject") {
+    // A comment isn't a "no, don't ask again": the chat hears the comment itself
+    // (commentOnOutput), so none of the rejection notes below.
+    if ((output.kind === "team_agent" || output.kind === "team_change") && input.decision === "reject" && !byComment) {
       // The one who asked hears it: a lead (for its sub-team), else tethr's main chat.
       const chats = await import("./chats.js");
       const leadTag = (output.meta as { leadTag?: unknown } | null)?.leadTag;
@@ -531,7 +579,7 @@ export function gatingService(db: Db) {
         .addNote(input.companyId, lead?.threadId ?? chats.mainThreadId(input.companyId), `Rejected in tethr: ${output.title}${input.note ? ` (${input.note})` : ""}. Don't propose it again unless someone asks.`)
         .catch(() => {});
     }
-    if (output.kind === "drive_change" && input.decision === "reject") {
+    if (output.kind === "drive_change" && input.decision === "reject" && !byComment) {
       const meta = (output.meta ?? {}) as Record<string, unknown>;
       if (meta.cleanup && typeof meta.threadId === "string") {
         const chats = await import("./chats.js");
@@ -540,7 +588,7 @@ export function gatingService(db: Db) {
           .catch(() => {});
       }
     }
-    if (output.kind === "external_action" && input.decision === "reject") {
+    if (output.kind === "external_action" && input.decision === "reject" && !byComment) {
       // Tell the chat on its next turn (no wake: it's just context).
       const meta = (output.meta ?? {}) as Record<string, unknown>;
       if (typeof meta.threadId === "string") {
@@ -553,8 +601,9 @@ export function gatingService(db: Db) {
     await notify.send({
       companyId: input.companyId,
       kind: "approval",
-      title:
-        input.decision === "reject"
+      title: byComment
+        ? `Commented on: ${output.title}`
+        : input.decision === "reject"
           ? `Rejected: ${output.title}`
           : `Changes requested: ${output.title}`,
       body: input.note,
@@ -1007,9 +1056,27 @@ export function gatingService(db: Db) {
     getOutput,
     listOutputs,
     decide,
+    commentOnOutput,
     publishToDrive,
     assertPublishable,
   };
+}
+
+/** A comment on a card that can't be taken (no chat to send it to, or a card that's gone). */
+export class CardCommentError extends Error {}
+
+/** The longest comment a card takes. */
+export const CARD_COMMENT_MAX = 4000;
+
+/** What the card's chat hears with the comment: the card is closed and nothing ran. */
+export function cardClosedByCommentNote(title: string): string {
+  return `The card "${title}" was closed by the person's comment that follows; nothing it asked for ran. Answer the comment. If it asks for a change, ask again with the change (that makes a new card); don't make the same request again unless they ask for it.`;
+}
+
+/** The comment as the person's message in the chat (the CLAUDE.md "Talking with the team" rule knows the prefix). */
+export function cardCommentText(title: string, comment: string): string {
+  const about = title.length > 120 ? `${title.slice(0, 120)}…` : title;
+  return `About your request "${about}": ${comment}`;
 }
 
 /** The Slack DM for a card that needs a person: who's asking, what for, and a

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, ChevronDown, Clock, CornerUpLeft, Lock, MessageCircleQuestion, Pause, Plug, Send } from "lucide-react";
 import { StatusDot, formatRelative } from "@/components/tethr/primitives";
@@ -32,8 +32,6 @@ function errorText(error: unknown, fallback: string): string {
 
 /** How long the check shows before the lists refresh and the card leaves (or folds to its record). */
 const DONE_HOLD_MS = 1500;
-/** How long "Sent to tethr" stays on a card after a comment. */
-const COMMENT_NOTE_MS = 6000;
 
 /** The answered card: a check that draws itself and what happened, in a line. */
 function DoneCard({ label }: { label: string }) {
@@ -68,13 +66,6 @@ export function ApprovalCard({ output, companyId, threadId, from }: { output: Te
   const queryClient = useQueryClient();
   const [replying, setReplying] = useState(false);
   const [open, setOpen] = useState(false);
-  // A comment sent: a drawn check for a few seconds (the card stays open for the decision).
-  const [commented, setCommented] = useState(false);
-  useEffect(() => {
-    if (!commented) return;
-    const t = window.setTimeout(() => setCommented(false), COMMENT_NOTE_MS);
-    return () => window.clearTimeout(t);
-  }, [commented]);
   const refresh = () => {
     if (threadId) queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, threadId) });
     refreshAfterDecision(queryClient, companyId);
@@ -163,21 +154,15 @@ export function ApprovalCard({ output, companyId, threadId, from }: { output: Te
       {decide.isError ? <p className="text-[12px] text-[var(--tethr-bad)]">{errorText(decide.error, "That didn't go through.")}</p> : null}
       {replying ? (
         <CardReply
-          title={output.title}
+          outputId={output.id}
           companyId={companyId}
           threadId={threadId}
           onSent={() => {
             setReplying(false);
-            setCommented(true);
+            finish(`Comment sent, nothing ran: ${output.title}`);
           }}
           onCancel={() => setReplying(false)}
         />
-      ) : null}
-      {commented ? (
-        <p role="status" className="tethr-done-card flex items-center gap-2.5 text-[12.5px] text-muted-foreground">
-          <DoneCheck className="h-5 w-5 shrink-0 text-foreground" />
-          Sent to tethr. It answers below; this stays open until you approve or reject.
-        </p>
       ) : null}
     </div>
   );
@@ -222,15 +207,14 @@ export function DecidedLine({ output }: { output: TethrChatOutput }) {
   );
 }
 
-const REPLY_TITLE_MAX = 120;
-
-/** Talk to tethr about a pending card: a question, or what to do instead. The
- * card stays open for you to approve or reject after its answer. */
-function CardReply({ title, companyId, threadId, onSent, onCancel }: { title: string; companyId: string; threadId: string; onSent: () => void; onCancel: () => void }) {
+/** Comment on a pending card instead of deciding it: a question, or what to do
+ * instead. Like Approve and Reject it closes the card (Mark, 2026-11-11), and
+ * nothing it asked for runs; the comment goes to the chat that asked, which can
+ * ask again with the change. */
+function CardReply({ outputId, companyId, threadId, onSent, onCancel }: { outputId: string; companyId: string; threadId: string; onSent: () => void; onCancel: () => void }) {
   const queryClient = useQueryClient();
-  const about = title.length > REPLY_TITLE_MAX ? `${title.slice(0, REPLY_TITLE_MAX)}…` : title;
   const send = useMutation({
-    mutationFn: (message: string) => tethrApi.sendChatMessage(companyId, threadId, `About your request "${about}": ${message}`),
+    mutationFn: (message: string) => tethrApi.commentOnOutput(companyId, outputId, message),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, threadId) });
       queryClient.invalidateQueries({ queryKey: tethrKeys.chats(companyId) });
@@ -240,8 +224,8 @@ function CardReply({ title, companyId, threadId, onSent, onCancel }: { title: st
   return (
     <CommentBox
       placeholder="Ask why, or say what to do instead…"
-      label="Comment to tethr about this request"
-      note="This stays open until you approve or reject it."
+      label="Comment on this request"
+      note="Closes this card; nothing runs. Your comment goes to the chat."
       pending={send.isPending}
       error={send.isError ? errorText(send.error, "That didn't send.") : null}
       onSend={(message) => send.mutate(message)}

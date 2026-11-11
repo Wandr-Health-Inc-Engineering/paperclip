@@ -1,4 +1,3 @@
-import { AGENT_ICON_NAMES } from "@paperclipai/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrOutputs } from "@paperclipai/db";
@@ -14,9 +13,11 @@ import { taskIssueForRun } from "../team-run.js";
 import {
   goalLine,
   scheduleWords,
+  TEAM_ICON_CHOICES,
   TEAM_LIMITS,
   TeamInputError,
   teamSpecText,
+  validateIcon,
   validateTask,
   validateTeamSpec,
   type TeamAgentSpec,
@@ -63,9 +64,6 @@ const GOAL_PROPS = {
     required: ["title"],
   },
 } as const;
-
-/** The icons a team agent can be given: core's agent icons, minus the robot every agent used to get. */
-const TEAM_ICON_CHOICES = AGENT_ICON_NAMES.filter((name) => name !== "bot");
 
 export const TEAM_TOOL_DEFS: McpToolDef[] = [
   {
@@ -153,12 +151,13 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
   {
     name: "update_agent",
     description:
-      "Change an agent on the team: pause or resume it, or change its title, mission, instructions, connectors, settings (how far it goes on its own per tool), schedule (null removes it), budget, runs a day or owner. Pausing happens at once. Other changes follow the team setting; raising its budget or runs, or letting it do more on its own, always asks the person. A lead can change only its own sub-agents.",
+      "Change an agent on the team: pause or resume it, change its icon, or change its title, mission, instructions, connectors, settings (how far it goes on its own per tool), schedule (null removes it), budget, runs a day or owner. Pausing and a new icon happen at once. Other changes follow the team setting; raising its budget or runs, or letting it do more on its own, always asks the person. A lead can change only its own sub-agents.",
     inputSchema: {
       type: "object",
       properties: {
         agent: { type: "string", description: "The agent's @tag." },
         pause: { type: "boolean", description: "true pauses it now; false resumes it." },
+        icon: { type: "string", enum: TEAM_ICON_CHOICES, description: "A new icon that fits its job better. Changes at once, no approval." },
         title: { type: "string" },
         mission: { type: "string" },
         instructions: { type: "string" },
@@ -399,12 +398,20 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     (a) => a.tag === `@${String(args.agent ?? "").trim().replace(/^@+/, "").toLowerCase()}`,
   );
   if (!agent) return { text: `update_agent: there's no agent ${String(args.agent ?? "")} you can change. Check team_list.`, isError: true };
-  const { agent: _a, pause, why: rawWhy, ...fields } = args;
+  const { agent: _a, pause, icon: rawIcon, why: rawWhy, ...fields } = args;
   const why = typeof rawWhy === "string" ? rawWhy.trim().slice(0, 600) : "";
   const done: string[] = [];
   if (pause === true && !agent.paused) {
     await team.setPaused(ctx.companyId, agent.tag, true, {});
     done.push(`Paused ${agent.tag}: no scheduled or assigned runs until it's resumed.`);
+  }
+  // An icon is how it looks, nothing more: it changes at once, like pausing.
+  if (rawIcon !== undefined) {
+    const icon = validateIcon(rawIcon);
+    if (icon !== agent.icon) {
+      await team.update(ctx.companyId, agent.tag, { icon }, {});
+      done.push(`${agent.tag}'s icon is now ${icon}.`);
+    }
   }
   const { settings: rawSettings, ...plainFields } = fields;
   const patch: TeamPatch = validateTeamPatch(plainFields, ctx.companyId);

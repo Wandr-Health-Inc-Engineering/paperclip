@@ -57,10 +57,17 @@ export function cardHeading(output: Pick<CardOutput, "kind" | "status" | "sensit
 }
 
 /** After a decision: what happened to a team card, or null while it still waits. */
-export function decidedLine(output: Pick<CardOutput, "kind" | "status" | "meta">): { tone: "ok" | "bad"; label: string } | null {
+/** Was the card closed by a person's comment instead of a decision? (gating.ts commentOnOutput) */
+export function closedByComment(output: Pick<CardOutput, "status" | "meta">): boolean {
+  const closedBy = output.meta?.closedBy as { via?: unknown } | undefined;
+  return output.status === "rejected" && closedBy?.via === "comment";
+}
+
+export function decidedLine(output: Pick<CardOutput, "kind" | "status" | "meta">): { tone: "ok" | "bad" | "idle"; label: string } | null {
   if (output.status === "gated" || output.status === "changes_requested") return null;
   const applyError = typeof output.meta?.applyError === "string" ? output.meta.applyError : null;
   if (applyError) return { tone: "bad", label: `Couldn't be applied: ${applyError}` };
+  if (closedByComment(output)) return { tone: "idle", label: "You commented" };
   if (output.status === "rejected") return { tone: "bad", label: "Rejected" };
   if (output.kind === "team_agent") return { tone: "ok", label: "Approved: it's on the team" };
   if (output.kind === "drive_change") return { tone: "ok", label: "Deleted: moved to the archive" };

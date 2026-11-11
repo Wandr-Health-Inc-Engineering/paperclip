@@ -8,6 +8,7 @@ import type { TethrAgentSettings, TethrTeamAgent } from "@/api/tethr";
 const settings: TethrAgentSettings = {
   tag: "@paid-ads",
   name: "Paid Ads",
+  icon: "target",
   settingsFrom: null,
   connectors: ["Google Ads"],
   tools: [],
@@ -18,9 +19,10 @@ const settings: TethrAgentSettings = {
   subTeam: [],
 };
 
+const updateAgentSettings = vi.fn(async () => ({}));
 vi.mock("@/api/tethr", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/tethr")>();
-  return { ...actual, tethrApi: { ...actual.tethrApi, agentSettings: vi.fn(async () => settings) } };
+  return { ...actual, tethrApi: { ...actual.tethrApi, agentSettings: vi.fn(async () => settings), updateAgentSettings } };
 });
 vi.mock("../../../lib/router", () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => vi.fn() }));
 
@@ -89,5 +91,28 @@ describe("an agent's settings from its avatar", () => {
     });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(document.body.textContent).toContain("Paid Ads's settings");
+  });
+
+  // Mark, 2026-11-11: "Agents… cannot change their icon once created".
+  it("changes its icon from the sheet", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() =>
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatAvatar working={false} agent={agent} companyId="c1" />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => (host.querySelector("button.tethr-avatar") as HTMLButtonElement).click());
+    await act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Settings")!.click());
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    await act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Change")!.click());
+    const radios = [...document.querySelectorAll('[role="radiogroup"][aria-label="Icon"] [role="radio"]')];
+    expect(radios.map((r) => r.getAttribute("aria-label"))).not.toContain("bot");
+    expect(document.querySelector('[role="radio"][aria-label="target"]')!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => (document.querySelector('[role="radio"][aria-label="rocket"]') as HTMLButtonElement).click());
+    expect(updateAgentSettings).toHaveBeenCalledWith("c1", "@paid-ads", { icon: "rocket" });
   });
 });

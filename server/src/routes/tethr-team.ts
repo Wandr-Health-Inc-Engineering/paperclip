@@ -15,7 +15,7 @@ import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { getRoster } from "../tethr/overseers.js";
 import { getSetup } from "../tethr/setup.js";
 import { AGENT_REPORT_SOURCE } from "../tethr/team-report.js";
-import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposalBrief, validateConnectors } from "../tethr/team-spec.js";
+import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposalBrief, validateConnectors, validateIcon } from "../tethr/team-spec.js";
 import { describePatch, teamConnectorLabels, teamService, type TeamAgent, type TeamPatch } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { requirePerson } from "./tethr-people.js";
@@ -121,6 +121,7 @@ export function tethrTeamRoutes(db: Db): Router {
     res.json({
       tag: agent.tag,
       name: agent.name,
+      icon: agent.icon,
       // A sub-agent's settings live on its lead.
       settingsFrom: lead ? lead.tag : null,
       connectors: agent.connectors,
@@ -205,15 +206,20 @@ export function tethrTeamRoutes(db: Db): Router {
         if (!Number.isInteger(n) || n < 1 || n > TEAM_LIMITS.runsMax) throw new TeamInputError(`Runs a day is a whole number from 1 to ${TEAM_LIMITS.runsMax}.`);
         patch.maxRunsPerDay = n;
       }
+      // Its icon is its own, a sub-agent's too (it's not one of the settings that live on a lead).
+      if (body.icon !== undefined) patch.icon = validateIcon(body.icon);
       if (!Object.keys(patch).length) {
         res.status(400).json({ error: "Nothing to change." });
         return;
       }
       const updated = await team.update(companyId, agent.tag, patch, { userId: actor.actorId });
-      await chats
-        .addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s settings were changed by hand in tethr: ${describePatch(agent, patch).join("; ")}.`)
-        .catch(() => {});
-      res.json({ tag: updated.tag, settings: updated.settings, connectors: updated.connectors });
+      // A new icon alone is only how it looks: nothing tethr needs to hear.
+      if (Object.keys(patch).some((k) => k !== "icon")) {
+        await chats
+          .addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s settings were changed by hand in tethr: ${describePatch(agent, patch).join("; ")}.`)
+          .catch(() => {});
+      }
+      res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors });
     } catch (err) {
       if (err instanceof TeamInputError || err instanceof AgentSettingsError) {
         res.status(400).json({ error: err.message });

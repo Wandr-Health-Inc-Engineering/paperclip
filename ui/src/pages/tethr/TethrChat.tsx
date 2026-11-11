@@ -20,7 +20,6 @@ import {
   RotateCcw,
   Send,
   Square,
-  Users,
   Wrench,
   X,
 } from "lucide-react";
@@ -33,7 +32,7 @@ import { TethrSetupNudge } from "@/components/tethr/SetupNavItem";
 import { Orbit } from "@/components/tethr/Orbit";
 import { Nebula } from "@/components/tethr/Nebula";
 import { StreamingMarkdown } from "@/components/tethr/StreamingMarkdown";
-import { OutputStatusBadge, StatusDot, formatRelative } from "@/components/tethr/primitives";
+import { AgentGlyph, OutputStatusBadge, StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useSidebar } from "../../context/SidebarContext";
 import { useCompany } from "../../context/CompanyContext";
@@ -65,7 +64,7 @@ import { useNotificationsSeenHere } from "./chat/seen";
 import { FileChip, FileChips } from "./chat/file-chip";
 import { AGENT_JOINED_SOURCE, JoinedCard, TeamUpdates } from "./chat/team-updates";
 import { hiddenCard } from "./chat/card-shell";
-import { groupReports, kindLabel } from "@/lib/tethr-cards";
+import { closedByComment, groupReports, kindLabel } from "@/lib/tethr-cards";
 import { enterSends, isTouchOnly } from "@/lib/tethr-composer";
 
 // Chat (phase 17, formerly the Console; Mark's model): one ONGOING chat with
@@ -780,7 +779,7 @@ function ChatEmpty({ isDraft, agent, onPick }: { isDraft: boolean; agent?: Tethr
     return (
       <div className="tethr-reeds flex h-full flex-col items-center justify-center gap-5 px-6 pt-12 text-center">
         <span className="grid h-11 w-11 place-items-center rounded-[14px] bg-primary text-primary-foreground">
-          <Users className="h-5 w-5" />
+          <AgentGlyph icon={agent.icon} className="h-5 w-5" />
         </span>
         <div className="space-y-2">
           <h2 className="tethr-display text-[28px] md:text-[32px]">{agent.name}</h2>
@@ -1075,6 +1074,8 @@ function ActionStatus({ output }: { output: TethrChatOutput }) {
   const [tone, label] =
     output.status === "published"
       ? (["ok", "Done"] as const)
+      : closedByComment(output)
+        ? (["idle", "You commented, nothing ran"] as const)
       : output.status === "rejected"
         ? (["bad", "Rejected"] as const)
         : grant.status === "failed"

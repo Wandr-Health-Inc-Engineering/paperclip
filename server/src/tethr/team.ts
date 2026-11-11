@@ -25,6 +25,7 @@ import {
   LEARNER_ICON,
   validateConnectors,
   validateNeeds,
+  validateIcon,
   validateOwner,
   validateSchedule,
 } from "./team-spec.js";
@@ -172,6 +173,8 @@ export interface TeamPatch {
   needs?: string[];
   /** Settings for some of its tools (merged in; agent-settings.ts parseAgentSettings). */
   settings?: AgentSettings;
+  /** A new icon (one of core's agent icons, not the robot). */
+  icon?: string;
 }
 
 /** Check a change to an agent (update_agent). Only the fields given are changed. */
@@ -204,6 +207,7 @@ export function validateTeamPatch(raw: Record<string, unknown>, companyId: strin
   }
   if (raw.owner !== undefined) patch.ownerRole = validateOwner(raw.owner, "");
   if (raw.needs !== undefined) patch.needs = validateNeeds(raw.needs, needResolver(companyId));
+  if (raw.icon !== undefined) patch.icon = validateIcon(raw.icon);
   return patch;
 }
 
@@ -238,6 +242,7 @@ export function describePatch(agent: TeamAgent, patch: TeamPatch, timezone?: str
   if (patch.maxRunsPerDay !== undefined) lines.push(`Runs a day: ${agent.maxRunsPerDay} → ${patch.maxRunsPerDay}`);
   if (patch.ownerRole !== undefined) lines.push(`Reports to: ${agent.ownerRole} → ${patch.ownerRole}`);
   if (patch.needs !== undefined) lines.push(`Needs: ${patch.needs.join(", ") || "nothing"} (was ${agent.needs.map((n) => n.key).join(", ") || "nothing"})`);
+  if (patch.icon !== undefined) lines.push(`Icon: ${agent.icon ?? "none"} → ${patch.icon}`);
   if (patch.instructions !== undefined) lines.push("", "New instructions:", patch.instructions);
   return lines;
 }
@@ -583,6 +588,7 @@ export function teamService(db: Db) {
     if (patch.title !== undefined) agentSet.title = patch.title;
     if (patch.mission !== undefined) agentSet.capabilities = patch.mission;
     if (patch.budgetMonthlyUsd !== undefined) agentSet.budgetMonthlyCents = Math.round(patch.budgetMonthlyUsd * 100);
+    if (patch.icon !== undefined) agentSet.icon = patch.icon;
     if (Object.keys(agentSet).length) await db.update(agents).set({ ...agentSet, updatedAt: new Date() }).where(eq(agents.id, agent.agentId));
     if (patch.budgetMonthlyUsd !== undefined) {
       await db

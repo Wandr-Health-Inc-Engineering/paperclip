@@ -8,10 +8,10 @@ import type { TethrChatOutput, TethrQuestion } from "@/api/tethr";
 
 vi.mock("../../../lib/router", () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => vi.fn() }));
 const answerQuestion = vi.fn(async () => ({ question: {}, routeRunId: null, threadId: "t1" }));
-const sendChatMessage = vi.fn(async () => ({ routeRunId: "r2", threadId: "t1" }));
+const commentOnOutput = vi.fn(async () => ({ routeRunId: "r2", threadId: "t1" }));
 vi.mock("@/api/tethr", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/tethr")>();
-  return { ...actual, tethrApi: { ...actual.tethrApi, answerQuestion, sendChatMessage } };
+  return { ...actual, tethrApi: { ...actual.tethrApi, answerQuestion, commentOnOutput } };
 });
 
 const { ApprovalCard, QuestionCard } = await import("./decision-cards");
@@ -84,7 +84,8 @@ describe("a connection card", () => {
 
 describe("an approval card's comment", () => {
   // Mark, 2026-11-10: "Commenting doesn't change like pressing approve or reject… It does work to comment but not clear".
-  it("draws a check and says it went to tethr, and the card stays open for the decision", async () => {
+  // Mark, 2026-11-11: "When I submit a comment it doesn't resolve the card": now it closes like a decision.
+  it("closes the card like approve or reject: a check, nothing ran, and the comment goes to the chat", async () => {
     const output: TethrChatOutput = { id: "o1", title: "Send the partner email", status: "gated", sensitivity: "public", kind: "document", body: "Hello partners.", meta: {}, createdAt: "" };
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -106,10 +107,12 @@ describe("an approval card's comment", () => {
     });
     await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await act(async () => new Promise((r) => setTimeout(r, 0)));
-    expect(sendChatMessage).toHaveBeenCalledWith("c1", "t1", 'About your request "Send the partner email": Why this list?');
+    expect(commentOnOutput).toHaveBeenCalledWith("c1", "o1", "Why this list?");
     expect(host.querySelector(".tethr-done-check")).not.toBeNull();
-    expect(host.textContent).toContain("Sent to tethr.");
-    expect(button("Approve")).toBeTruthy();
+    expect(host.textContent).toContain("Comment sent, nothing ran: Send the partner email");
+    // The card is answered: no Approve or Reject left to press.
+    expect(button("Approve")).toBeUndefined();
+    expect(button("Reject")).toBeUndefined();
     act(() => root.unmount());
     host.remove();
   });

@@ -717,6 +717,8 @@ export interface TethrAgentTool {
 export interface TethrAgentSettings {
   tag: string;
   name: string;
+  /** Its icon (a core agent icon name); a person can change it here. */
+  icon: string | null;
   settingsFrom: string | null;
   /** Every tool it has (tethr's own internal tools included). */
   connectors: string[];
@@ -733,6 +735,8 @@ export interface TethrAgentSettingsPatch {
   tools?: Record<string, { mode: "read" | "ask" | "auto"; autonomy?: TethrConnectorAutonomy }>;
   budgetMonthlyUsd?: number;
   maxRunsPerDay?: number;
+  /** A new icon (a core agent icon name, not the robot). */
+  icon?: string;
 }
 
 export interface TethrTeam {
@@ -1450,6 +1454,9 @@ export const tethrApi = {
   output: (c: string, id: string) => api.get<TethrOutputDetail>(`/tethr/${c}/outputs/${id}`),
   decide: (c: string, id: string, decision: string, note?: string) =>
     api.post(`/tethr/${c}/outputs/${id}/decide`, { decision, note }),
+  /** Close a pending card with a comment: nothing it asked for runs, and the comment goes to the chat that asked. */
+  commentOnOutput: (c: string, id: string, comment: string) =>
+    api.post<{ routeRunId: string | null; threadId: string }>(`/tethr/${c}/outputs/${id}/comment`, { comment }),
   revise: (c: string, id: string, note?: string) =>
     api.post<{ outputId: string }>(`/tethr/${c}/outputs/${id}/revise`, { note }),
   drive: (c: string, parentId: string | null) =>
