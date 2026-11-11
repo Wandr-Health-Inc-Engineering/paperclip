@@ -186,6 +186,13 @@ export const TETHR_NOTIFICATION_CHANNELS = [
 export type TethrNotificationChannel =
   (typeof TETHR_NOTIFICATION_CHANNELS)[number];
 
+/**
+ * tethr's own version, shown at the foot of the sidebar and in the account
+ * menu (Paperclip's engine version is separate). Started at 1.02 on
+ * 2026-11-11 (Mark's pick); bump it here when a version ships.
+ */
+export const TETHR_VERSION = "1.02";
+
 /** The name of the company tethr creates on first boot, before anyone has set
  * it up. Setup step 1 treats it as blank and renames the company. */
 export const TETHR_STARTER_COMPANY_NAME = "Your company";

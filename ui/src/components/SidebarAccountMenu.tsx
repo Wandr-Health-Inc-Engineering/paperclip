@@ -18,7 +18,9 @@ import { queryKeys } from "@/lib/queryKeys";
 import { useSidebar } from "../context/SidebarContext";
 import { useTheme } from "../context/ThemeContext";
 import { nextThemePreference, themePreferenceLabel } from "@/components/tethr/TethrThemeSwitch";
+import { TETHR_VERSION } from "@paperclipai/shared";
 import { DesktopTerminalButton } from "@/components/tethr/DesktopTerminalButton";
+import { TethrVersion } from "@/components/tethr/TethrVersion";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { cn } from "../lib/utils";
@@ -172,9 +174,10 @@ export function SidebarAccountMenu({
                 </span>
               </div>
               <p className="truncate text-xs text-muted-foreground">{secondaryLabel}</p>
-              {version ? (
-                <p className="mt-0.5 text-[10px] text-muted-foreground/80">tethr v{version}</p>
-              ) : null}
+              <p className="mt-0.5 text-[10px] text-muted-foreground/80">
+                tethr v{TETHR_VERSION}
+                {version ? ` · Paperclip ${version}` : ""}
+              </p>
             </div>
           </div>
 
@@ -231,7 +234,8 @@ export function SidebarAccountMenu({
           </div>
         </PopoverContent>
       </Popover>
-      {/* tethr desktop app only: its built-in terminal. */}
+      {/* tethr's version, then (desktop app only) its built-in terminal. */}
+      <TethrVersion />
       <DesktopTerminalButton />
     </div>
   );

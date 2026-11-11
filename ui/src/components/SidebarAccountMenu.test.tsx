@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TETHR_VERSION } from "@paperclipai/shared";
 import { SidebarAccountMenu } from "./SidebarAccountMenu";
 
 const mockAuthApi = vi.hoisted(() => ({
@@ -109,7 +110,10 @@ describe("SidebarAccountMenu", () => {
 
     expect(document.body.textContent).toContain("Edit profile");
     expect(document.body.textContent).toContain("Documentation");
-    expect(document.body.textContent).toContain("tethr v1.2.3");
+    // tethr's own version, with Paperclip's engine version beside it (not labelled as tethr's).
+    expect(document.body.textContent).toContain(`tethr v${TETHR_VERSION} · Paperclip 1.2.3`);
+    // And at the foot of the sidebar, beside the account row.
+    expect(document.body.querySelector(`[aria-label="tethr version ${TETHR_VERSION}"]`)?.textContent).toBe(`v${TETHR_VERSION}`);
     expect(document.body.textContent).toContain("jane@example.com");
     expect(document.body.querySelector('[data-slot="popover-content"]')?.className)
       .toContain("w-64");

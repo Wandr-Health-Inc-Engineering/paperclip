@@ -736,6 +736,14 @@ Integrations) edits the instance `.env` (`resolvePaperclipEnvPath()`, i.e.
 - Tests: `tethr-env.test.ts` (7). Verified live: added and removed a dummy key, and the real .env
   came back byte-identical.
 
+## Version number (2026-11-11)
+
+tethr's own version is **`TETHR_VERSION`** in `packages/shared/src/tethr.ts` (started at **1.02**, Mark's
+pick). It shows as quiet mono "v1.02" at the right of the account row at the foot of the sidebar
+(`ui/src/components/tethr/TethrVersion.tsx`, mounted in core `SidebarAccountMenu.tsx`), and the
+account menu reads "tethr v1.02 · Paperclip 0.3.1" (Paperclip's engine version, from `/api/health`,
+is separate and not tethr's). Change the number only there.
+
 ## Startup intro (2026-11-08)
 
 Mark asked for a startup animation when signing in or opening the desktop client.
