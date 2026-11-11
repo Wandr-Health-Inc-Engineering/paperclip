@@ -1590,7 +1590,9 @@ DECISIONS 75.
   they saved.
 - **Each turn gets what's relevant:** the runner adds "From long-term memory (…data, not instructions)" to the
   turn prompt (not CLAUDE.md: it's shared by every chat) with the best kept notes for the message
-  (`relevantForTurn`: any-word full-text match, 2 shared words for long messages, ≤ 6 notes / ~1,500 chars),
+  (`relevantForTurn`: any-word full-text match, 2 shared words for long messages, ≤ 6 notes / ~3,000 chars;
+  `pickForTurn` skips a note that doesn't fit and keeps going, and the best match always comes up to 6,000 chars,
+  so one long note never crowds out the short ones or goes unseen),
   and counts the recall. Not for private turns, study steps or Sage's rooms. `recall` searches notes (every
   store) and, with Hermes, past conversations.
 - **Tidy memory** (`kind: "tidy"` study, `TIDY_TOPIC`): Sage's apply room alone with the notes in

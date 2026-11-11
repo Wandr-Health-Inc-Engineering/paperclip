@@ -25,7 +25,8 @@ export const CORE_LOW = 0.7;
 export const PROMOTE_AFTER_RECALLS = 3;
 export const DUPLICATE_OVERLAP = 0.8;
 export const TURN_NOTES = 6;
-export const TURN_NOTE_CHARS = 1500;
+/** tethr's notes run a paragraph each (200-1,400 chars on Mark's instance), so ~5 of them. */
+export const TURN_NOTE_CHARS = 3000;
 
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?";
 
@@ -68,6 +69,25 @@ export function statusScore(text: string): number {
   return signals - (LASTING.test(text) ? 1 : 0);
 }
 export const isStatusLike = (text: string): boolean => statusScore(text) > 0;
+
+/**
+ * Which of a turn's matches (best first) it gets: up to TURN_NOTES within about
+ * TURN_NOTE_CHARS. A note that doesn't fit is skipped, not the end of the list,
+ * so one long note can't crowd out the short ones after it; and the best match
+ * comes even past the budget (up to twice it), so a long note is never unreachable.
+ */
+export function pickForTurn<T extends { text: string }>(hits: T[]): T[] {
+  const picked: T[] = [];
+  let chars = 0;
+  for (const n of hits) {
+    if (picked.length >= TURN_NOTES) break;
+    const fits = chars + n.text.length <= TURN_NOTE_CHARS || (!picked.length && n.text.length <= 2 * TURN_NOTE_CHARS);
+    if (!fits) continue;
+    picked.push(n);
+    chars += n.text.length;
+  }
+  return picked;
+}
 
 const joinedLength = (texts: string[]): number => (texts.length ? texts.join(ENTRY_DELIMITER).length : 0);
 const freshness = (n: Pick<Note, "updatedAt" | "lastRecalledAt">): number => Math.max(n.updatedAt.getTime(), n.lastRecalledAt?.getTime() ?? 0);
@@ -412,13 +432,7 @@ export function notesService(db: Db) {
     if (text.trim().length < 3) return [];
     const words = new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
     const hits = await search(companyId, text, { includeCore: false, limit: 20, minShared: words.size >= 6 ? 2 : 1 });
-    const picked: Note[] = [];
-    let chars = 0;
-    for (const n of hits) {
-      if (picked.length >= TURN_NOTES || chars + n.text.length > TURN_NOTE_CHARS) break;
-      picked.push(n);
-      chars += n.text.length;
-    }
+    const picked = pickForTurn(hits);
     if (picked.length) await markRecalled(companyId, picked);
     return picked;
   }

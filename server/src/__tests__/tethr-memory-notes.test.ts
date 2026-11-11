@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { createDb, tethrMemoryNotes } from "@paperclipai/db";
-import { chooseCore, isStatusLike, replaceOnce, statusScore, CORE_HIGH, CORE_LOW, PROMOTE_AFTER_RECALLS } from "../tethr/memory/notes.ts";
+import { chooseCore, isStatusLike, pickForTurn, replaceOnce, statusScore, CORE_HIGH, CORE_LOW, PROMOTE_AFTER_RECALLS, TURN_NOTES, TURN_NOTE_CHARS } from "../tethr/memory/notes.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 // Memory without a ceiling (2026-11-10, Mark: "I don't want a cap like this. The
@@ -70,6 +70,20 @@ describe("the always-loaded set", () => {
       6000,
     );
     expect(back.has("dated")).toBe(true);
+  });
+
+  it("gives a turn the short matches after a long one, and never hides the best match for its length", () => {
+    const n = (id: string, chars: number) => ({ id, text: "x".repeat(chars) });
+    const ids = (hits: { id: string }[]) => pickForTurn(hits).map((h) => h.id);
+    // A long best match, then short ones (the shapes on Mark's instance): all come.
+    expect(ids([n("account", 1389), n("kits", 204), n("channels", 241), n("blog", 586)])).toEqual(["account", "kits", "channels", "blog"]);
+    // A long note that doesn't fit is skipped; the ones after it still come.
+    expect(ids([n("a", 1400), n("b", 1400), n("too-long", 900), n("short", 150)])).toEqual(["a", "b", "short"]);
+    // The best match comes even past the budget; then only what still fits.
+    expect(ids([n("huge", TURN_NOTE_CHARS + 500), n("next", 300)])).toEqual(["huge"]);
+    expect(ids([n("absurd", 2 * TURN_NOTE_CHARS + 1), n("next", 300)])).toEqual(["next"]);
+    // Never more than TURN_NOTES.
+    expect(pickForTurn(Array.from({ length: 10 }, (_, i) => n(String(i), 50)))).toHaveLength(TURN_NOTES);
   });
 
   it("keeps what fits, moves status and stale notes out past 85%, never a pinned one, and lands near 70%", () => {
