@@ -1329,6 +1329,27 @@ DECISIONS 67-68.
   **change_event can't be filtered by `change_resource_name`** (PROHIBITED_FIELD_IN_WHERE_CLAUSE):
   read by type and match in code. Every request shape passed Google's `validateOnly` on Mark's
   account (2026-11-10); nothing was created.
+- **Who sees the ads (2026-11-11, Mark: the paid-ads agent "cannot change demographics… it should be
+  able to change this so it can make decisions on it and improvements"; it had handed him a checklist
+  to exclude 65+):** `ads_change` actions `exclude_demographics` / `include_demographics` with
+  `campaign_id` (every ad group in it now) or `ad_group_id`, plus `ages` (18-24 … 65+, unknown),
+  `genders`, `household_income` (top_10 … lower_50, unknown). On Search every group is in until
+  excluded and **no criterion is stored until then**; excluding = a negative ad group criterion
+  (`ageRange`/`gender`/`incomeRange`), including again = removing that exclusion (the one remove the
+  ads tools make). **Parental status is refused for Search ad groups** (Google said so on
+  validateOnly), so it isn't offered. These parse with `needsAccount` and empty operations;
+  `resolveDemographics` (google-ads-write.ts) reads the campaign's ad groups and current exclusions
+  (`demographicExclusionsQuery`), then `demographicOperations` (pure) builds only what's new, refuses
+  excluding every group of a kind in an ad group (that's a pause), and refuses excluding and including
+  the same group in one call. Nothing new to send → "Nothing needed changing", no batch. It's class
+  `write`, so it follows Google Ads' mode with no spend check (narrowing spends nothing more).
+  `google_ads_report` gained `demographics` (`formatDemographics`, pure): per live campaign (paused ones
+  only if they ran), impressions/clicks/cost/conversions by age, gender and household income, which
+  are EXCLUDED in how many ad groups, and "a person changed this in Google Ads on …" from change_event
+  (AD_GROUP_CRITERION, person clients, 14 days). The Google Ads rules line tells tethr to tune who
+  sees the ads itself, never in a checklist. Verified on Mark's account with validateOnly (2026-11-11):
+  excluding 65+ across his live campaign, gender + income, and taking back a real exclusion on an old
+  paused campaign; nothing was changed. Tests in `tethr-autonomy.test.ts` (+4).
 - **UI:** `settings/ConnectorAutonomy.tsx` under every connector on Integrations (Ask or Automatic):
   the three settings, the cap, planned or spent vs cap, the last 20 changes
   (`GET /tethr/:c/integrations/:label/activity`). Wording in `lib/tethr-autonomy.ts`.

@@ -203,7 +203,11 @@ export const KNOWN_CONNECTORS: Array<{ label: string; blurb: string; tools: numb
   { label: "Canva", blurb: "Search, create, edit, resize and export designs; brand templates and kits; generate images and videos.", tools: 47 },
   { label: "Figma", blurb: "Read design files, components and variables; create and edit files, diagrams and images.", tools: 40 },
   { label: "Mercury", blurb: "Bank: accounts, balances, transactions, statements, cards, budgets and categories; moving money follows Spending.", tools: 0 },
-  { label: "Google Ads", blurb: "tethr's own Google Ads tools: build and change campaigns, keywords, ads and budgets. Reports work in any mode.", tools: 3 },
+  {
+    label: "Google Ads",
+    blurb: "tethr's own Google Ads tools: build and change campaigns, keywords, ads and budgets, and who sees them (age, gender, household income). Reports work in any mode.",
+    tools: 3,
+  },
   { label: "Tethr tools", blurb: "Tethr's own tools: score long lists with Jev, Google keyword ideas, goals, memory, the growth map, lessons, documents, Google Ads reports, running its team of agents, and asking you with a card (a question, a checklist, a missing connection, files to delete).", tools: 26 },
 ];
 
@@ -336,7 +340,7 @@ export function integrationRulesText(cfg: IntegrationsConfig): string {
 function googleAdsLine(cfg: IntegrationsConfig): string {
   const mode = modeFor(cfg, "Google Ads");
   if (mode === "ask" || mode === "auto") {
-    return "- Google Ads: change it with the ads_ tools (ads_create_campaign, ads_change, ads_set_budget). Read the account first (google_ads_report, report \"structure\"), load the paid-ads playbook, keep a small budget to one campaign, and never undo a change a person made there. New campaigns start paused; turning one on or raising a budget is spending.";
+    return "- Google Ads: change it with the ads_ tools (ads_create_campaign, ads_change, ads_set_budget). Read the account first (google_ads_report, report \"structure\"), load the paid-ads playbook, keep a small budget to one campaign, and never undo a change a person made there. New campaigns start paused; turning one on or raising a budget is spending. Who sees the ads is yours to tune too: read report \"demographics\", then exclude or include ages, genders or household income with ads_change, never in a checklist.";
   }
   return "- Google Ads: reports only (google_ads_report). For a change, hand the person a checklist with the exact settings.";
 }

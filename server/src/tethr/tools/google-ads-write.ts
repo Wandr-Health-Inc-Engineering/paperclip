@@ -1,8 +1,18 @@
 import type { SpendAdapter, SpendAssessment } from "../spend/adapters.js";
 import { DAYS_PER_MONTH } from "../spend/amount.js";
 import { getIntegrations } from "../integrations.js";
-import { adsHeaders, API_VERSIONS, field, getConfig, microsToAmount, query } from "./google-ads.js";
-import { AdsInputError, companyDomains, parseBudget, parseChanges, plannedFromBudgets, type MutateOperation } from "./google-ads-ops.js";
+import { adsHeaders, API_VERSIONS, demographicExclusionsQuery, exclusionKeyOf, field, getConfig, microsToAmount, PERSON_CLIENTS, query } from "./google-ads.js";
+import {
+  AdsInputError,
+  companyDomains,
+  demographicOperations,
+  parseBudget,
+  parseChanges,
+  plannedFromBudgets,
+  type AdsChange,
+  type Exclusions,
+  type MutateOperation,
+} from "./google-ads-ops.js";
 
 // Changing a Google Ads account (googleAds:mutate), reading what it plans to
 // spend, and the spend adapter the approval gate uses for the cap and for
@@ -121,8 +131,41 @@ async function accountCurrency(): Promise<string> {
   return currencyCache;
 }
 
-/** Clients a person uses (not the API tethr itself uses). */
-const PERSON_CLIENTS = new Set(["GOOGLE_ADS_WEB_CLIENT", "GOOGLE_ADS_MOBILE_APP", "GOOGLE_ADS_EDITOR"]);
+/**
+ * Demographic changes as operations: a campaign means every ad group in it now,
+ * and who's already excluded is read first, so excluding twice or including a
+ * group that's already in changes nothing. Other changes pass through.
+ */
+export async function resolveDemographics(customerId: string, changes: AdsChange[]): Promise<AdsChange[]> {
+  const pending = changes.filter((c) => c.needsAccount);
+  if (!pending.length) return changes;
+  const backend = adsBackend();
+  const groupsOf = new Map<string, string[]>();
+  for (const c of pending) {
+    if (!c.campaignId || groupsOf.has(c.campaignId)) continue;
+    const rows = await backend.search(`SELECT ad_group.id FROM ad_group WHERE campaign.id = ${c.campaignId} AND ad_group.status != 'REMOVED'`);
+    groupsOf.set(c.campaignId, rows.map((r) => String((field(r, "ad_group") as Record<string, unknown> | undefined)?.id ?? "")).filter((id) => /^\d+$/.test(id)));
+  }
+  const groupsFor = (c: AdsChange) => (c.adGroupId ? [c.adGroupId] : (groupsOf.get(c.campaignId ?? "") ?? []));
+  const allGroups = [...new Set(pending.flatMap(groupsFor))];
+  const excluded: Exclusions = new Map();
+  if (allGroups.length) {
+    for (const row of await backend.search(demographicExclusionsQuery(allGroups))) {
+      const found = exclusionKeyOf(row);
+      if (found) excluded.set(found.key, found.resourceName);
+    }
+  }
+  return changes.map((c) => {
+    if (!c.needsAccount) return c;
+    const groups = groupsFor(c);
+    if (!groups.length) throw new AdsInputError(`campaign ${c.campaignId} has no ad groups, so there's no one to include or exclude.`);
+    const { operations, already } = demographicOperations(customerId, c, groups, excluded);
+    const scope = c.campaignId ? ` (${groups.length} ad group${groups.length === 1 ? "" : "s"})` : "";
+    const note = !already ? "" : operations.length ? `; ${already} already ${c.action === "exclude_demographics" ? "excluded" : "included"}` : `: already ${c.action === "exclude_demographics" ? "excluded" : "included"}, nothing to change`;
+    return { ...c, needsAccount: false, operations, summary: `${c.summary}${scope}${note}` };
+  });
+}
+
 const EDIT_WINDOW_DAYS = 14;
 
 /** A person's change to this campaign or budget in the last two weeks, said in a line, or null. */

@@ -127,13 +127,13 @@ export const TETHR_TOOL_DEFS: McpToolDef[] = [
   {
     name: "google_ads_report",
     description:
-      "Read-only numbers from the company's Google Ads account: report is overview (spend, clicks, conversions, cost per conversion), campaigns, keywords, search_terms, or structure (every campaign's id, status and daily budget; with campaign_id, its ad groups, keywords and ads with their ids). days is the lookback (default 30). Use it for what the ads actually did, and before any change; keyword_ideas is for search volumes before spending. To change the account use the ads_ tools when you have them; without them a person makes changes, so hand them a checklist (the checklist tool) with the exact settings to enter.",
+      "Read-only numbers from the company's Google Ads account: report is overview (spend, clicks, conversions, cost per conversion), campaigns, keywords, search_terms, structure (every campaign's id, status and daily budget; with campaign_id, its ad groups, keywords and ads with their ids), or demographics (who the ads reached by age, gender and household income, per campaign, and which groups are excluded). days is the lookback (default 30). Use it for what the ads actually did, and before any change; keyword_ideas is for search volumes before spending. To change the account use the ads_ tools when you have them; without them a person makes changes, so hand them a checklist (the checklist tool) with the exact settings to enter.",
     inputSchema: {
       type: "object",
       properties: {
-        report: { type: "string", enum: ["overview", "campaigns", "keywords", "search_terms", "structure"] },
+        report: { type: "string", enum: ["overview", "campaigns", "keywords", "search_terms", "structure", "demographics"] },
         days: { type: "number", description: "Lookback in days, 1 to 365 (default 30)." },
-        campaign_id: { type: "string", description: "structure only: show one campaign's ad groups, keywords and ads." },
+        campaign_id: { type: "string", description: "structure: show one campaign's ad groups, keywords and ads. demographics: one campaign only." },
       },
       required: ["report"],
     },

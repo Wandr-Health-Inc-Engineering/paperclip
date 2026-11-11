@@ -3,7 +3,9 @@
 //
 // Built in: new campaigns start PAUSED (turning one on is spending, which the
 // gate checks), Search on Google only, ads point at the company's own website,
-// and nothing is ever removed (stopping something means pausing it).
+// and nothing is ever removed (stopping something means pausing it). The one
+// remove is taking back a demographic exclusion, which shows ads to that group
+// again.
 
 import { DAYS_PER_MONTH } from "../spend/amount.js";
 
@@ -195,14 +197,184 @@ const RESOURCE: Record<string, { path: string; op: string; pair: boolean }> = {
   ad: { path: "adGroupAds", op: "adGroupAdOperation", pair: true },
 };
 
+// Who an ad group shows to (Mark, 2026-11-11: the paid-ads agent "cannot change
+// demographics… it should be able to change this so it can make decisions on
+// it"). On Search, Google takes exclusions by age, gender and household income
+// as negative ad group criteria; every group is in until it's excluded, and no
+// criterion is stored until then. Parental status is refused for Search ad
+// groups (checked against Google with validateOnly, 2026-11-11), so it isn't here.
+
+export type DemographicDimension = "age" | "gender" | "income";
+
+export interface Demographic {
+  dimension: DemographicDimension;
+  /** Google's type, e.g. AGE_RANGE_65_UP. */
+  type: string;
+  /** In words: "ages 65+". */
+  words: string;
+}
+
+export const DEMOGRAPHICS: Record<DemographicDimension, { input: string; criterion: string; field: string; noun: string; values: Record<string, readonly [string, string]> }> = {
+  age: {
+    input: "ages",
+    criterion: "AGE_RANGE",
+    field: "ageRange",
+    noun: "age group",
+    values: {
+      "18-24": ["AGE_RANGE_18_24", "ages 18-24"],
+      "25-34": ["AGE_RANGE_25_34", "ages 25-34"],
+      "35-44": ["AGE_RANGE_35_44", "ages 35-44"],
+      "45-54": ["AGE_RANGE_45_54", "ages 45-54"],
+      "55-64": ["AGE_RANGE_55_64", "ages 55-64"],
+      "65+": ["AGE_RANGE_65_UP", "ages 65+"],
+      unknown: ["AGE_RANGE_UNDETERMINED", "unknown age"],
+    },
+  },
+  gender: {
+    input: "genders",
+    criterion: "GENDER",
+    field: "gender",
+    noun: "gender",
+    values: { male: ["MALE", "men"], female: ["FEMALE", "women"], unknown: ["UNDETERMINED", "unknown gender"] },
+  },
+  income: {
+    input: "household_income",
+    criterion: "INCOME_RANGE",
+    field: "incomeRange",
+    noun: "household income group",
+    values: {
+      top_10: ["INCOME_RANGE_90_UP", "household income top 10%"],
+      "11_20": ["INCOME_RANGE_80_90", "household income 11-20%"],
+      "21_30": ["INCOME_RANGE_70_80", "household income 21-30%"],
+      "31_40": ["INCOME_RANGE_60_70", "household income 31-40%"],
+      "41_50": ["INCOME_RANGE_50_60", "household income 41-50%"],
+      lower_50: ["INCOME_RANGE_0_50", "household income lower 50%"],
+      unknown: ["INCOME_RANGE_UNDETERMINED", "unknown household income"],
+    },
+  },
+};
+
+const DIMENSIONS = Object.keys(DEMOGRAPHICS) as DemographicDimension[];
+
+/** A demographic from Google's type (AGE_RANGE_65_UP), or null. */
+export function demographicOf(type: string): Demographic | null {
+  for (const dimension of DIMENSIONS) {
+    for (const [t, words] of Object.values(DEMOGRAPHICS[dimension].values)) if (t === type) return { dimension, type: t, words };
+  }
+  return null;
+}
+
+/** "65+", "65_up", "AGE_RANGE_65_UP", "Female", "top 10%" → the key of that dimension's value. */
+function demographicKey(dimension: DemographicDimension, raw: unknown): string | null {
+  const values = DEMOGRAPHICS[dimension].values;
+  const s = String(raw ?? "").trim();
+  for (const [key, [type]] of Object.entries(values)) if (s.toUpperCase() === type) return key;
+  let k = s.toLowerCase().replace(/%/g, "").replace(/\s+/g, "_");
+  if (dimension === "age") k = k.replace(/_/g, "-").replace(/^65(-?up|-?plus|-and-(over|up|older))$/, "65+").replace(/^(undetermined|unknown-age)$/, "unknown");
+  if (dimension === "gender") k = { men: "male", man: "male", women: "female", woman: "female", undetermined: "unknown" }[k] ?? k;
+  if (dimension === "income") k = k.replace(/-/g, "_").replace(/^top_?10$/, "top_10").replace(/^(bottom|lower)_?50$/, "lower_50").replace(/^undetermined$/, "unknown");
+  return k in values ? k : null;
+}
+
+function parseDemographics(c: Record<string, unknown>, label: string): Demographic[] {
+  const out: Demographic[] = [];
+  for (const dimension of DIMENSIONS) {
+    const { input, values } = DEMOGRAPHICS[dimension];
+    const list = c[input] === undefined ? [] : Array.isArray(c[input]) ? (c[input] as unknown[]) : [c[input]];
+    for (const raw of list) {
+      const key = demographicKey(dimension, raw);
+      if (!key) throw new AdsInputError(`${label}: ${input} can be ${Object.keys(values).join(", ")}; "${String(raw)}" isn't one.`);
+      const [type, words] = values[key]!;
+      if (!out.some((d) => d.type === type)) out.push({ dimension, type, words });
+    }
+  }
+  if (!out.length) throw new AdsInputError(`${label}: name who it's about: ages, genders or household_income.`);
+  // In each dimension's own order (55-64 before 65+), whatever order they came in.
+  const order = DIMENSIONS.flatMap((d) => Object.values(DEMOGRAPHICS[d].values).map(([t]) => t));
+  return out.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type));
+}
+
 /** One change, already checked, and what it does to spending (read by the spend adapter). */
 export interface AdsChange {
-  action: "pause" | "enable" | "add_keywords" | "add_negatives" | "add_ad" | "add_ad_group" | "set_keyword_bid" | "rename";
+  action:
+    | "pause"
+    | "enable"
+    | "add_keywords"
+    | "add_negatives"
+    | "add_ad"
+    | "add_ad_group"
+    | "set_keyword_bid"
+    | "rename"
+    | "exclude_demographics"
+    | "include_demographics";
   /** For pause/enable/rename: what it applies to. */
   target?: "campaign" | "ad_group" | "keyword" | "ad";
   id?: string;
+  /** For demographics: every ad group in this campaign, or this one ad group. */
+  campaignId?: string;
+  adGroupId?: string;
+  demographics?: Demographic[];
+  /**
+   * Demographic changes read the account before they become operations (which
+   * ad groups, who's already excluded): `operations` stays empty until
+   * resolveDemographics (google-ads-write.ts) fills it.
+   */
+  needsAccount?: boolean;
   operations: MutateOperation[];
   summary: string;
+}
+
+/** Who's excluded now: `${adGroupId}|${type}` → that exclusion's resource name. */
+export type Exclusions = Map<string, string>;
+
+const NEW_EXCLUSION = "(new)";
+
+/**
+ * A demographic change as operations, against who's excluded now. Excluding
+ * creates a negative criterion per ad group; including again removes the
+ * exclusion. `excluded` is updated as it goes, so later changes in the same
+ * call see earlier ones. Refuses to exclude every group of a kind in an ad
+ * group: its ads would stop showing, which is a pause.
+ */
+export function demographicOperations(customerId: string, change: AdsChange, adGroupIds: string[], excluded: Exclusions): { operations: MutateOperation[]; already: number } {
+  const base = `customers/${customerId}`;
+  const operations: MutateOperation[] = [];
+  let already = 0;
+  for (const adGroup of adGroupIds) {
+    for (const d of change.demographics ?? []) {
+      const key = `${adGroup}|${d.type}`;
+      const existing = excluded.get(key);
+      if (change.action === "exclude_demographics") {
+        if (existing) {
+          already++;
+          continue;
+        }
+        operations.push({ adGroupCriterionOperation: { create: { adGroup: `${base}/adGroups/${adGroup}`, negative: true, [DEMOGRAPHICS[d.dimension].field]: { type: d.type } } } });
+        excluded.set(key, NEW_EXCLUSION);
+      } else {
+        if (!existing) {
+          already++;
+          continue;
+        }
+        if (existing === NEW_EXCLUSION) throw new AdsInputError(`this call both excludes and includes ${d.words} in ad group ${adGroup}; pick one.`);
+        operations.push({ adGroupCriterionOperation: { remove: existing } });
+        excluded.delete(key);
+      }
+    }
+    if (change.action !== "exclude_demographics") continue;
+    for (const dimension of new Set((change.demographics ?? []).map((d) => d.dimension))) {
+      const types = Object.values(DEMOGRAPHICS[dimension].values).map(([t]) => t);
+      if (types.every((t) => excluded.has(`${adGroup}|${t}`))) {
+        throw new AdsInputError(`that would exclude every ${DEMOGRAPHICS[dimension].noun} in ad group ${adGroup}, so its ads would stop showing. Pause the ad group instead.`);
+      }
+    }
+  }
+  return { operations, already };
+}
+
+function demographicSummary(action: AdsChange["action"], demographics: Demographic[], where: string): string {
+  const who = demographics.map((d) => d.words).join(", ");
+  return action === "exclude_demographics" ? `Stop showing ads to ${who} in ${where}` : `Show ads to ${who} again in ${where}`;
 }
 
 /** The changes an ads_change call asks for, as operations. */
@@ -267,6 +439,16 @@ export function parseChanges(customerId: string, raw: unknown, domains: string[]
         summary: `Set keyword ${id}'s bid to $${bid}`,
       };
     }
+    if (action === "exclude_demographics" || action === "include_demographics") {
+      const demographics = parseDemographics(c, label);
+      if (c.ad_group_id !== undefined && c.ad_group_id !== "") {
+        const adGroupId = idOf(c.ad_group_id, `${label} ad_group_id`);
+        return { action, adGroupId, demographics, needsAccount: true, operations: [], summary: demographicSummary(action, demographics, `ad group ${adGroupId}`) };
+      }
+      if (c.campaign_id === undefined || c.campaign_id === "") throw new AdsInputError(`${label}: give campaign_id (every ad group in it) or ad_group_id.`);
+      const campaignId = idOf(c.campaign_id, `${label} campaign_id`);
+      return { action, campaignId, demographics, needsAccount: true, operations: [], summary: demographicSummary(action, demographics, `campaign ${campaignId}`) };
+    }
     if (action === "rename") {
       const target = String(c.target ?? "");
       if (target !== "campaign" && target !== "ad_group") throw new AdsInputError(`${label}: only a campaign or an ad group can be renamed.`);
@@ -275,7 +457,9 @@ export function parseChanges(customerId: string, raw: unknown, domains: string[]
       const name = text(c.name, `${label} name`, ADS_LIMITS.name);
       return { action, target, id, operations: [{ [r.op]: { update: { resourceName: `${base}/${r.path}/${id}`, name }, updateMask: "name" } }], summary: `Rename ${target.replace("_", " ")} ${id} to "${name}"` };
     }
-    throw new AdsInputError(`${label}: action must be pause, enable, add_keywords, add_negatives, add_ad, add_ad_group, set_keyword_bid or rename. Nothing is removed in Google Ads; pause it instead.`);
+    throw new AdsInputError(
+      `${label}: action must be pause, enable, add_keywords, add_negatives, add_ad, add_ad_group, set_keyword_bid, rename, exclude_demographics or include_demographics. Nothing is removed in Google Ads; pause it instead.`,
+    );
   });
 }
 

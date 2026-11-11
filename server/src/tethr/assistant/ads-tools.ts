@@ -1,7 +1,7 @@
 import { getIntegrations } from "../integrations.js";
 import { GOOGLE_ADS_WRITE_TOOLS } from "../native-connectors.js";
-import { AdsInputError, buildBudget, buildCreateCampaign, companyDomains, parseBudget, parseCampaign, parseChanges, ADS_LIMITS } from "../tools/google-ads-ops.js";
-import { AdsApiError, adsBackend, campaignState } from "../tools/google-ads-write.js";
+import { AdsInputError, buildBudget, buildCreateCampaign, companyDomains, DEMOGRAPHICS, parseBudget, parseCampaign, parseChanges, ADS_LIMITS } from "../tools/google-ads-ops.js";
+import { AdsApiError, adsBackend, campaignState, resolveDemographics } from "../tools/google-ads-write.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
 // Google Ads changes as tethr tools (connector "Google Ads" in Integrations,
@@ -43,7 +43,7 @@ export const ADS_TOOL_DEFS: McpToolDef[] = [
   {
     name: "ads_change",
     description:
-      "Change a Google Ads account, up to 20 changes in one go: pause or enable (target campaign, ad_group, keyword or ad, with its id), add_keywords (ad_group_id), add_negatives (campaign_id), add_ad (ad_group_id, final_url, headlines, descriptions), add_ad_group (campaign_id, name, keywords), set_keyword_bid (keyword_id, max_cpc), rename (campaign or ad_group). Ids come from google_ads_report with report \"structure\" (keywords and ads are adGroupId~id). Nothing is ever removed: pause instead. Turning a campaign on is spending, which follows the Spending setting. Read the account first, and never undo a change a person made in Google Ads.",
+      "Change a Google Ads account, up to 20 changes in one go: pause or enable (target campaign, ad_group, keyword or ad, with its id), add_keywords (ad_group_id), add_negatives (campaign_id), add_ad (ad_group_id, final_url, headlines, descriptions), add_ad_group (campaign_id, name, keywords), set_keyword_bid (keyword_id, max_cpc), rename (campaign or ad_group), exclude_demographics / include_demographics (who sees the ads: campaign_id for every ad group in it, or ad_group_id; with ages, genders and/or household_income). Excluding stops showing ads to that group; including takes an exclusion back. Read google_ads_report \"demographics\" first (who clicked and bought, what's excluded), and remember a new ad group starts with everyone included. Ids come from google_ads_report with report \"structure\" (keywords and ads are adGroupId~id). Nothing is ever removed: pause instead. Turning a campaign on is spending, which follows the Spending setting. Read the account first, and never undo a change a person made in Google Ads.",
     inputSchema: {
       type: "object",
       properties: {
@@ -52,7 +52,10 @@ export const ADS_TOOL_DEFS: McpToolDef[] = [
           items: {
             type: "object",
             properties: {
-              action: { type: "string", enum: ["pause", "enable", "add_keywords", "add_negatives", "add_ad", "add_ad_group", "set_keyword_bid", "rename"] },
+              action: {
+                type: "string",
+                enum: ["pause", "enable", "add_keywords", "add_negatives", "add_ad", "add_ad_group", "set_keyword_bid", "rename", "exclude_demographics", "include_demographics"],
+              },
               target: { type: "string", enum: ["campaign", "ad_group", "keyword", "ad"] },
               id: { type: "string" },
               campaign_id: { type: "string" },
@@ -64,6 +67,13 @@ export const ADS_TOOL_DEFS: McpToolDef[] = [
               descriptions: { type: "array", items: { type: "string" } },
               max_cpc: { type: "number" },
               name: { type: "string" },
+              ages: { type: "array", items: { type: "string", enum: Object.keys(DEMOGRAPHICS.age.values) }, description: "Demographics: age groups." },
+              genders: { type: "array", items: { type: "string", enum: Object.keys(DEMOGRAPHICS.gender.values) }, description: "Demographics: genders." },
+              household_income: {
+                type: "array",
+                items: { type: "string", enum: Object.keys(DEMOGRAPHICS.income.values) },
+                description: "Demographics: household income groups (top_10 = top 10%, lower_50 = lower 50%). US and a few other countries only.",
+              },
             },
             required: ["action"],
           },
@@ -107,9 +117,13 @@ export async function runAdsTool(name: string, args: Record<string, unknown>, ct
       };
     }
     if (name === "ads_change") {
-      const changes = parseChanges(customer, args.changes, domains);
-      await backend.mutate(changes.flatMap((c) => c.operations));
-      return { text: `Done in Google Ads:\n${changes.map((c) => `- ${c.summary}`).join("\n")}`, meta: { changes: changes.length } };
+      const changes = await resolveDemographics(customer, parseChanges(customer, args.changes, domains));
+      const operations = changes.flatMap((c) => c.operations);
+      const lines = changes.map((c) => `- ${c.summary}`).join("\n");
+      if (!operations.length) return { text: `Nothing needed changing in Google Ads:\n${lines}`, meta: { changes: 0 } };
+      await backend.mutate(operations);
+      const newGroups = changes.some((c) => c.action === "exclude_demographics" && c.campaignId) ? "\nA new ad group starts with everyone included: exclude there too if it should match." : "";
+      return { text: `Done in Google Ads:\n${lines}${newGroups}`, meta: { changes: changes.length } };
     }
     if (name === "ads_set_budget") {
       const { campaignId, dailyBudget } = parseBudget(args);

@@ -14,7 +14,8 @@ import { monthlyAmountOf } from "../tethr/spend/amount.ts";
 import { checkSpend } from "../tethr/spend/guard.ts";
 import { setSpendAdapterForTests, type SpendAdapter } from "../tethr/spend/adapters.ts";
 import { changeStore, recentChanges, recordChange, spentThisMonth } from "../tethr/spend/log.ts";
-import { AdsInputError, buildCreateCampaign, parseCampaign, parseChanges, plannedFromBudgets } from "../tethr/tools/google-ads-ops.ts";
+import { AdsInputError, buildCreateCampaign, demographicOperations, parseCampaign, parseChanges, plannedFromBudgets } from "../tethr/tools/google-ads-ops.ts";
+import { formatDemographics } from "../tethr/tools/google-ads.ts";
 import { setAdsBackendForTests, type AdsBackend } from "../tethr/tools/google-ads-write.ts";
 import { connectionsContextText } from "../tethr/connections.ts";
 import type { MutateOperation } from "../tethr/tools/google-ads-ops.ts";
@@ -179,6 +180,75 @@ describe("Google Ads changes as operations", () => {
     expect(() => parseChanges("123", [{ action: "pause", target: "keyword", id: "66" }], DOMAINS)).toThrow(/adGroupId~id/);
     expect(plannedFromBudgets([{ budget: "b1", dailyAmount: 10 }, { budget: "b1", dailyAmount: 10 }, { budget: "b2", dailyAmount: 5 }])).toBeCloseTo(15 * 30.4);
   });
+
+  // Mark, 2026-11-11: the paid-ads agent "cannot change demographics… it should be
+  // able to change this so it can make decisions on it and improvements".
+  it("reads who to include or exclude in plain words, and needs a campaign or an ad group", () => {
+    const [byCampaign, byGroup] = parseChanges(
+      "123",
+      [
+        { action: "exclude_demographics", campaign_id: "111", ages: ["65_up", "AGE_RANGE_55_64"], genders: ["Women"] },
+        { action: "include_demographics", ad_group_id: "555", household_income: ["top 10%", "lower_50"] },
+      ],
+      DOMAINS,
+    );
+    expect(byCampaign).toMatchObject({ campaignId: "111", needsAccount: true, operations: [], summary: "Stop showing ads to ages 55-64, ages 65+, women in campaign 111" });
+    expect(byCampaign!.demographics!.map((d) => d.type)).toEqual(["AGE_RANGE_55_64", "AGE_RANGE_65_UP", "FEMALE"]);
+    expect(byGroup!.summary).toBe("Show ads to household income top 10%, household income lower 50% again in ad group 555");
+    expect(() => parseChanges("123", [{ action: "exclude_demographics", ages: ["65+"] }], DOMAINS)).toThrow(/campaign_id \(every ad group in it\) or ad_group_id/);
+    expect(() => parseChanges("123", [{ action: "exclude_demographics", campaign_id: "111", ages: ["70+"] }], DOMAINS)).toThrow(/ages can be 18-24, .*"70\+" isn't one/);
+    expect(() => parseChanges("123", [{ action: "exclude_demographics", campaign_id: "111" }], DOMAINS)).toThrow(/ages, genders or household_income/);
+    // Parental status is refused by Google for Search ad groups, so tethr doesn't offer it.
+    expect(() => parseChanges("123", [{ action: "exclude_demographics", campaign_id: "111", parental_status: ["parent"] }], DOMAINS)).toThrow(/ages, genders or household_income/);
+    // The approval card names who it's about.
+    const c = classify("mcp__tethr__ads_change", { changes: [{ action: "exclude_demographics", campaign_id: "111", ages: ["65+"] }] }, CTX);
+    expect(c).toMatchObject({ connector: "Google Ads", cls: "write", summary: "Changing Google Ads: exclude demographics 65+" });
+  });
+
+  it("excludes with a negative criterion per ad group, takes one back by removing it, and never shuts an ad group off", () => {
+    const [exclude] = parseChanges("123", [{ action: "exclude_demographics", campaign_id: "111", ages: ["65+", "55-64"] }], DOMAINS);
+    // 55-64 is already out in ad group 1: only what's new is sent.
+    const excluded = new Map([["1|AGE_RANGE_55_64", "customers/123/adGroupCriteria/1~503005"]]);
+    const made = demographicOperations("123", exclude!, ["1", "2"], excluded);
+    expect(made.already).toBe(1);
+    expect(made.operations).toEqual([
+      { adGroupCriterionOperation: { create: { adGroup: "customers/123/adGroups/1", negative: true, ageRange: { type: "AGE_RANGE_65_UP" } } } },
+      { adGroupCriterionOperation: { create: { adGroup: "customers/123/adGroups/2", negative: true, ageRange: { type: "AGE_RANGE_55_64" } } } },
+      { adGroupCriterionOperation: { create: { adGroup: "customers/123/adGroups/2", negative: true, ageRange: { type: "AGE_RANGE_65_UP" } } } },
+    ]);
+    const [include] = parseChanges("123", [{ action: "include_demographics", ad_group_id: "1", ages: ["55-64", "18-24"] }], DOMAINS);
+    const back = demographicOperations("123", include!, ["1"], new Map([["1|AGE_RANGE_55_64", "customers/123/adGroupCriteria/1~503005"]]));
+    expect(back).toEqual({ operations: [{ adGroupCriterionOperation: { remove: "customers/123/adGroupCriteria/1~503005" } }], already: 1 });
+    // Excluding and including the same group in one call is refused.
+    expect(() => demographicOperations("123", include!, ["1"], new Map([["1|AGE_RANGE_55_64", "(new)"]]))).toThrow(/both excludes and includes ages 55-64/);
+    // Every gender out = nobody sees the ads: that's a pause.
+    const [everyone] = parseChanges("123", [{ action: "exclude_demographics", ad_group_id: "1", genders: ["male", "female"] }], DOMAINS);
+    expect(() => demographicOperations("123", everyone!, ["1"], new Map([["1|UNDETERMINED", "customers/123/adGroupCriteria/1~20"]]))).toThrow(/every gender in ad group 1.*Pause the ad group instead/);
+  });
+
+  it("reports who the ads reached, what's excluded, and what a person set by hand", () => {
+    const text = formatDemographics({
+      days: 30,
+      campaigns: [{ id: "111", name: "Brand", status: "ENABLED", adGroups: 2 }],
+      rows: [
+        { campaignId: "111", type: "AGE_RANGE_25_34", impressions: 10, clicks: 1, cost: 2, conversions: 1 },
+        { campaignId: "111", type: "AGE_RANGE_25_34", impressions: 5, clicks: 1, cost: 1.5, conversions: 0 },
+        { campaignId: "111", type: "AGE_RANGE_65_UP", impressions: 27, clicks: 1, cost: 2.47, conversions: 0 },
+        { campaignId: "111", type: "FEMALE", impressions: 3, clicks: 0, cost: 0, conversions: 0 },
+      ],
+      exclusions: [
+        { campaignId: "111", adGroupId: "1", type: "AGE_RANGE_65_UP", byPersonOn: null },
+        { campaignId: "111", adGroupId: "2", type: "AGE_RANGE_65_UP", byPersonOn: "2026-11-10" },
+        { campaignId: "111", adGroupId: "2", type: "INCOME_RANGE_0_50", byPersonOn: null },
+      ],
+    });
+    expect(text).toContain("Campaign 111: Brand [ENABLED], 2 ad groups");
+    expect(text).toContain("- 25-34: 15 impr, 2 clicks, $3.50, 1.0 conv");
+    expect(text).toContain("- 65+: 27 impr, 1 click, $2.47, 0.0 conv · EXCLUDED in all 2 ad groups (a person changed this in Google Ads on 2026-11-10: leave it unless they say otherwise)");
+    expect(text).toContain("- women: 3 impr, 0 clicks, $0.00, 0.0 conv");
+    expect(text).toContain("- lower 50%: 0 impr, 0 clicks, $0.00, 0.0 conv · EXCLUDED in 1 of 2 ad groups (2)");
+    expect(text).toContain("Household income:");
+  });
 });
 
 describe("spending: the cap check", () => {
@@ -248,12 +318,24 @@ describePg("Google Ads on its own, through the gate", () => {
     campaigns: new Map<string, { name: string; status: string; budget: string; daily: number }>(),
     edits: [] as Array<{ resource: string; client: string; at: string }>,
     batches: [] as Array<{ ops: MutateOperation[]; validateOnly: boolean }>,
+    // Ad groups per campaign, and demographic exclusions by resource name.
+    adGroups: new Map<string, string[]>(),
+    exclusions: new Map<string, { adGroup: string; type: string }>(),
   };
   const fake: AdsBackend = {
     configured: () => true,
     customerId: () => "123",
     search: async (gaql) => {
       if (/FROM customer/.test(gaql)) return [{ customer: { currencyCode: "USD" } }];
+      if (/FROM ad_group_criterion/.test(gaql)) {
+        expect(gaql).toMatch(/negative = TRUE/);
+        return [...account.exclusions].map(([resourceName, e]) => ({
+          campaign: { id: "111" },
+          adGroup: { id: e.adGroup },
+          adGroupCriterion: { resourceName, ...(e.type.startsWith("AGE_RANGE") ? { ageRange: { type: e.type } } : e.type.startsWith("INCOME_RANGE") ? { incomeRange: { type: e.type } } : { gender: { type: e.type } }) },
+        }));
+      }
+      if (/FROM ad_group WHERE/.test(gaql)) return (account.adGroups.get(gaql.match(/campaign\.id = (\d+)/)?.[1] ?? "") ?? []).map((id) => ({ adGroup: { id } }));
       if (/FROM change_event/.test(gaql)) {
         // Like Google: no filtering by the changed item's name (it's prohibited there).
         expect(gaql).not.toMatch(/change_resource_name =/);
@@ -279,6 +361,13 @@ describePg("Google Ads on its own, through the gate", () => {
         const budget = op.campaignBudgetOperation as { update?: { resourceName: string; amountMicros: string } } | undefined;
         if (budget?.update) for (const c of account.campaigns.values()) if (c.budget === budget.update.resourceName) c.daily = Number(budget.update.amountMicros) / 1e6;
         if ((op.adGroupOperation as { create?: unknown } | undefined)?.create) names.push("customers/123/adGroups/444");
+        const crit = op.adGroupCriterionOperation as { create?: { adGroup: string; negative?: boolean } & Record<string, { type: string } | unknown>; remove?: string } | undefined;
+        if (crit?.create?.negative) {
+          const adGroup = crit.create.adGroup.split("/").pop()!;
+          const type = ((crit.create.ageRange ?? crit.create.gender ?? crit.create.incomeRange) as { type: string }).type;
+          account.exclusions.set(`customers/123/adGroupCriteria/${adGroup}~${type}`, { adGroup, type });
+        }
+        if (crit?.remove) account.exclusions.delete(crit.remove);
       }
       return names;
     },
@@ -346,6 +435,8 @@ describePg("Google Ads on its own, through the gate", () => {
     ]);
     account.edits = [];
     account.batches = [];
+    account.adGroups = new Map([["111", ["1", "2"]]]);
+    account.exclusions = new Map();
     await changeStore.update(companyId, () => ({ changes: [] }));
     await setAds({ spend: { mode: "ask", monthlyCapUsd: null }, outside: "ask", deletes: "ask" });
   });
@@ -417,6 +508,38 @@ describePg("Google Ads on its own, through the gate", () => {
     account.campaigns.get("222")!.status = "PAUSED";
     expect((await runTool(again.run.id, "ads_change", input)).isError).toBe(true);
     expect(account.campaigns.get("222")!.status).toBe("PAUSED");
+  });
+
+  it("changes who sees the ads on its own under Automatic, reading the account first", async () => {
+    const input = { changes: [{ action: "exclude_demographics", campaign_id: "111", ages: ["65+"] }] };
+    const { run, decision } = await gate("mcp__tethr__ads_change", input);
+    // Narrowing who sees the ads spends nothing more: a plain change, no card.
+    expect(decision.permissionDecision).toBe("allow");
+    const done = await runTool(run.id, "ads_change", input);
+    expect(done.isError).toBe(false);
+    expect(done.content[0]!.text).toBe(
+      "Done in Google Ads:\n- Stop showing ads to ages 65+ in campaign 111 (2 ad groups)\nA new ad group starts with everyone included: exclude there too if it should match.",
+    );
+    expect([...account.exclusions.values()]).toEqual([
+      { adGroup: "1", type: "AGE_RANGE_65_UP" },
+      { adGroup: "2", type: "AGE_RANGE_65_UP" },
+    ]);
+    expect(recentChanges(companyId, "Google Ads")[0]).toMatchObject({ how: "auto", ok: true, tool: "ads_change" });
+    // Asked again: nothing to send.
+    const sent = account.batches.length;
+    expect((await runTool(run.id, "ads_change", input)).content[0]!.text).toBe(
+      "Nothing needed changing in Google Ads:\n- Stop showing ads to ages 65+ in campaign 111 (2 ad groups): already excluded, nothing to change",
+    );
+    expect(account.batches).toHaveLength(sent);
+    // Taking it back in one ad group removes that exclusion only.
+    const back = { changes: [{ action: "include_demographics", ad_group_id: "2", ages: ["65+"] }] };
+    expect((await gate("mcp__tethr__ads_change", back)).decision.permissionDecision).toBe("allow");
+    expect((await runTool(run.id, "ads_change", back)).content[0]!.text).toBe("Done in Google Ads:\n- Show ads to ages 65+ again in ad group 2");
+    expect([...account.exclusions.values()]).toEqual([{ adGroup: "1", type: "AGE_RANGE_65_UP" }]);
+    // Google Ads on Read only: nothing changes.
+    await updateIntegrations(companyId, { connectors: { "Google Ads": { mode: "read" } } });
+    expect((await gate("mcp__tethr__ads_change", input)).decision.permissionDecision).toBe("deny");
+    expect((await runTool(run.id, "ads_change", back)).isError).toBe(true);
   });
 
   it("raises a budget on its own under the cap, asks above it, and asks when you changed it yourself", async () => {

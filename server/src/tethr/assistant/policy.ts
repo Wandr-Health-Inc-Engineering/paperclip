@@ -328,7 +328,10 @@ function summarize(connector: string, name: string, input: Record<string, unknow
   }
   if (connector === "Google Ads" && name === "ads_change") {
     const changes = Array.isArray(input.changes) ? (input.changes as Array<Record<string, unknown>>) : [];
-    const what = changes.slice(0, 3).map((c) => `${String(c.action ?? "change").replace(/_/g, " ")}${c.target ? ` ${String(c.target).replace("_", " ")}` : ""}${c.id ? ` ${String(c.id)}` : ""}`);
+    const what = changes.slice(0, 3).map((c) => {
+      const who = [c.ages, c.genders, c.household_income].flatMap((v) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []));
+      return `${String(c.action ?? "change").replace(/_/g, " ")}${c.target ? ` ${String(c.target).replace("_", " ")}` : ""}${c.id ? ` ${String(c.id)}` : ""}${who.length ? ` ${who.slice(0, 6).join(", ")}` : ""}`;
+    });
     return `Changing Google Ads: ${what.join(", ")}${changes.length > 3 ? ` and ${changes.length - 3} more` : ""}`;
   }
   if (connector === "Tethr tools" && name === "ask") return `Asking you${typeof input.question === "string" ? `: “${input.question.slice(0, 80)}”` : ""}`;

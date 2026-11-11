@@ -6,7 +6,12 @@
 // or is applied by a human in Google Ads / the Scout UI. Reuses the GOOGLE_ADS_*
 // OAuth creds already in the env.
 
+import { DEMOGRAPHICS, demographicOf, type DemographicDimension } from "./google-ads-ops.js";
+
 const OAUTH_URL = "https://oauth2.googleapis.com/token";
+
+/** Clients a person uses (not the API tethr itself uses). */
+export const PERSON_CLIENTS = new Set(["GOOGLE_ADS_WEB_CLIENT", "GOOGLE_ADS_MOBILE_APP", "GOOGLE_ADS_EDITOR"]);
 const API_VERSIONS = ["v23", "v22", "v21"];
 
 export interface AdsConfig {
@@ -281,8 +286,150 @@ async function accountStructure(cfg: AdsConfig, _days: number, campaignId?: stri
   return out.join("\n");
 }
 
+// ---- Demographics: who the ads reach, and who's excluded ------------------
+
+/** Demographic exclusions (negative age, gender and household income criteria), narrowed by `where`. */
+export function demographicExclusionsQuery(adGroupIds: string[] | null, where = ""): string {
+  const groups = adGroupIds ? ` AND ad_group.id IN (${adGroupIds.join(", ")})` : "";
+  return `SELECT campaign.id, ad_group.id, ad_group_criterion.resource_name, ad_group_criterion.age_range.type, ad_group_criterion.gender.type, ad_group_criterion.income_range.type
+     FROM ad_group_criterion
+     WHERE ad_group_criterion.negative = TRUE AND ad_group_criterion.type IN ('AGE_RANGE', 'GENDER', 'INCOME_RANGE')${groups}${where}`;
+}
+
+/** An exclusion row as `${adGroupId}|${type}` with its resource name, or null. */
+export function exclusionKeyOf(row: unknown): { key: string; resourceName: string; adGroupId: string; campaignId: string; type: string } | null {
+  const adGroupId = String((field(row, "ad_group") as Record<string, unknown> | undefined)?.id ?? "");
+  const campaignId = String((field(row, "campaign") as Record<string, unknown> | undefined)?.id ?? "");
+  const crit = field(row, "ad_group_criterion") as Record<string, unknown> | undefined;
+  const type = [field(crit, "age_range"), field(crit, "gender"), field(crit, "income_range")]
+    .map((v) => (v as Record<string, unknown> | undefined)?.type)
+    .find((t): t is string => typeof t === "string");
+  const resourceName = field(crit, "resource_name");
+  if (!adGroupId || !type || typeof resourceName !== "string") return null;
+  return { key: `${adGroupId}|${type}`, resourceName, adGroupId, campaignId, type };
+}
+
+export interface DemographicsData {
+  days: number;
+  campaigns: Array<{ id: string; name: string; status: string; adGroups: number }>;
+  rows: Array<{ campaignId: string; type: string; impressions: number; clicks: number; cost: number; conversions: number }>;
+  exclusions: Array<{ campaignId: string; adGroupId: string; type: string; byPersonOn: string | null }>;
+}
+
+const VIEW_OF: Record<DemographicDimension, { view: string; field: string; label: string }> = {
+  age: { view: "age_range_view", field: "age_range", label: "Age" },
+  gender: { view: "gender_view", field: "gender", label: "Gender" },
+  income: { view: "income_range_view", field: "income_range", label: "Household income" },
+};
+
+/** "ages 65+" → "65+", "household income top 10%" → "top 10%", "unknown age" → "unknown". */
+function shortWords(words: string): string {
+  return words.startsWith("unknown") ? "unknown" : words.replace(/^(ages|household income) /, "");
+}
+
+/** The demographics report, from what was read (pure, so it's tested without Google). */
+export function formatDemographics(data: DemographicsData): string {
+  const out = [
+    `Who the ads reached (last ${data.days}d), by campaign. Exclusions are per ad group: change them with ads_change exclude_demographics or include_demographics.`,
+    "A group with only a few clicks says little on its own; weigh what the company knows about its own customers too.",
+  ];
+  const num = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  for (const c of data.campaigns) {
+    out.push("", `Campaign ${c.id}: ${c.name} [${c.status}], ${num(c.adGroups, "ad group")}`);
+    for (const dimension of Object.keys(DEMOGRAPHICS) as DemographicDimension[]) {
+      const lines: string[] = [];
+      for (const [type, words] of Object.values(DEMOGRAPHICS[dimension].values)) {
+        const rows = data.rows.filter((r) => r.campaignId === c.id && r.type === type);
+        const ex = data.exclusions.filter((e) => e.campaignId === c.id && e.type === type);
+        if (!rows.length && !ex.length) continue;
+        const sum = (k: "impressions" | "clicks" | "cost" | "conversions") => rows.reduce((s, r) => s + r[k], 0);
+        const stats = `${sum("impressions")} impr, ${num(sum("clicks"), "click")}, $${sum("cost").toFixed(2)}, ${sum("conversions").toFixed(1)} conv`;
+        const person = ex.map((e) => e.byPersonOn).filter(Boolean).sort().pop();
+        const excluded = ex.length
+          ? ` · EXCLUDED in ${ex.length === c.adGroups ? (c.adGroups === 1 ? "its ad group" : `all ${c.adGroups} ad groups`) : `${ex.length} of ${c.adGroups} ad groups (${ex.map((e) => e.adGroupId).join(", ")})`}${person ? ` (a person changed this in Google Ads on ${person}: leave it unless they say otherwise)` : ""}`
+          : "";
+        lines.push(`- ${shortWords(words)}: ${stats}${excluded}`);
+      }
+      out.push(`${VIEW_OF[dimension].label}:`, ...(lines.length ? lines : ["- no data in this window"]));
+    }
+  }
+  if (!data.campaigns.length) out.push("", "No campaigns ran in this window.");
+  return out.join("\n");
+}
+
+async function demographicsReport(cfg: AdsConfig, days: number, campaignId?: string): Promise<string> {
+  const { startDate, endDate } = dateRange(days);
+  const one = campaignId && /^\d+$/.test(campaignId) ? ` AND campaign.id = ${campaignId}` : "";
+  const campaignRows = await query(cfg, `SELECT campaign.id, campaign.name, campaign.status FROM campaign WHERE campaign.status != 'REMOVED'${one}`);
+  const groupRows = await query(cfg, `SELECT campaign.id, ad_group.id FROM ad_group WHERE campaign.status != 'REMOVED' AND ad_group.status != 'REMOVED'${one}`);
+  const rows: DemographicsData["rows"] = [];
+  for (const dimension of Object.keys(VIEW_OF) as DemographicDimension[]) {
+    const v = VIEW_OF[dimension];
+    const found = await query(
+      cfg,
+      `SELECT campaign.id, ad_group_criterion.${v.field}.type, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions
+       FROM ${v.view} WHERE segments.date BETWEEN '${startDate}' AND '${endDate}' AND campaign.status != 'REMOVED'${one}`,
+    );
+    for (const r of found) {
+      const type = (field(field(r, "ad_group_criterion"), v.field) as Record<string, unknown> | undefined)?.type;
+      if (typeof type !== "string" || !demographicOf(type)) continue;
+      const m = (r.metrics ?? {}) as Record<string, unknown>;
+      rows.push({
+        campaignId: String((r.campaign as Record<string, unknown>)?.id ?? ""),
+        type,
+        impressions: Number(m.impressions) || 0,
+        clicks: Number(m.clicks) || 0,
+        cost: microsToAmount(field(m, "cost_micros") as number),
+        conversions: Number(m.conversions) || 0,
+      });
+    }
+  }
+  const exclusionRows = (await query(cfg, demographicExclusionsQuery(null, ` AND campaign.status != 'REMOVED'${one}`))).map(exclusionKeyOf).filter((e) => e !== null);
+  const byPerson = await personCriterionEdits(cfg).catch(() => new Map<string, string>());
+  // Live campaigns, and paused ones only if they ran in the window (old paused campaigns are noise here).
+  const ran = new Set(rows.filter((r) => r.impressions > 0).map((r) => r.campaignId));
+  const campaigns = campaignRows
+    .map((r) => r.campaign as Record<string, unknown>)
+    .filter((c) => one || c.status === "ENABLED" || ran.has(String(c.id)))
+    .map((c) => ({
+      id: String(c.id),
+      name: String(c.name ?? ""),
+      status: String(c.status ?? ""),
+      adGroups: groupRows.filter((g) => String((g.campaign as Record<string, unknown>)?.id) === String(c.id)).length,
+    }));
+  return formatDemographics({
+    days,
+    campaigns,
+    rows,
+    exclusions: exclusionRows.map((e) => ({ campaignId: e.campaignId, adGroupId: e.adGroupId, type: e.type, byPersonOn: byPerson.get(e.resourceName) ?? null })),
+  });
+}
+
+/** Ad group criteria a person changed in Google Ads in the last 14 days: resource name → day. */
+async function personCriterionEdits(cfg: AdsConfig): Promise<Map<string, string>> {
+  const { startDate } = dateRange(14);
+  const endDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  const rows = await query(
+    cfg,
+    `SELECT change_event.change_date_time, change_event.client_type, change_event.change_resource_name
+     FROM change_event
+     WHERE change_event.change_date_time >= '${startDate}' AND change_event.change_date_time <= '${endDate}'
+       AND change_event.change_resource_type = 'AD_GROUP_CRITERION'
+     ORDER BY change_event.change_date_time DESC LIMIT 1000`,
+  );
+  const out = new Map<string, string>();
+  for (const r of rows) {
+    const e = field(r, "change_event") as Record<string, unknown> | undefined;
+    const name = field(e, "change_resource_name");
+    if (typeof name !== "string" || out.has(name) || !PERSON_CLIENTS.has(String(field(e, "client_type")))) continue;
+    out.set(name, String(field(e, "change_date_time") ?? "").slice(0, 10));
+  }
+  return out;
+}
+
 const REPORTS: Record<string, (cfg: AdsConfig, days: number, campaignId?: string) => Promise<string>> = {
   structure: accountStructure,
+  demographics: demographicsReport,
   overview: accountOverview,
   campaigns: campaignMetrics,
   keywords: keywordMetrics,
@@ -299,7 +446,7 @@ export const googleAdsReportTool: TethrTool = {
     type: "object",
     properties: {
       report: { type: "string", enum: Object.keys(REPORTS), description: "which report" },
-      campaign_id: { type: "string", description: "structure only: one campaign's ad groups, keywords and ads" },
+      campaign_id: { type: "string", description: "structure: one campaign's ad groups, keywords and ads; demographics: one campaign only" },
       days: { type: "number", description: "lookback window in days (default 30)" },
     },
     required: ["report"],
