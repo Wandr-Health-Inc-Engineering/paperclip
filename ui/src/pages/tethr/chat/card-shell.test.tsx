@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const dismissCard = vi.fn(async (_c: string, id: string) => {
+const dismissCard = vi.fn(async (_c: string, id: string, _dismissed: boolean) => {
   if (id === "r2") throw new Error("offline");
   return { ok: true };
 });

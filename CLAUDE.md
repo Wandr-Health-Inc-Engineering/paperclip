@@ -847,18 +847,21 @@ to be cleaner", "growth should be called analytics".
   audit by tethr scores it out of 100." (map.ts). The explore route stays on the server, unused by the UI.
 - **Analytics** is the Growth page's name (sidebar, palette, breadcrumb, icon ChartColumn; route still
   `/growth`); tethr's "What's switched on" says "Analytics → Edit goals".
-- **Team page** (`TethrCompany.tsx`, on `GET /team`; redone the same day after Mark called the first
-  rebuild "AI slop"). It reads like a team, not a table: tethr's header ("tethr and 5 agents", Open chat);
-  a strip of only what needs attention (working now, needs you, waiting for a connection); then a card per
-  agent led by **what it last reported** (`lastReport` on the roster: its newest report card's body,
-  `reportLead`), with a lead's sub-team inside its card (each sub-agent a row with its own latest line).
-  Status shows only when it's news (`notable`: working, needs you, waiting, paused); a card's foot says
-  when it works, when it reported and spend only once there is some. The card opens the agent's chat (a
-  stretched link); the gear opens `AgentSettingsSheet`. Sage gets a quiet line at the end (what it last
-  learned, from the growth map's `sage`), then the month's spend and the archived line. The grid is
-  `grid-cols-1` (minmax 0) so one-line text in a card can't widen a phone screen. Gone for good:
-  divisions, CEO banner, "System · infrastructure", reports-to/cap/heartbeat cards, mono section labels,
-  the propose/add-agent dialogs and the org change log.
+- **Team page = an org chart** (`TethrCompany.tsx`, on `GET /team` + `GET /setup` for the people; Mark, same
+  day: "I absolutely hate the team page. it should be formatted as an org structure and even show levels", then
+  "tethr answers to us so it should have like the board / c-suite above tethr and a proper mapping"). Four
+  levels, named down the side: **1 Leadership** (setup's active `tethr_members`, initials avatars), **2 tethr**
+  (answers to them), **3 Agents** (tethr's direct reports, roster order, Sage last), **4 Sub-agents** (hanging
+  from their lead). Lines join each level to the one it answers to (one line across a row from the first
+  node's centre to the last; a lead's sub-team on a line down its left). Pure helpers in
+  `lib/tethr-org.ts` (`orgChart`: a sub-agent whose lead is gone reports to tethr; `edgeOf`, `orgLine`,
+  `ownerWords`, `initials`). A node shows name, title and either its status when it's news or when it works.
+  Tapping one selects it: wide screens show the details under the chart (reports to, whom its approvals go
+  to, when it works, last report, spend, Open chat / Settings; a person: their position's focus and a link to
+  edit people in setup), narrow ones a sheet from the bottom. The chart is used when it fits (6.5rem + 11rem
+  per level-3 agent, measured with a ResizeObserver), else the same tree indented with "Level N" on each node.
+  Lines are `bg-foreground/25` (stronger than a rim: on this page the lines are the information). Footer:
+  the month's spend and the archived line. No header button, no attention strip, no gear on nodes.
 
 ## Version number (2026-11-11)
 
