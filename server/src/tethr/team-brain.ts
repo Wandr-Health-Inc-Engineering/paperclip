@@ -133,6 +133,7 @@ export function dailyReviewBrief(): string {
     "Daily review",
     "[Brief for tethr] Your daily review as the team's lead. Check the goals against their targets (goals_list), your team (team_list) and what came back since your last review.",
     "Decide today's moves: hand out tasks, adjust or pause agents, and propose an agent (with the goal it moves) for any effort that has no owner yet. Act with your team tools, then post a short list: what you did, and what needs the person (approvals waiting, decisions). Keep it brief; if nothing needs doing, say so in a line.",
+    "Then a health check of the business (phase 28): look at Skills (growth_map) for the biggest gap against the goals, and at how each agent is doing. One or two moves, not a list: propose an agent for a gap nobody owns; ask Sage to study for an agent that's struggling or has no skill for its job (study with for_agent, and say what it struggles with); give an agent a learned skill it should be loading (update_agent skills); or name the feature to switch on. Pick by impact on the goals, never by an area's level.",
   ].join("\n");
 }
 

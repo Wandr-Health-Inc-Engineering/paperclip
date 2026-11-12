@@ -30,7 +30,7 @@ import {
   validateSchedule,
 } from "./team-spec.js";
 import { DAY } from "./time.js";
-import { installedPlaybooks, playbooksForJob } from "./growth-map/playbooks.js";
+import { installedPlaybooks, playbooksForJob, skillsForJob, type AgentSkill } from "./growth-map/playbooks.js";
 import { inheritedSettings, settingsForTools, settingsLines, widensSettings, widensSpending, type AgentSettings } from "./agent-settings.js";
 
 // Phase 23: tethr's team. An agent on the team is a real Paperclip agent (a
@@ -78,6 +78,8 @@ export interface TeamAgent {
   icon: string | null;
   /** The installed playbooks for its job's area. */
   playbooks: string[];
+  /** Phase 28: learned skills for its job (given to it, then its area's); each task lists them. */
+  skills: AgentSkill[];
   /** Its own settings per tool; empty = it follows tethr's (or, for a sub-agent, its lead's). */
   settings: AgentSettings;
   /** Phase 27: connections its job can't be done without. */
@@ -139,6 +141,8 @@ interface TeamConfig {
   heldIssues?: string[];
   /** Its own settings per tool (agent-settings.ts). Missing: it follows tethr's (agents made before this). */
   settings?: AgentSettings;
+  /** Phase 28: learned skills given to it (by Sage for its job, tethr or a lead), by name. */
+  skills?: string[];
 }
 
 type Actor = { userId?: string | null; agentId?: string | null };
@@ -175,6 +179,20 @@ export interface TeamPatch {
   settings?: AgentSettings;
   /** A new icon (one of core's agent icons, not the robot). */
   icon?: string;
+  /** Phase 28: the whole list of learned skills given to it (replaces the old list). */
+  skills?: string[];
+}
+
+/** The most learned skills that can be given to one agent. */
+export const GIVEN_SKILLS_MAX = 12;
+
+/** A list of skill names to give an agent, checked for shape (whether each exists is checked by the caller). */
+export function validateSkillNames(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw new TeamInputError("skills must be a list of skill names.");
+  const names = [...new Set(raw.map((s) => (typeof s === "string" ? s.trim() : "")))];
+  if (names.some((n) => !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(n))) throw new TeamInputError("skills: each name is lowercase-with-dashes, as skill_view shows it.");
+  if (names.length > GIVEN_SKILLS_MAX) throw new TeamInputError(`skills: at most ${GIVEN_SKILLS_MAX}.`);
+  return names;
 }
 
 /** Check a change to an agent (update_agent). Only the fields given are changed. */
@@ -208,6 +226,7 @@ export function validateTeamPatch(raw: Record<string, unknown>, companyId: strin
   if (raw.owner !== undefined) patch.ownerRole = validateOwner(raw.owner, "");
   if (raw.needs !== undefined) patch.needs = validateNeeds(raw.needs, needResolver(companyId));
   if (raw.icon !== undefined) patch.icon = validateIcon(raw.icon);
+  if (raw.skills !== undefined) patch.skills = validateSkillNames(raw.skills);
   return patch;
 }
 
@@ -243,6 +262,7 @@ export function describePatch(agent: TeamAgent, patch: TeamPatch, timezone?: str
   if (patch.ownerRole !== undefined) lines.push(`Reports to: ${agent.ownerRole} → ${patch.ownerRole}`);
   if (patch.needs !== undefined) lines.push(`Needs: ${patch.needs.join(", ") || "nothing"} (was ${agent.needs.map((n) => n.key).join(", ") || "nothing"})`);
   if (patch.icon !== undefined) lines.push(`Icon: ${agent.icon ?? "none"} → ${patch.icon}`);
+  if (patch.skills !== undefined) lines.push(`Skills given: ${patch.skills.join(", ") || "none"}`);
   if (patch.instructions !== undefined) lines.push("", "New instructions:", patch.instructions);
   return lines;
 }
@@ -259,6 +279,7 @@ export function teamService(db: Db) {
     row: { agent: typeof agents.$inferSelect; profile: typeof tethrAgentProfiles.$inferSelect },
     goalTitles: Map<string, string>,
     installed: Set<string>,
+    learned: { skills: Array<{ name: string; description: string }>; areas: Record<string, string> },
   ): TeamAgent {
     const config = (row.agent.adapterConfig ?? {}) as Partial<TeamConfig>;
     const sandbox = config.sandbox === true;
@@ -288,6 +309,9 @@ export function teamService(db: Db) {
       settings: config.settings && typeof config.settings === "object" ? config.settings : {},
       // The playbooks for its job's area: it's told to load them before it plans or writes.
       playbooks: sandbox ? [] : playbooksForJob(`${row.agent.title ?? ""} ${row.profile.mission ?? ""} ${config.instructions ?? ""}`, installed),
+      skills: sandbox
+        ? []
+        : skillsForJob(`${row.agent.title ?? ""} ${row.profile.mission ?? ""} ${config.instructions ?? ""}`, learned.skills, learned.areas, Array.isArray(config.skills) ? config.skills : []),
       icon: row.agent.icon ?? null,
       needs: Array.isArray(config.needs) ? config.needs : [],
       waived: Array.isArray(config.waived) ? config.waived : [],
@@ -307,7 +331,16 @@ export function teamService(db: Db) {
     const goalRows = await db.select({ id: goals.id, title: goals.title }).from(goals).where(eq(goals.companyId, companyId));
     const goalTitles = new Map(goalRows.map((g) => [g.id, g.title]));
     const installed = installedPlaybooks();
-    return rows.map((row) => toAgent(row, goalTitles, installed));
+    // Read lazily: the memory layer and the map store import the team themselves.
+    const [{ listSkills }, { getMapState }] = await Promise.all([import("./hermes/memory-layer.js"), import("./growth-map/store.js")]);
+    let skills: Array<{ name: string; description: string }> = [];
+    try {
+      skills = listSkills(companyId);
+    } catch {
+      // No skills store yet: agents just have none.
+    }
+    const learned = { skills, areas: getMapState(companyId).skillAreas ?? {} };
+    return rows.map((row) => toAgent(row, goalTitles, installed, learned));
   }
 
   /** A lead's sub-agents. */
@@ -526,6 +559,8 @@ export function teamService(db: Db) {
       { agent: row, profile },
       new Map(spec.goal ? [[goalId!, spec.goal.title]] : lead?.goalId ? [[lead.goalId, lead.goalTitle ?? ""]] : []),
       installedPlaybooks(),
+      // A new agent's skills show from the next list(); its first task reads them from there.
+      { skills: [], areas: {} },
     );
     if (spec.schedule) {
       const routineId = await syncSchedule(companyId, agent, spec.schedule, true, actor);
@@ -574,6 +609,7 @@ export function teamService(db: Db) {
       }
     }
     if (patch.maxRunsPerDay !== undefined) config.maxRunsPerDay = patch.maxRunsPerDay;
+    if (patch.skills !== undefined) config.skills = patch.skills;
     // A need that stays keeps what's known about it; one that's dropped no longer holds the agent.
     if (patch.needs !== undefined) {
       config.needs = patch.needs.map((key) => agent.needs.find((n) => n.key === key) ?? { key, why: null, confirmFirst: false });
@@ -779,6 +815,17 @@ export function teamService(db: Db) {
     return started;
   }
 
+  /** Give one learned skill to an agent (Sage, after a study for its job). Already given: unchanged. */
+  async function giveSkill(companyId: string, tag: string, name: string): Promise<TeamAgent | null> {
+    const agent = await get(companyId, tag);
+    if (!agent) return null;
+    const config = (await db.select({ c: agents.adapterConfig }).from(agents).where(eq(agents.id, agent.agentId)).limit(1))[0]?.c as Partial<TeamConfig> | undefined;
+    const given = Array.isArray(config?.skills) ? config!.skills : [];
+    if (given.includes(name)) return agent;
+    // The newest gift stays; the oldest falls off past the limit.
+    return update(companyId, agent.tag, { skills: [...given, name].slice(-GIVEN_SKILLS_MAX) }, {});
+  }
+
   return {
     list,
     get,
@@ -792,6 +839,7 @@ export function teamService(db: Db) {
     nextRunAt,
     create,
     update,
+    giveSkill,
     setPaused,
     assign,
     unmetNeeds,
@@ -859,6 +907,7 @@ export function teamContextText(
     "- Check team_list first and never create a duplicate. Change, pause or resume an agent with update_agent.",
     "- When the same kind of ask comes up twice, propose an agent for it. Say what you delegated, to whom and why.",
     "- Only you and team leads create agents or hand out work; a lead does it only for its own sub-team.",
+    "- You oversee Sage, the learner, and the agents' skills. Each agent is told about the learned skills for its job (team_list shows them) and Sage studies what the agents struggle with. When an agent keeps struggling, ask Sage to study for it (study with for_agent); when a learned skill fits an agent's job, give it (update_agent skills); when a gap on the Skills page has no owner and it matters for the goals, propose the agent that closes it.",
     ...(self.length ? [`- ${self.join(" ")}`] : []),
   ].join("\n");
 }

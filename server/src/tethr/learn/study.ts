@@ -94,6 +94,8 @@ export interface StartInput {
   depth?: StudyDepth;
   /** Who asked ("Mark", "@tethr"); the learner itself for an observed study. */
   by: string;
+  /** Phase 28: an agent's tag: the study is for its job, and its skills are given to it. */
+  forAgent?: string | null;
 }
 
 export interface StudyDeps {
@@ -146,6 +148,7 @@ export async function startStudy(db: Db, companyId: string, input: StartInput, d
     mainCardRunId: null,
     startedAt: now.toISOString(),
     finishedAt: null,
+    forAgent: input.forAgent ?? null,
   };
   const [card] = await db
     .insert(tethrRouteRuns)
@@ -435,10 +438,11 @@ function reviewPrompt(companyId: string, count: number): string {
 function planPrompt(companyId: string, study: Study, digest: string, now: Date): string {
   const schedule = paceSchedule(learningStore.get(companyId).pace);
   const fields =
-    "Then call plan_study with: topic (one line), why (what you saw that made it worth studying, from the data below), area (the growth-map area it helps most), questions (3 to 8, general enough for a researcher on the open web; nothing private), baseline (what this company does or believes now on the topic, from the data below; \"nothing yet\" is fine)";
+    "Then call plan_study with: topic (one line), why (what you saw that made it worth studying, from the data below), area (the growth-map area it helps most), questions (3 to 8, general enough for a researcher on the open web; nothing private), baseline (what this company does or believes now on the topic, from the data below; \"nothing yet\" is fine), and for_agent (an agent's @tag, when the study is for that agent's job; leave it out otherwise)";
   if (study.trigger === "asked") {
     return [
       `${study.by} asked you to learn: ${study.asked}`,
+      ...(study.forAgent ? [`It's for ${study.forAgent}: plan it around that agent's job (see "Your team's agents" below), so what you learn makes it better at its work.`] : []),
       "Plan the study. Read what's below to understand what the company already knows and does, so the baseline is real and the questions go after what it doesn't know yet.",
       `${fields}. The depth is deep.`,
       "Only call skip_study if the topic is about a particular person or asks for medical claims; say why.",
@@ -449,7 +453,7 @@ function planPrompt(companyId: string, study: Study, digest: string, now: Date):
   const deep = deepAllowed(companyId, now);
   return [
     "Pick what to study next, from what's been happening in tethr (below).",
-    "Choose ONE topic that would most improve how tethr helps this company grow: something people keep asking that tethr answers thinly, a place it keeps getting stuck, a number behind pace, or a growth-map area it knows little about. Prefer what would become a reusable skill (a way of doing a kind of job) over a one-off fact. Don't repeat a past study unless something changed.",
+    "Choose ONE topic that would most improve how tethr helps this company grow. Look at the team's agents first (\"Your team's agents\" below): an agent that struggled, or that does a job every week with no skill for it, or whose skill didn't help (it still struggles at what the skill covers, or never loads it), gets a study for its job; give its tag as for_agent. Then: something people keep asking that tethr answers thinly, a place it keeps getting stuck, a number behind pace, or a growth-map area it knows little about. Prefer what would become a reusable skill (a way of doing a kind of job) over a one-off fact. Rewriting one of your own skills that isn't working counts as learning. Don't repeat a past study unless something changed.",
     schedule.eager
       ? "Your pace is eager: study something unless there's truly nothing new worth learning."
       : "Your pace is picky: study only a clear gap. If there isn't one, call skip_study with what you looked at and why nothing stood out.",
@@ -486,6 +490,9 @@ function applyPrompt(companyId: string, study: Study): string {
   );
   return [
     `Turn this research into skills tethr uses. Topic: ${study.topic}. Why it was studied: ${study.why ?? "asked"}. Area: ${study.area ? areaName(study.area) : "general"}.`,
+    ...(study.forAgent
+      ? [`This study is for ${study.forAgent}'s job. Write each skill as how ${study.forAgent} should do that work, step by step; it's given to ${study.forAgent}, and every task tells it to load it.`]
+      : []),
     "",
     "What the company does or believes now (the baseline):",
     study.baseline ?? "nothing recorded",
@@ -550,7 +557,7 @@ export async function recordSkillChange(
     } as Parameters<ReturnType<typeof gatingService>["createOutput"]>[0]);
     record = { ...record, outputId: output.id };
   } else {
-    await applySkill(companyId, study.id, record);
+    await applySkill(db, companyId, study.id, record);
   }
   await updateStudy(companyId, study.id, (s) => ({ ...s, skills: [...s.skills.filter((k) => k.name !== change.name), record] }));
   return record;
@@ -560,10 +567,16 @@ function stripFrontMatter(md: string): string {
   return md.replace(/^---[\s\S]*?\n---\n?/, "").trim();
 }
 
-async function applySkill(companyId: string, studyId: string, k: Pick<SkillChange, "name" | "description" | "body" | "area">): Promise<void> {
+async function applySkill(db: Db, companyId: string, studyId: string, k: Pick<SkillChange, "name" | "description" | "body" | "area">): Promise<void> {
   await saveSkill(companyId, { name: k.name, description: k.description, body: k.body });
   if (isAreaId(k.area)) await setSkillArea(companyId, k.name, k.area);
   await setSkillOrigin(companyId, k.name, { studyId, at: new Date().toISOString() });
+  // A study for an agent's job (phase 28): the agent gets the skill, and each task tells it to load it.
+  const forAgent = getStudy(companyId, studyId)?.forAgent;
+  if (forAgent) {
+    const { teamService } = await import("../team.js");
+    await teamService(db).giveSkill(companyId, forAgent, k.name).catch(logFailure("giving a learned skill to its agent", { forAgent, skill: k.name }));
+  }
 }
 
 /** A person approved an Ask-first skill card: save it (re-checked). */
@@ -575,7 +588,7 @@ export async function approveSkillCard(db: Db, companyId: string, studyId: strin
   const { skillRefusal } = await import("../assistant/study-tools.js");
   const refused = skillRefusal({ name: k.name, description: k.description, area: k.area, body: k.body }, study, k.before?.body ?? "");
   if (refused) throw new StudyError(refused);
-  await applySkill(companyId, studyId, k);
+  await applySkill(db, companyId, studyId, k);
   const updated = await updateStudy(companyId, studyId, (s) => ({ ...s, skills: s.skills.map((x) => (x.name === name ? { ...x, status: "applied" as const, at: new Date().toISOString() } : x)) }));
   return updated!.skills.find((x) => x.name === name)!;
 }

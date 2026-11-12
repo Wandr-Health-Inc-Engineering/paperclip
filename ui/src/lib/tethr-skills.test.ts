@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TethrGrowthArea } from "@/api/tethr";
-import { areaFacts, areasOf, midSentence, nextStepText, readableSkillBody, earnedUnlocks, newUnlocks, skillCount, skillCountWords, skillTitle, skillsSummary } from "./tethr-skills";
+import { areaFacts, areasOf, midSentence, nextStepText, readableSkillBody, sageLine, skillUseWords, earnedUnlocks, newUnlocks, skillCount, skillCountWords, skillTitle, skillsSummary } from "./tethr-skills";
 
 const KEYS = ["mapped", "equipped", "informed", "aimed", "staffed", "proven"] as const;
 
@@ -98,6 +98,17 @@ describe("the Skills page (the growth map as a list)", () => {
     expect(nextStepText("A goal number measures it.")).toBe("A goal number measures it.");
     expect(readableSkillBody("---\nname: x\n---\n# Paid Ads\n\nStart small.\n## Steps")).toBe("Start small.\n## Steps");
     expect(readableSkillBody("No heading here.")).toBe("No heading here.");
+  });
+
+  // Phase 28: the page shows Sage at work and who each skill is for.
+  it("says what Sage is doing and who uses a skill", () => {
+    expect(sageLine({ tag: "@sage", on: true, watching: 5, studying: false, lastSkill: { name: "telehealth-search-campaign-structure", at: "2026-11-11T17:00:00.000Z", forAgent: "@paid-ads" } })?.text).toBe(
+      "Sage is watching your 5 agents. Last learned: Telehealth search campaign structure, for @paid-ads, Nov 11.",
+    );
+    expect(sageLine({ tag: "@sage", on: true, watching: 1, studying: true, lastSkill: null })).toEqual({ tone: "live", text: "Sage is studying now, and watching your agent." });
+    expect(sageLine({ tag: "@sage", on: false, watching: 3, studying: false, lastSkill: null })?.tone).toBe("idle");
+    expect(skillUseWords({ uses: 3, by: ["@paid-ads"], agents: ["@paid-ads"] })).toBe("For @paid-ads · loaded 3 times this week by @paid-ads.");
+    expect(skillUseWords(undefined)).toBe("Not given to an agent yet · not loaded this week.");
   });
 
   it("marks what's new since the last visit, never on a first visit", () => {

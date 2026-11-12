@@ -8,7 +8,7 @@ import { OutputPanel } from "@/components/tethr/OutputPanel";
 import { StatusDot } from "@/components/tethr/primitives";
 import { useLevelUpsSeen } from "@/components/tethr/SkillsNavItem";
 import { cn } from "@/lib/utils";
-import { tethrApi, tethrKeys, type TethrAreaId, type TethrGrowthArea, type TethrGrowthMap } from "@/api/tethr";
+import { tethrApi, tethrKeys, type TethrAreaId, type TethrGrowthArea, type TethrGrowthMap, type TethrSkillUse } from "@/api/tethr";
 import {
   AREA_GROUPS,
   MAX_LEVEL,
@@ -19,9 +19,11 @@ import {
   nextStepText,
   readSeenUnlocks,
   readableSkillBody,
+  sageLine,
   skillCount,
   skillCountWords,
   skillTitle,
+  skillUseWords,
   skillsSummary,
   writeSeenUnlocks,
   type EarnedUnlocks,
@@ -39,6 +41,8 @@ import { Link, useNavigate, useSearchParams } from "../../lib/router";
 // audit a person starts with Explore.
 
 type Reading = { kind: "learned" | "playbook"; name: string };
+/** Who works with each skill, keyed `learned:<name>` / `playbook:<name>` (phase 28). */
+type SkillUseMap = Record<string, TethrSkillUse>;
 
 /** One page per company: switching company starts fresh (what's new, the open area). */
 export function TethrSkills() {
@@ -117,6 +121,8 @@ function SkillsPage({ companyId }: { companyId: string | null }) {
     return <div className="tethr-empty px-6 py-10 text-center text-[13px]">Skills didn't load. It retries on its own.</div>;
   }
   const hidden = data.areas.filter((a) => a.hidden);
+  const skillUse: SkillUseMap = data.skillUse ?? {};
+  const sage = sageLine(data.sage);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 pb-8">
@@ -124,6 +130,17 @@ function SkillsPage({ companyId }: { companyId: string | null }) {
         <div className="min-w-0 max-w-[60ch] space-y-1">
           <p className="text-[13.5px] leading-relaxed">What tethr knows how to do, by area.</p>
           <p className="text-[13px] leading-relaxed text-muted-foreground">{skillsSummary(data)}</p>
+          {sage ? (
+            <p className="flex items-start gap-2 pt-1 text-[12.5px] leading-relaxed text-muted-foreground">
+              <StatusDot tone={sage.tone} className="mt-[0.5em]" />
+              <span className="min-w-0">
+                {sage.text}{" "}
+                <Link to="/learning" className="whitespace-nowrap text-foreground underline-offset-2 hover:underline">
+                  Learning
+                </Link>
+              </span>
+            </p>
+          ) : null}
         </div>
         <p className="flex shrink-0 items-baseline gap-1.5" aria-label={`Level ${data.company.level} of ${data.company.max}`}>
           <span className="tethr-eyebrow">level</span>
@@ -156,6 +173,7 @@ function SkillsPage({ companyId }: { companyId: string | null }) {
                   companyId={companyId}
                   open={openId === area.id}
                   isNew={(fresh[area.id] ?? []).length > 0}
+                  skillUse={skillUse}
                   onToggle={() => toggle(area.id)}
                   onRead={setReading}
                   onOpenFile={setFile}
@@ -175,7 +193,7 @@ function SkillsPage({ companyId }: { companyId: string | null }) {
         </Link>
       </footer>
 
-      {reading ? <SkillReader companyId={companyId} reading={reading} onClose={() => setReading(null)} /> : null}
+      {reading ? <SkillReader companyId={companyId} reading={reading} use={skillUse[`${reading.kind}:${reading.name}`]} onClose={() => setReading(null)} /> : null}
       {file ? (
         <div className="pointer-events-none fixed inset-0 z-50 [&>aside]:pointer-events-auto">
           <OutputPanel
@@ -207,6 +225,7 @@ function AreaRow({
   companyId,
   open,
   isNew,
+  skillUse,
   onToggle,
   onRead,
   onOpenFile,
@@ -215,6 +234,7 @@ function AreaRow({
   companyId: string;
   open: boolean;
   isNew: boolean;
+  skillUse: SkillUseMap;
   onToggle: () => void;
   onRead: (reading: Reading) => void;
   onOpenFile: (panelPath: string) => void;
@@ -242,7 +262,7 @@ function AreaRow({
         <span className="w-[50px] shrink-0 text-right text-[12.5px] tabular-nums text-muted-foreground">{skillCountWords(skillCount(area))}</span>
         <ChevronDown className={cn("h-4 w-4 shrink-0 tethr-text-3 transition-transform", open && "rotate-180")} aria-hidden="true" />
       </button>
-      {open ? <AreaDetail id={detailId} area={area} companyId={companyId} onRead={onRead} onOpenFile={onOpenFile} /> : null}
+      {open ? <AreaDetail id={detailId} area={area} companyId={companyId} skillUse={skillUse} onRead={onRead} onOpenFile={onOpenFile} /> : null}
     </div>
   );
 }
@@ -253,12 +273,14 @@ function AreaDetail({
   id,
   area,
   companyId,
+  skillUse,
   onRead,
   onOpenFile,
 }: {
   id: string;
   area: TethrGrowthArea;
   companyId: string;
+  skillUse: SkillUseMap;
   onRead: (reading: Reading) => void;
   onOpenFile: (panelPath: string) => void;
 }) {
@@ -305,9 +327,11 @@ function AreaDetail({
       {learned.length || area.playbooks.length ? (
         <div className="space-y-3">
           {learned.length ? (
-            <SkillChips title="Learned" kind="learned" items={learned.map((s) => ({ name: s.name, hint: s.description }))} onRead={onRead} />
+            <SkillChips title="Learned" kind="learned" items={learned.map((s) => ({ name: s.name, hint: s.description, use: skillUse[`learned:${s.name}`] }))} onRead={onRead} />
           ) : null}
-          {area.playbooks.length ? <SkillChips title="Playbooks" kind="playbook" items={area.playbooks.map((p) => ({ name: p }))} onRead={onRead} /> : null}
+          {area.playbooks.length ? (
+            <SkillChips title="Playbooks" kind="playbook" items={area.playbooks.map((p) => ({ name: p, use: skillUse[`playbook:${p}`] }))} onRead={onRead} />
+          ) : null}
         </div>
       ) : (
         <p className="text-[12.5px] text-muted-foreground">No skills here yet. Sage learns them as it studies, and Explore puts tethr to work on it.</p>
@@ -367,7 +391,7 @@ function SkillChips({
 }: {
   title: string;
   kind: Reading["kind"];
-  items: Array<{ name: string; hint?: string }>;
+  items: Array<{ name: string; hint?: string; use?: TethrSkillUse }>;
   onRead: (reading: Reading) => void;
 }) {
   return (
@@ -378,11 +402,16 @@ function SkillChips({
           <button
             key={item.name}
             type="button"
-            title={item.hint || item.name}
+            title={[item.hint, skillUseWords(item.use)].filter(Boolean).join("\n")}
             onClick={() => onRead({ kind, name: item.name })}
-            className="tethr-touch-sized max-w-full truncate rounded-full bg-[var(--tethr-frost)] px-3 py-1 text-left text-[12.5px] shadow-[inset_0_0_0_1px_var(--tethr-rim)] transition-colors hover:bg-[var(--tethr-frost-strong)] pointer-coarse:py-1.5"
+            className="tethr-touch-sized inline-flex max-w-full items-center gap-1.5 rounded-full bg-[var(--tethr-frost)] px-3 py-1 text-left text-[12.5px] shadow-[inset_0_0_0_1px_var(--tethr-rim)] transition-colors hover:bg-[var(--tethr-frost-strong)] pointer-coarse:py-1.5"
           >
-            {skillTitle(item.name)}
+            <span className="truncate">{skillTitle(item.name)}</span>
+            {item.use?.uses ? (
+              <span className="shrink-0 font-mono text-[10.5px] tabular-nums tethr-text-3" aria-label={`loaded ${item.use.uses} times this week`}>
+                {item.use.uses}×
+              </span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -419,7 +448,7 @@ function HiddenAreas({ areas, companyId }: { areas: TethrGrowthArea[]; companyId
 }
 
 /** A skill's text, to read: a learned skill or an installed playbook. */
-function SkillReader({ companyId, reading, onClose }: { companyId: string; reading: Reading; onClose: () => void }) {
+function SkillReader({ companyId, reading, use, onClose }: { companyId: string; reading: Reading; use?: TethrSkillUse; onClose: () => void }) {
   const { data, isLoading, isError } = useQuery({
     queryKey: reading.kind === "learned" ? tethrKeys.memorySkill(companyId, reading.name) : tethrKeys.playbook(companyId, reading.name),
     queryFn: () => (reading.kind === "learned" ? tethrApi.memorySkill(companyId, reading.name) : tethrApi.playbook(companyId, reading.name)),
@@ -450,6 +479,7 @@ function SkillReader({ companyId, reading, onClose }: { companyId: string; readi
                 {data.description}
               </p>
             ) : null}
+            <p className="mt-1.5 font-mono text-[11px] tethr-text-3">{skillUseWords(use)}</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="tethr-btn tethr-btn-ghost tethr-touch-sized h-8 w-8 shrink-0">
             <X className="h-4 w-4" />

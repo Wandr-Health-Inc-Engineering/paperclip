@@ -1,4 +1,4 @@
-import type { TethrGrowthArea, TethrGrowthMap } from "@/api/tethr";
+import type { TethrGrowthArea, TethrGrowthMap, TethrSageStatus, TethrSkillUse } from "@/api/tethr";
 
 // The Skills page (2026-11-11): the growth map as a short list. Mark found the
 // galaxy "an overwhelming bunch of dots and content which is useless", and the
@@ -102,6 +102,27 @@ export function areaFacts(area: TethrGrowthArea): string[] {
   if (connected.length) facts.push(`${joinNames(connected)} connected`);
   if (area.blindSpots.length) facts.push(`can't see ${joinNames(area.blindSpots.map(midSentence))}`);
   return facts;
+}
+
+// ---- who uses it, and what Sage is doing (phase 28) ----------------------------
+
+/** Who a skill is for and how often it was loaded this week, in a line. */
+export function skillUseWords(use: TethrSkillUse | undefined): string {
+  const forWhom = use?.agents.length ? `For ${joinNames(use.agents)}` : "Not given to an agent yet";
+  const loaded = use?.uses ? `loaded ${use.uses === 1 ? "once" : `${use.uses} times`} this week${use.by.length ? ` by ${joinNames(use.by)}` : ""}` : "not loaded this week";
+  return `${forWhom} · ${loaded}.`;
+}
+
+const shortDay = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+/** The line about Sage under the summary. */
+export function sageLine(sage: TethrSageStatus | undefined): { tone: "live" | "ok" | "idle"; text: string } | null {
+  if (!sage) return null;
+  if (!sage.tag) return { tone: "idle", text: "Sage, the learner, isn't set up yet. Switch it on in Learning and it studies what your agents need." };
+  if (!sage.on) return { tone: "idle", text: "Sage is off. Switch it on in Learning and it watches your agents and learns skills for their jobs." };
+  const watching = sage.watching ? `watching your ${sage.watching === 1 ? "agent" : `${sage.watching} agents`}` : "watching tethr (no working agents yet)";
+  const last = sage.lastSkill ? ` Last learned: ${skillTitle(sage.lastSkill.name)}${sage.lastSkill.forAgent ? `, for ${sage.lastSkill.forAgent}` : ""}, ${shortDay(sage.lastSkill.at)}.` : "";
+  return { tone: sage.studying ? "live" : "ok", text: `Sage is ${sage.studying ? "studying now, and " : ""}${watching}.${last}` };
 }
 
 // ---- what's new since the last visit -------------------------------------------

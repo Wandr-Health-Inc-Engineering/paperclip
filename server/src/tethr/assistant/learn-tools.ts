@@ -48,6 +48,7 @@ export const LEARN_TOOL_DEFS: McpToolDef[] = [
         topic: { type: "string" },
         depth: { type: "string", enum: ["deep", "quick"] },
         review: { type: "boolean", description: "true: instead of a topic, have Sage review your skills and rewrite narrow ones (tied to one budget or moment) as foundations that hold as the company grows." },
+        for_agent: { type: "string", description: "An agent's @tag: the study is for that agent's job (say what it struggles with in the topic), and every skill it saves is given to that agent." },
       },
     },
   },
@@ -101,10 +102,17 @@ export async function runLearnTool(name: string, a: Record<string, unknown>, ctx
       if (refused) return { text: `study: that topic can't be studied (${refused}).`, isError: true };
       const { startStudy, StudyError } = await import("../learn/study.js");
       const depth = a.depth === "quick" ? "quick" : "deep";
+      let forAgent: string | null = null;
+      if (typeof a.for_agent === "string" && a.for_agent.trim()) {
+        const { teamService } = await import("../team.js");
+        const agent = await teamService(db).get(companyId, a.for_agent);
+        if (!agent || agent.sandbox) return { text: `study: there's no agent ${a.for_agent} on the team (team_list shows them).`, isError: true };
+        forAgent = agent.tag;
+      }
       try {
-        const study = await startStudy(db, companyId, { trigger: "asked", topic, depth, by: "@tethr" });
+        const study = await startStudy(db, companyId, { trigger: "asked", topic, depth, by: "@tethr", forAgent });
         return {
-          text: `Sage started a ${depth} study of "${study.asked}". It runs in the background (a deep one can take most of an hour); if it saves a skill, you get a note and it shows in your skills list.`,
+          text: `Sage started a ${depth} study of "${study.asked}"${forAgent ? ` for ${forAgent}` : ""}. It runs in the background (a deep one can take most of an hour); if it saves a skill, you get a note, it shows on the Skills page${forAgent ? `, and ${forAgent} is told to load it on every task` : ""}.`,
           meta: { studyId: study.id },
         };
       } catch (err) {

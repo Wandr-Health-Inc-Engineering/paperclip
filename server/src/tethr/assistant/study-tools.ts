@@ -54,6 +54,7 @@ export const STUDY_TOOL_DEFS: McpToolDef[] = [
         questions: { type: "array", minItems: 3, maxItems: 8, items: { type: "string" } },
         baseline: { type: "string" },
         depth: { type: "string", enum: ["quick", "deep"] },
+        for_agent: { type: "string", description: "An agent's @tag when the study is for its job: the skills it saves are given to that agent." },
       },
       required: ["topic", "why", "area", "questions", "baseline"],
     },
@@ -230,6 +231,13 @@ export async function runStudyTool(name: string, a: Record<string, unknown>, ctx
         if (refused) return err(name, `"${text.slice(0, 80)}" can't go to the web: ${refused}. Say it in general terms (the baseline is where company details belong).`);
       }
       const area = isAreaId(a.area) ? a.area : null;
+      // Who it's for: set when tethr asked for an agent, else Sage's pick (a real, working agent).
+      let forAgent = study.forAgent ?? null;
+      if (!forAgent && typeof a.for_agent === "string" && a.for_agent.trim()) {
+        const agent = await teamService(db).get(companyId, a.for_agent);
+        if (!agent || agent.sandbox) return err(name, `there's no agent ${a.for_agent} on the team. Check "Your team's agents", or leave for_agent out.`);
+        forAgent = agent.tag;
+      }
       const depth = study.trigger === "asked" ? study.depth : a.depth === "deep" && (await deepOk(companyId)) ? "deep" : "quick";
       await updateStudy(companyId, study.id, (s) => ({
         ...s,
@@ -239,8 +247,9 @@ export async function runStudyTool(name: string, a: Record<string, unknown>, ctx
         questions,
         baseline: str(a.baseline, LIMITS.baseline) || null,
         depth,
+        forAgent,
       }));
-      return { text: `Planned a ${depth} study of "${topic}". The research starts after this turn; you're done here.` };
+      return { text: `Planned a ${depth} study of "${topic}"${forAgent ? ` for ${forAgent}` : ""}. The research starts after this turn; you're done here.` };
     }
 
     if (name === "skip_study") {

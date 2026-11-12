@@ -73,6 +73,8 @@ export interface Study {
   trigger: "observed" | "asked";
   /** Who asked (a person's name, "@tethr"), or "@sage" when it chose on its own. */
   by: string;
+  /** Phase 28: the agent whose job this study is for: every skill it saves is given to that agent. */
+  forAgent?: string | null;
   /** The topic as asked, before planning. */
   asked: string | null;
   status: StudyStatus;

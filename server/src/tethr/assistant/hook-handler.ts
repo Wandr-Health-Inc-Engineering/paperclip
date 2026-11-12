@@ -12,6 +12,7 @@ import { classify, decide, resolvesToPrivateHost } from "./policy.js";
 import { agentToolRefusal } from "../team-spec.js";
 import { sealedThreadTag } from "../learn/learner.js";
 import { roomDir } from "../learn/rooms.js";
+import { recordSkillUse } from "../learn/skill-use.js";
 import { sandboxRefusal } from "./sandbox.js";
 import { teamService } from "../team.js";
 import { readableRoots, workspaceDir } from "./workspace.js";
@@ -60,6 +61,11 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   if (member && room) {
     const refusal = sandboxRefusal(member.tag, toolName, room);
     if (refusal) return preDecision("deny", refusal);
+  }
+  // A playbook loaded with the Skill tool (phase 28): noted, so Sage and the Skills page see what's used.
+  if (toolName === "Skill" && !room && !ctx.privateTurn) {
+    const skill = [toolInput.skill, toolInput.name, toolInput.command].find((v): v is string => typeof v === "string" && /^[\w.:-]{1,80}$/.test(v));
+    if (skill) await recordSkillUse(ctx.companyId, { name: skill.replace(/^.*:/, ""), kind: "playbook", by: member?.tag ?? "@tethr" });
   }
   let c = classify(toolName, toolInput, {
     workspaceDir: sealed ?? workspaceDir().dir,

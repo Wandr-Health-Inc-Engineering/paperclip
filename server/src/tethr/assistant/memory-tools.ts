@@ -20,6 +20,7 @@ import { AREA_IDS, isAreaId } from "../growth-map/areas.js";
 import { setSkillArea } from "../growth-map/store.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 import { NoteError, notesService } from "../memory/notes.js";
+import { recordSkillUse } from "../learn/skill-use.js";
 
 // Phase 25: tethr's memory tools on the "tethr" MCP server.
 // - memory: save, change or remove an entry (Hermes's own tool shape). An agent
@@ -223,6 +224,8 @@ export async function runMemoryTool(name: string, a: Record<string, unknown>, ct
       const skillName = String(a.name ?? "").trim();
       const skill = SKILL_NAME_RE.test(skillName) ? await viewSkill(companyId, skillName) : null;
       if (!skill) return { text: `There's no saved skill called "${skillName}".`, isError: true };
+      // Who loads what (phase 28): Sage sees whether its skills are used. Its own rooms don't count.
+      if (!member?.sandbox && !caller.private) await recordSkillUse(companyId, { name: skill.name, kind: "learned", by: member?.tag ?? "@tethr" });
       return { text: `Skill ${skill.name}: ${skill.description}\n\n${skill.content}`, meta: { skill: skill.name } };
     }
     if (name === "skill_save") {

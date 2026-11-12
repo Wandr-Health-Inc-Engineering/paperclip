@@ -777,6 +777,41 @@ bunch of dots and content which is useless".
   `tethr/SettingsNavGroup.test.ts`, `lib/tethr-skills.test.ts` (8); server `tethr-growth-map.test.ts`
   (+1: reading a playbook).
 
+## Skills that reach the agents, Sage watching them, tethr overseeing (phase 28, 2026-11-11)
+
+Mark: "ensure that sage is applying skills there and has capacity to truly learn and improve. it should
+also by default monitor the current agents to give them better skills to do their job. the main tethr
+agent should oversee it all and even recommend other agents or whatever… to close gaps". Plan:
+`tasks/phase-28.md`. No migration.
+- **Skill use is recorded** (`learn/skill-use.ts`, store `tethr-skill-use.json`, in the reset list, last
+  500): every `skill_view` (learned) in memory-tools and every `Skill` call the hook sees (a playbook), with
+  who loaded it (an agent's tag or @tethr; never Sage's rooms or a private turn). `skillUseSince`,
+  `loadedBy`.
+- **Agents have skills.** `TeamAgent.skills` (`growth-map/playbooks.ts skillsForJob`): the ones given to it
+  (`adapterConfig.skills`) first, then learned skills placed on its job's area, at most 8. `agentIdentityText`
+  (so every task and a fresh session) lists them with their descriptions: load the ones that fit with
+  skill_view; a learned skill wins over a playbook; say in the report if one was wrong. `team.list()` reads
+  the skills with a lazy import (the memory layer imports the team). `update_agent {skills}` (tethr or a
+  lead) replaces the given list at once, no card (knowledge, not a power; unknown names refused);
+  `teamService.giveSkill` adds one (Sage). `team_list` shows each agent's skills.
+- **Sage watches the agents by default.** `learn/observe.ts teamDigest`: per working agent, its job, skills
+  (given or its area's), playbooks, what it loaded, tasks done, and struggles (blocked/dropped tasks, cards
+  turned down, questions, failed turns, gate blocks), masked like the rest of the digest. The skills section
+  says how often each was loaded and by whom. The plan prompt puts agents first (a struggling agent, one with
+  no skill for a weekly job, or one whose skill didn't help) and allows rewriting its own skill.
+  `plan_study {for_agent}` (checked against the team); `Study.forAgent`; the apply room is told whose job it
+  is, and `applySkill` gives every saved skill to that agent (also on an approved card).
+- **tethr oversees.** `study {for_agent}` (learn-tools). The daily review brief adds a health check (Skills'
+  biggest gap vs the goals → propose an agent, ask Sage to study for a struggling agent, give a skill, or
+  name a switch; one or two moves). "Running the team" in CLAUDE.md says tethr oversees Sage and the
+  agents' skills. Nothing was switched on for Mark: Sage, its pace and the daily review stay his settings.
+- **Skills page:** `GET /growth-map` adds `skillUse` (`learned:`/`playbook:` → uses this week, by, agents)
+  and `sage` (on, watching, studying, last skill and whom it was for). A Sage line under the summary links
+  to Learning; a chip shows "3×" when loaded this week; the reader says "For @x · loaded N times this week".
+- Tests: `tethr-agent-skills.test.ts` (4: skillsForJob, skill use, an agent told its skills + given more +
+  Sage's digest + study refused for an unknown agent, a study for an agent gives it the skill), UI
+  `lib/tethr-skills.test.ts` (+1).
+
 ## Version number (2026-11-11)
 
 tethr's own version is **`TETHR_VERSION`** in `packages/shared/src/tethr.ts` (started at **1.02**, Mark's

@@ -1133,11 +1133,30 @@ export interface TethrGrowthArea {
   audits: Array<{ score: number; at: string }>;
 }
 
+/** Phase 28: who works with a skill and how often it was loaded this week. */
+export interface TethrSkillUse {
+  uses: number;
+  by: string[];
+  agents: string[];
+}
+
+/** Phase 28: what Sage, the learner, is doing. */
+export interface TethrSageStatus {
+  tag: string | null;
+  on: boolean;
+  watching: number;
+  studying: boolean;
+  lastSkill: { name: string; at: string; forAgent: string | null } | null;
+}
+
 export interface TethrGrowthMap {
   company: { name: string; level: number; max: number };
   focus: { area: TethrAreaId; name: string; at: string; why?: string } | null;
   areas: TethrGrowthArea[];
   links: Array<{ from: TethrAreaId; to: TethrAreaId; lit: boolean }>;
+  /** Keyed `learned:<name>` / `playbook:<name>`. */
+  skillUse?: Record<string, TethrSkillUse>;
+  sage?: TethrSageStatus;
 }
 
 export interface TethrRecallHit {

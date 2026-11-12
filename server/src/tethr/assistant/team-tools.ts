@@ -22,7 +22,7 @@ import {
   validateTeamSpec,
   type TeamAgentSpec,
 } from "../team-spec.js";
-import { describePatch, raisesLimits, teamConnectorLabels, teamService, validateTeamPatch, widensAutonomy, type TeamAgent, type TeamPatch } from "../team.js";
+import { describePatch, raisesLimits, teamConnectorLabels, teamService, validateSkillNames, validateTeamPatch, widensAutonomy, type TeamAgent, type TeamPatch } from "../team.js";
 import { AgentSettingsError, parseAgentSettings } from "../agent-settings.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
@@ -151,13 +151,18 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
   {
     name: "update_agent",
     description:
-      "Change an agent on the team: pause or resume it, change its icon, or change its title, mission, instructions, connectors, settings (how far it goes on its own per tool), schedule (null removes it), budget, runs a day or owner. Pausing and a new icon happen at once. Other changes follow the team setting; raising its budget or runs, or letting it do more on its own, always asks the person. A lead can change only its own sub-agents.",
+      "Change an agent on the team: pause or resume it, change its icon or the skills it's given, or change its title, mission, instructions, connectors, settings (how far it goes on its own per tool), schedule (null removes it), budget, runs a day or owner. Pausing, a new icon and skills happen at once. Other changes follow the team setting; raising its budget or runs, or letting it do more on its own, always asks the person. A lead can change only its own sub-agents.",
     inputSchema: {
       type: "object",
       properties: {
         agent: { type: "string", description: "The agent's @tag." },
         pause: { type: "boolean", description: "true pauses it now; false resumes it." },
         icon: { type: "string", enum: TEAM_ICON_CHOICES, description: "A new icon that fits its job better. Changes at once, no approval." },
+        skills: {
+          type: "array",
+          items: { type: "string" },
+          description: "The whole list of learned skills (by name, as skill_view shows them) to give it: each task tells it to load them. Changes at once, no approval. Skills on its job's growth area reach it anyway.",
+        },
         title: { type: "string" },
         mission: { type: "string" },
         instructions: { type: "string" },
@@ -227,6 +232,7 @@ async function teamList(ctx: Scoped, caller: Caller): Promise<TethrToolResult> {
       `${indent}- ${a.tag} · ${a.name} · ${a.title}${a.lead ? " · lead" : ""} · ${a.paused ? "paused" : "active"} · ${a.schedule ? scheduleWords(a.schedule.cron, tz) : "on assignment only"}`,
       `${indent}  Mission: ${a.mission}${a.goalTitle ? ` · Goal: ${a.goalTitle}` : ""}`,
       `${indent}  Tools: ${a.connectors.join(", ") || "web search and files only"} · reports to ${reports}`,
+      `${indent}  Skills: ${a.skills.length ? a.skills.map((s) => `${s.name}${s.given ? "" : " (its area's)"}`).join(", ") : "no learned skill for its job yet"}${a.playbooks.length ? ` · playbooks: ${a.playbooks.join(", ")}` : ""}`,
       `${indent}  Today: ${runs} of ${a.maxRunsPerDay} runs · open tasks: ${open} of ${TEAM_LIMITS.openTasksMax} · spend: ${dollars(a.spentMonthlyCents)} of ${dollars(a.budgetMonthlyCents)} this month`,
     ];
   };
@@ -398,12 +404,22 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     (a) => a.tag === `@${String(args.agent ?? "").trim().replace(/^@+/, "").toLowerCase()}`,
   );
   if (!agent) return { text: `update_agent: there's no agent ${String(args.agent ?? "")} you can change. Check team_list.`, isError: true };
-  const { agent: _a, pause, icon: rawIcon, why: rawWhy, ...fields } = args;
+  const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, ...fields } = args;
   const why = typeof rawWhy === "string" ? rawWhy.trim().slice(0, 600) : "";
   const done: string[] = [];
   if (pause === true && !agent.paused) {
     await team.setPaused(ctx.companyId, agent.tag, true, {});
     done.push(`Paused ${agent.tag}: no scheduled or assigned runs until it's resumed.`);
+  }
+  // Skills are knowledge, not new powers: given at once, like pausing.
+  if (rawSkills !== undefined) {
+    const names = validateSkillNames(rawSkills);
+    const { listSkills } = await import("../hermes/memory-layer.js");
+    const known = new Set(listSkills(ctx.companyId).map((s) => s.name));
+    const missing = names.filter((n) => !known.has(n));
+    if (missing.length) return { text: `update_agent: there's no learned skill called ${missing.join(", ")}. Check the names with skill_view.`, isError: true };
+    await team.update(ctx.companyId, agent.tag, { skills: names }, {});
+    done.push(names.length ? `${agent.tag} now has ${names.join(", ")}; each task tells it to load them.` : `${agent.tag} has no skills given now (its area's still reach it).`);
   }
   // An icon is how it looks, nothing more: it changes at once, like pausing.
   if (rawIcon !== undefined) {

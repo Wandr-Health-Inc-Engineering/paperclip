@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, inArray, isNull, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { issues, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { splitAttachments } from "../assistant/attachments.js";
 import { questionStore } from "../assistant/questions.js";
 import { goalsService, oneLine } from "../goals.js";
@@ -13,7 +13,8 @@ import { growthMapContextText } from "../growth-map/text.js";
 import { listSkills, memorySnapshot } from "../hermes/memory-layer.js";
 import { stableThreadId } from "../ids.js";
 import { needsPersonReason } from "../screen.js";
-import { agentThreadId } from "../team.js";
+import { agentThreadId, teamService } from "../team.js";
+import { loadedBy, skillUseSince } from "./skill-use.js";
 import { areaName } from "./lessons.js";
 import { learningStore } from "./store.js";
 import { listStudies, studiesStore } from "./studies.js";
@@ -44,6 +45,62 @@ function clean(text: string, max: number): string | null {
   const line = oneLine(maskPrivate(splitAttachments(text).text), max);
   if (!line || needsPersonReason(line)) return null;
   return line;
+}
+
+const MAX_AGENTS = 12;
+
+/** Plural-aware count: "1 task", "3 tasks". */
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * What each agent on the team did since a time (phase 28: Sage watches the agents by
+ * default, to give them better skills for their jobs): its job, its skills and which it
+ * loaded, its tasks, and where it struggled. Titles are masked like everything else here;
+ * never a report's text or a tool's results.
+ */
+export async function teamDigest(db: Db, companyId: string, since: Date): Promise<string[]> {
+  const team = (await teamService(db).list(companyId)).filter((a) => !a.sandbox && !a.paused).slice(0, MAX_AGENTS);
+  if (!team.length) return [];
+  const lines: string[] = [];
+  const questions = questionStore.get(companyId).questions ?? [];
+  for (const a of team) {
+    const tasks = await db
+      .select({ title: issues.title, status: issues.status })
+      .from(issues)
+      .where(and(eq(issues.companyId, companyId), eq(issues.assigneeAgentId, a.agentId), gte(issues.updatedAt, since)))
+      .limit(40);
+    const done = tasks.filter((t) => t.status === "done").length;
+    const stuck = tasks.filter((t) => t.status === "blocked" || t.status === "cancelled");
+    const runs = await db
+      .select({ status: tethrRouteRuns.status, hops: tethrRouteRuns.hops })
+      .from(tethrRouteRuns)
+      .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.threadId, a.threadId), gte(tethrRouteRuns.createdAt, since)))
+      .limit(100);
+    const failed = runs.filter((r) => r.status === "failed").length;
+    const blockedSteps = runs.flatMap((r) => (r.hops ?? []).filter((h) => h.status === "blocked")).length;
+    const declined = await db
+      .select({ title: tethrOutputs.title })
+      .from(tethrOutputs)
+      .where(and(eq(tethrOutputs.companyId, companyId), eq(tethrOutputs.agentId, a.agentId), inArray(tethrOutputs.status, ["rejected", "changes_requested"]), gte(tethrOutputs.updatedAt, since)))
+      .limit(10);
+    const asked = questions.filter((q) => q.agentTag === a.tag && Date.parse(q.askedAt) >= since.getTime());
+    const loaded = loadedBy(companyId, a.tag, since);
+    const struggles = [
+      ...stuck.slice(0, 3).map((t) => clean(`${t.status === "blocked" ? "blocked on" : "dropped"}: ${t.title}`, 140)),
+      ...declined.slice(0, 2).map((d) => clean(`turned down: ${d.title}`, 140)),
+      ...asked.slice(0, 2).map((q) => clean(q.connection ? `needed ${q.connection.key}` : `had to ask: ${q.question}`, 140)),
+      failed ? `${count(failed, "turn")} failed` : null,
+      blockedSteps ? `${count(blockedSteps, "step")} blocked by the approval gate` : null,
+    ].filter((l): l is string => !!l);
+    const skills = a.skills.length ? a.skills.map((s) => `${s.name}${s.given ? " (given)" : ""}`).join(", ") : "none for its job yet";
+    const loadedText = loaded.size ? [...loaded.entries()].map(([n, c]) => `${n} ×${c}`).join(", ") : "nothing";
+    lines.push(
+      `- ${a.tag} (${clean(a.title, 80) ?? "agent"}): ${clean(a.mission, 160) ?? ""}`,
+      `  Skills: ${skills}. Playbooks: ${a.playbooks.join(", ") || "none"}. Loaded since then: ${loadedText}.`,
+      `  Work: ${count(done, "task")} done${tasks.length > done ? `, ${tasks.length - done} other` : ""}.${struggles.length ? ` Struggles: ${struggles.join("; ")}.` : " No struggles seen."}`,
+    );
+  }
+  return lines;
 }
 
 export interface Digest {
@@ -121,9 +178,15 @@ export async function observationDigest(db: Db, companyId: string, now = new Dat
   // What tethr already knows.
   const areas = getMapState(companyId).skillAreas ?? {};
   const origins = studiesStore.get(companyId).origins ?? {};
-  const skills = listSkills(companyId).map(
-    (s) => `- ${s.name}: ${s.description}${isAreaId(areas[s.name]) ? ` [${areaName(areas[s.name]!)}]` : ""}${origins[s.name] ? " (yours)" : ""}`,
-  );
+  // How often each was loaded since then, and by whom: a skill nobody loads, or one whose agent
+  // still struggles at what it covers, is one to rewrite (phase 28).
+  const uses = skillUseSince(companyId, since);
+  const skills = listSkills(companyId).map((s) => {
+    const u = uses.get(`learned:${s.name}`);
+    const use = u ? ` Loaded ${u.count}× by ${u.by.join(", ")}.` : " Not loaded since then.";
+    return `- ${s.name}: ${s.description}${isAreaId(areas[s.name]) ? ` [${areaName(areas[s.name]!)}]` : ""}${origins[s.name] ? " (yours)" : ""}.${use}`;
+  });
+  const team = await teamDigest(db, companyId, since).catch(() => [] as string[]);
   const installed = installedPlaybooks();
   const playbooks = GROWTH_AREAS.map((a) => ({ a, p: a.playbooks.filter((p) => installed.has(p)) }))
     .filter((x) => x.p.length)
@@ -139,6 +202,7 @@ export async function observationDigest(db: Db, companyId: string, now = new Dat
     "",
     ...section("What people asked tethr and its agents", askLines.map((l) => `- ${l}`), "Nothing yet."),
     ...section("Where tethr struggled", struggleLines.map((l) => `- ${l}`), "Nothing stood out."),
+    ...section("Your team's agents (what each did since then)", team, "No working agents yet."),
     ...section("Numbers behind pace", behind.map((l) => `- ${l}`), "None (or no goals with targets yet)."),
     ...(mapText ? [mapText, ""] : []),
     ...section("Skills tethr has", skills, "None yet."),

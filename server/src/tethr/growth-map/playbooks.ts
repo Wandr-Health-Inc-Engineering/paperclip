@@ -95,6 +95,42 @@ export function learnedSkills(skills: Array<{ name: string }>, areas: Record<str
   return skills.filter((s) => typeof areas[s.name] === "string").map((s) => ({ name: s.name, area: areas[s.name]! }));
 }
 
+/** A learned skill an agent works with (phase 28). */
+export interface AgentSkill {
+  name: string;
+  description: string;
+  /** Given to it on purpose (by Sage for its job, tethr or a lead), not only placed on its area. */
+  given: boolean;
+}
+
+/** The most skills an agent is told about in a task. */
+export const AGENT_SKILLS_MAX = 8;
+
+/**
+ * The learned skills an agent works with: the ones given to it, then the ones placed
+ * on its job's growth area. A given skill that no longer exists is left out.
+ */
+export function skillsForJob(
+  job: string,
+  learned: Array<{ name: string; description: string }>,
+  areas: Record<string, string>,
+  given: string[] = [],
+): AgentSkill[] {
+  const byName = new Map(learned.map((s) => [s.name, s]));
+  const out: AgentSkill[] = [];
+  for (const name of given) {
+    const s = byName.get(name);
+    if (s && !out.some((x) => x.name === name)) out.push({ name, description: s.description, given: true });
+  }
+  const area = sortIntoArea(job);
+  if (area) {
+    for (const s of learned) {
+      if (areas[s.name] === area && !out.some((x) => x.name === s.name)) out.push({ name: s.name, description: s.description, given: false });
+    }
+  }
+  return out.slice(0, AGENT_SKILLS_MAX);
+}
+
 /** The installed playbooks for whatever area a job description is clearly about (none when it isn't clear). */
 export function playbooksForJob(job: string, installed: Set<string>): string[] {
   const area = sortIntoArea(job);

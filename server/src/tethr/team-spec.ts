@@ -534,6 +534,8 @@ export interface AgentIdentity {
   subTeam?: string[];
   /** The installed playbooks for its job's area (growth-map/playbooks.ts playbooksForJob). */
   playbooks?: string[];
+  /** Phase 28: learned skills for its job (growth-map/playbooks.ts skillsForJob). */
+  skills?: Array<{ name: string; description: string }>;
   /** The sealed learner: no skills, no person-facing tools. */
   sandbox?: boolean;
 }
@@ -563,6 +565,11 @@ export function agentIdentityText(agent: AgentIdentity): string {
   }
   if (agent.playbooks?.length && !agent.sandbox) {
     lines.push(`Your playbooks: ${agent.playbooks.join(", ")}. Load them with the Skill tool before you plan or write, and follow them; say which one a recommendation follows.`);
+  }
+  if (agent.skills?.length && !agent.sandbox) {
+    lines.push(
+      `Skills tethr learned for your job: ${agent.skills.map((s) => `${s.name} (${s.description})`).join("; ")}. Before you start, load the ones that fit this work with skill_view and follow them. They're about this company, so where one differs from a playbook, the skill wins. If one turns out wrong or missing a step, say so in your report.`,
+    );
   }
   if (agent.waived?.length) lines.push(`The team said to work without ${agent.waived.join(", ")}: don't ask for it again. Do what you can and say what you couldn't.`);
   if (agent.goalTitle) lines.push(`Your goal: ${agent.goalTitle}. Say how your work moves it.`);

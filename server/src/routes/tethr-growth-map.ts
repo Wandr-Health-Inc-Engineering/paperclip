@@ -7,6 +7,11 @@ import * as chats from "../tethr/chats.js";
 import { isAreaId } from "../tethr/growth-map/areas.js";
 import { growthMap } from "../tethr/growth-map/evidence.js";
 import { readPlaybook } from "../tethr/growth-map/playbooks.js";
+import { skillUseSince } from "../tethr/learn/skill-use.js";
+import { learningStore } from "../tethr/learn/store.js";
+import { listStudies } from "../tethr/learn/studies.js";
+import { teamService } from "../tethr/team.js";
+import { DAY } from "../tethr/time.js";
 import { setAreaHidden } from "../tethr/growth-map/store.js";
 import type { GrowthMapView } from "../tethr/growth-map/map.js";
 import { exploreBrief } from "../tethr/growth-map/text.js";
@@ -33,13 +38,46 @@ function forPage(view: GrowthMapView) {
   };
 }
 
+/**
+ * Phase 28, for the Skills page: who works with each skill and how often it was loaded
+ * this week (keyed `learned:<name>` / `playbook:<name>`), and what Sage is doing.
+ */
+async function pageExtras(db: Db, companyId: string) {
+  const team = await teamService(db).list(companyId);
+  const working = team.filter((a) => !a.sandbox && !a.paused);
+  const skillUse: Record<string, { uses: number; by: string[]; agents: string[] }> = {};
+  const entry = (key: string) => (skillUse[key] ??= { uses: 0, by: [], agents: [] });
+  for (const [key, u] of skillUseSince(companyId, new Date(Date.now() - 7 * DAY))) Object.assign(entry(key), { uses: u.count, by: u.by });
+  for (const a of working) {
+    for (const s of a.skills) entry(`learned:${s.name}`).agents.push(a.tag);
+    for (const p of a.playbooks) entry(`playbook:${p}`).agents.push(a.tag);
+  }
+  const state = learningStore.get(companyId);
+  const learner = state.agentTag ? (team.find((a) => a.tag === state.agentTag) ?? null) : null;
+  const studies = listStudies(companyId);
+  const lastSkill =
+    studies
+      .flatMap((s) => s.skills.filter((k) => k.status === "applied").map((k) => ({ name: k.name, at: k.at, forAgent: s.forAgent ?? null })))
+      .sort((a, b) => b.at.localeCompare(a.at))[0] ?? null;
+  return {
+    skillUse,
+    sage: {
+      tag: learner?.tag ?? null,
+      on: !!state.enabled && !!learner && !learner.paused,
+      watching: working.length,
+      studying: studies.some((s) => !s.finishedAt),
+      lastSkill,
+    },
+  };
+}
+
 export function tethrGrowthMapRoutes(db: Db): Router {
   const router = Router();
 
   router.get("/tethr/:companyId/growth-map", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    res.json(forPage(await growthMap(db, companyId)));
+    res.json({ ...forPage(await growthMap(db, companyId)), ...(await pageExtras(db, companyId)) });
   });
 
   router.post("/tethr/:companyId/growth-map/:area/explore", async (req, res) => {
@@ -97,7 +135,7 @@ export function tethrGrowthMapRoutes(db: Db): Router {
       entityId: companyId,
       details: { area: areaId },
     }).catch(() => undefined);
-    res.json(forPage(await growthMap(db, companyId)));
+    res.json({ ...forPage(await growthMap(db, companyId)), ...(await pageExtras(db, companyId)) });
   });
 
   return router;

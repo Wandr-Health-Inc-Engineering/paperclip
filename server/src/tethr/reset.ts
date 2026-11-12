@@ -85,6 +85,8 @@ function storeFiles(): string[] {
     // Phase 27: questions asked as cards.
     pick("TETHR_QUESTIONS_FILE", "tethr-questions.json"),
     pick("TETHR_CHECKLISTS_FILE", "tethr-checklists.json"),
+    // Phase 28: which skills were loaded, and by whom.
+    pick("TETHR_SKILL_USE_FILE", "tethr-skill-use.json"),
   ];
 }
 
