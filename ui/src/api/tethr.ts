@@ -684,6 +684,8 @@ export interface TethrTeamAgent {
   schedule: { cron: string; brief: string; words: string; short?: string; nextRunAt?: string | null } | null;
   ownerRole: "tech" | "exec" | "growth";
   ownerName: string | null;
+  /** The person on the leadership it answers to: picked (chosen) or whoever fits its job; a sub-agent's is its lead's. */
+  owner?: TethrAgentOwner | null;
   maxRunsPerDay: number;
   runsToday: number;
   openTasks: number;
@@ -722,6 +724,23 @@ export interface TethrAgentTool {
 }
 
 /** An agent's own settings (its pane), or its lead's for a sub-agent. */
+export interface TethrAgentOwner {
+  memberId: string;
+  name: string;
+  title: string;
+  chosen: boolean;
+}
+
+/** Someone on the leadership, as the people editor sends it. */
+export interface TethrPersonInput {
+  name?: string;
+  email?: string | null;
+  position?: string;
+  positionTitle?: string;
+  slackUserId?: string | null;
+  role?: "admin" | "member";
+}
+
 export interface TethrAgentSettings {
   tag: string;
   name: string;
@@ -735,6 +754,11 @@ export interface TethrAgentSettings {
   summary: TethrSettingsSummary;
   limits: { budgetMonthlyUsd: number; maxRunsPerDay: number; spentMonthlyUsd: number };
   paused: boolean;
+  /** Whom it answers to; ownerFrom = its lead's tag when it's a sub-agent's (set there). */
+  owner?: TethrAgentOwner | null;
+  ownerFrom?: string | null;
+  /** Who could be picked. */
+  people?: Array<{ id: string; name: string; title: string }>;
   subTeam: Array<{ tag: string; name: string; title: string; icon: string | null; paused: boolean; connectors: string[]; budgetMonthlyUsd: number; maxRunsPerDay: number }>;
 }
 
@@ -745,6 +769,8 @@ export interface TethrAgentSettingsPatch {
   maxRunsPerDay?: number;
   /** A new icon (a core agent icon name, not the robot). */
   icon?: string;
+  /** The person it answers to; null = whoever fits its job. */
+  ownerMemberId?: string | null;
 }
 
 export interface TethrTeam {
@@ -1420,6 +1446,10 @@ export const tethrApi = {
   /** Phase 23: tethr's team of agents. */
   team: (c: string) => api.get<TethrTeam>(`/tethr/${c}/team`),
   agentSettings: (c: string, tag: string) => api.get<TethrAgentSettings>(`/tethr/${c}/team/${encodeURIComponent(tag)}/settings`),
+  people: (c: string) => api.get<{ people: TethrMember[]; positions: Array<{ key: string; title: string; focus: string }> }>(`/tethr/${c}/people`),
+  addPerson: (c: string, body: TethrPersonInput) => api.post<{ person: TethrMember }>(`/tethr/${c}/people`, body),
+  updatePerson: (c: string, id: string, body: TethrPersonInput) => api.patch<{ person: TethrMember }>(`/tethr/${c}/people/${encodeURIComponent(id)}`, body),
+  removePerson: (c: string, id: string) => api.delete<{ removed: string }>(`/tethr/${c}/people/${encodeURIComponent(id)}`),
   updateAgentSettings: (c: string, tag: string, patch: TethrAgentSettingsPatch) =>
     api.put<{ tag: string; connectors: string[] }>(`/tethr/${c}/team/${encodeURIComponent(tag)}/settings`, patch),
   setTeamAgentPaused: (c: string, tag: string, paused: boolean) =>

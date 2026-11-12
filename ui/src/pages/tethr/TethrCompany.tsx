@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, Settings2, Sparkles, X } from "lucide-react";
+import { Archive, Pencil, Settings2, Sparkles, UserPlus, X } from "lucide-react";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { Nebula } from "@/components/tethr/Nebula";
 import { AgentGlyph, StatusDot, formatRelative } from "@/components/tethr/primitives";
@@ -14,6 +14,7 @@ import { skillTitle } from "@/lib/tethr-skills";
 import { dollars } from "@/lib/tethr-team";
 import { LEVEL_NAMES, edgeOf, initials, orgChart, orgLine, orgStatus, ownerWords, type Edge, type OrgChart, type OrgLevel } from "@/lib/tethr-org";
 import { AgentSettingsSheet } from "./chat/agent-settings";
+import { PersonSheet } from "./team/person-sheet";
 import { TETHR_ARCHIVE_PAUSE_REASON, tethrApi, tethrKeys, type TethrMember, type TethrTeamAgent } from "@/api/tethr";
 
 // The Team page is an org chart (Mark, 2026-11-11: "formatted as an org structure and
@@ -41,6 +42,8 @@ export function TethrCompany() {
   const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const [settingsTag, setSettingsTag] = useState<string | null>(null);
+  // The people editor: someone to change, or null to add someone.
+  const [personSheet, setPersonSheet] = useState<{ member: TethrMember | null } | null>(null);
 
   useEffect(() => {
     setBreadcrumbs([{ label: "Team" }]);
@@ -77,12 +80,18 @@ export function TethrCompany() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-10">
-      <header className="space-y-1">
-        <h1 className="text-[19px] font-medium leading-tight tracking-[-0.015em]">How the team is organized</h1>
-        <p className="text-[13.5px] leading-snug text-muted-foreground">
-          tethr answers to your leadership and runs {working.length === 1 ? "one agent" : `${working.length} agents`}
-          {agents.some((a) => a.sandbox) ? ", with Sage learning skills for them" : ""}. Tap anyone to see what they do.
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-[19px] font-medium leading-tight tracking-[-0.015em]">How the team is organized</h1>
+          <p className="text-[13.5px] leading-snug text-muted-foreground">
+            tethr answers to your leadership and runs {working.length === 1 ? "one agent" : `${working.length} agents`}
+            {agents.some((a) => a.sandbox) ? ", with Sage learning skills for them" : ""}. Each agent answers to one person. Tap anyone to see what they do.
+          </p>
+        </div>
+        <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">
+          <UserPlus className="h-3.5 w-3.5" />
+          Add someone
+        </button>
       </header>
 
       <OrgView
@@ -97,6 +106,7 @@ export function TethrCompany() {
             focusOf={focusOf}
             lastLearned={map?.sage?.lastSkill ?? null}
             onSettings={setSettingsTag}
+            onEditPerson={(member) => setPersonSheet({ member })}
             onClose={onClose}
           />
         )}
@@ -114,6 +124,14 @@ export function TethrCompany() {
       </footer>
 
       {settingsTag ? <AgentSettingsSheet companyId={selectedCompanyId} tag={settingsTag} onClose={() => setSettingsTag(null)} /> : null}
+      {personSheet ? (
+        <PersonSheet
+          companyId={selectedCompanyId}
+          member={personSheet.member}
+          answering={personSheet.member ? agents.filter((a) => !a.leadTag && !a.sandbox && a.owner?.memberId === personSheet.member!.id).map((a) => a.tag) : []}
+          onClose={() => setPersonSheet(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -436,6 +454,16 @@ function AgentNode({ agent, selected, onSelect, compact, level, className }: { a
         <AgentGlyph icon={agent.icon} className={compact ? "h-3.5 w-3.5" : "h-4 w-4"} />
       </span>
       <NodeText name={agent.name} second={compact ? null : agent.sandbox ? "Learns skills for the team" : agent.title} third={line.words} tone={line.tone} level={level} />
+      {/* Whom it answers to, at a glance (a sub-agent's is its lead's, so it isn't repeated). */}
+      {!compact && !agent.sandbox && agent.owner ? (
+        <span
+          title={`Answers to ${agent.owner.name}`}
+          aria-label={`Answers to ${agent.owner.name}`}
+          className="grid h-6 w-6 shrink-0 self-start place-items-center rounded-full bg-[var(--tethr-select)] text-[9.5px] font-medium tracking-[0.02em] text-[var(--tethr-select-fg)] opacity-80"
+        >
+          {initials(agent.owner.name)}
+        </span>
+      ) : null}
     </button>
   );
 }
@@ -449,6 +477,7 @@ function Detail({
   focusOf,
   lastLearned,
   onSettings,
+  onEditPerson,
   onClose,
 }: {
   selected: Selected;
@@ -457,6 +486,7 @@ function Detail({
   focusOf: (position: string) => string | null;
   lastLearned: { name: string; forAgent?: string | null; at: string } | null;
   onSettings: (tag: string) => void;
+  onEditPerson: (member: TethrMember) => void;
   onClose: () => void;
 }) {
   if (!selected) return null;
@@ -469,18 +499,24 @@ function Detail({
   if (selected.kind === "person") {
     const m = selected.member;
     const focus = focusOf(m.position);
+    const theirs = agents.filter((a) => a.owner?.memberId === m.id && !a.sandbox);
     return (
-      <DetailFrame inSheet={inSheet} close={close} head={<DetailHead tile={<span className="grid h-10 w-10 place-items-center rounded-full bg-[var(--tethr-select)] text-[13px] font-medium text-[var(--tethr-select-fg)]">{initials(m.name)}</span>} name={m.name} sub={`Level 1 · ${m.title}`} />}>
+      <DetailFrame inSheet={inSheet} close={close} head={<DetailHead tile={<span className="grid h-10 w-10 place-items-center rounded-full bg-[var(--tethr-select)] text-[13px] font-medium text-[var(--tethr-select-fg)]">{initials(m.name)}</span>} name={m.name} sub={`Level 1 · ${m.title}${m.role === "admin" ? " · admin" : ""}`} />}>
         <p>
           {m.role === "admin"
             ? "tethr answers to them. It brings them what needs a decision (approvals, questions, reports) and works toward the goals they set."
-            : "On the leadership tethr answers to. tethr knows what this role looks after and plans with it in mind; approvals go to the admin."}
+            : "On the leadership tethr answers to. tethr knows what this role looks after and plans with it in mind."}
         </p>
         {focus ? <Fact label="Looks after">{focus.charAt(0).toUpperCase() + focus.slice(1)}</Fact> : null}
+        <Fact label="Agents">
+          {theirs.length ? theirs.map((a) => a.name).join(", ") : "None answer to them yet"}
+        </Fact>
+        <Fact label="On Slack">{m.slackUserId ? <span className="font-mono text-[12.5px]">{m.slackUserId}</span> : m.role === "admin" ? "Not linked yet" : "Not linked: their agents' Slack notes go to the admin instead"}</Fact>
         <Actions>
-          <Link to="/setup?step=company" className="tethr-btn tethr-btn-ghost h-9 px-4 text-[13px]">
-            Edit the company and its people
-          </Link>
+          <button type="button" onClick={() => onEditPerson(m)} className="tethr-btn tethr-btn-glass h-9 px-4 text-[13px]">
+            <Pencil className="h-3.5 w-3.5" />
+            Edit
+          </button>
         </Actions>
       </DetailFrame>
     );
@@ -533,7 +569,12 @@ function Detail({
         {a.leadTag && selected.level === 4 ? a.leadTag : "tethr"}
         {subs ? ` · leads ${subs === 1 ? "1 sub-agent" : `${subs} sub-agents`}` : ""}
       </Fact>
-      <Fact label="Approvals go to">{ownerWords(a)}</Fact>
+      <Fact label="Answers to">
+        {a.owner ? `${a.owner.name}${a.owner.title ? `, ${a.owner.title}` : ""}` : ownerWords(a)}
+        <span className="tethr-text-3">
+          {selected.level === 4 && a.leadTag ? ` (through ${a.leadTag})` : a.owner && !a.owner.chosen ? " (fits its job; pick someone in Settings)" : ""}
+        </span>
+      </Fact>
       <Fact label="Works">{cadenceWords(a, { next: true })}</Fact>
       {learned ? <Fact label="Last learned">{learned}</Fact> : null}
       {lead ? (

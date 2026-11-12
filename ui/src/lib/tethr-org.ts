@@ -82,7 +82,7 @@ export function orgLine(a: Pick<TethrTeamAgent, "paused" | "running" | "waitingO
 
 const ROLE_WORDS: Record<TethrTeamAgent["ownerRole"], string> = { tech: "the tech lead", exec: "the exec lead", growth: "the growth lead" };
 
-/** Who its approvals and questions go to: the person set for its role, else the role. */
-export function ownerWords(a: Pick<TethrTeamAgent, "ownerRole" | "ownerName">): string {
-  return a.ownerName?.trim() || ROLE_WORDS[a.ownerRole] || "the admin";
+/** Who it answers to (its approvals and questions go to them): the person, else the role. */
+export function ownerWords(a: Pick<TethrTeamAgent, "ownerRole" | "ownerName" | "owner">): string {
+  return a.owner?.name || a.ownerName?.trim() || ROLE_WORDS[a.ownerRole] || "the admin";
 }

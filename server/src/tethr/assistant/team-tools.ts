@@ -5,7 +5,9 @@ import { gatingService } from "../gating.js";
 import { goalsService } from "../goals.js";
 import { getIntegrations } from "../integrations.js";
 import { orgService } from "../org.js";
-import { getRoster } from "../overseers.js";
+import { OVERSEER_ROLES } from "../overseers.js";
+import { companyProfileService } from "../company.js";
+import { findPerson, ownerFor, personWords, type PersonRow } from "../people.js";
 import { getSetup } from "../setup.js";
 import { findConnection, needResolver } from "../connections.js";
 import { announceNewAgent, postJoinedCard } from "../team-report.js";
@@ -109,7 +111,11 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
         },
         budget_usd: { type: "number", description: `Monthly spend cap in dollars (default ${TEAM_LIMITS.budgetDefaultUsd}, at most ${TEAM_LIMITS.budgetMaxUsd}).` },
         max_runs_per_day: { type: "number", description: `Most runs a day (default ${TEAM_LIMITS.runsDefault}, at most ${TEAM_LIMITS.runsMax}).` },
-        owner: { type: "string", enum: ["tech", "exec", "growth"], description: "Whose Slack it reports to (the person in that role). Inferred if left out." },
+        owner: {
+          type: "string",
+          description:
+            "The person on the leadership it answers to, by name (see The company → Your team): its approval cards and questions go to them. Left out, it's whoever's position fits its job. A sub-agent answers to its lead's person.",
+        },
         first_task: {
           type: "object",
           description: "Optional. A task to start as soon as it exists (for a lead: often 'set up your sub-team').",
@@ -170,7 +176,10 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
         schedule: { type: ["object", "null"], properties: { cron: { type: "string" }, brief: { type: "string" } } },
         budget_usd: { type: "number" },
         max_runs_per_day: { type: "number" },
-        owner: { type: "string", enum: ["tech", "exec", "growth"] },
+        owner: {
+          type: ["string", "null"],
+          description: "The person on the leadership it answers to, by name; null goes back to whoever's position fits its job. Changes at once.",
+        },
         needs: { type: "array", items: { type: "string" }, description: "The whole list of connections its job can't be done without (replaces the old list)." },
         settings: {
           type: "object",
@@ -196,8 +205,24 @@ type Caller = { kind: "tethr" } | { kind: "lead"; agent: TeamAgent };
 
 type Scoped = TethrToolContext & { companyId: string; db: Db };
 
-function ownerName(companyId: string, role: TeamAgent["ownerRole"]): string | undefined {
-  return getRoster(companyId)[role]?.name || undefined;
+async function peopleOf(ctx: Scoped): Promise<PersonRow[]> {
+  return (await companyProfileService(ctx.db).get(ctx.companyId))?.members ?? [];
+}
+
+/**
+ * The `owner` of create_agent / update_agent: a person on the leadership (by name), null or
+ * "auto" for whoever fits the job, or an old role key (tech, exec, growth). Error text when
+ * nobody matches.
+ */
+function ownerArg(raw: unknown, people: PersonRow[]): { memberId: string | null } | { role: string } | { error: string } | null {
+  if (raw === undefined) return null;
+  if (raw === null || (typeof raw === "string" && /^(auto|automatic)$/i.test(raw.trim()))) return { memberId: null };
+  if (typeof raw === "string" && (OVERSEER_ROLES as readonly string[]).includes(raw.trim().toLowerCase())) return { role: raw.trim().toLowerCase() };
+  const found = findPerson(raw, people);
+  if (found && "ambiguous" in found) return { error: `more than one person is called ${String(raw)} (${found.ambiguous.join(", ")}); use the full name.` };
+  if (found) return { memberId: found.id };
+  const names = people.filter((p) => p.status === "active").map((p) => personWords(p));
+  return { error: `there's nobody called ${String(raw)} on the leadership${names.length ? `; it's ${names.join(", ")}` : ""}.` };
 }
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
@@ -227,7 +252,7 @@ async function teamList(ctx: Scoped, caller: Caller): Promise<TethrToolResult> {
   const tz = getSetup(ctx.companyId).timezone;
   const describe = async (a: TeamAgent, indent: string) => {
     const [runs, open] = await Promise.all([team.runsToday(a.agentId), team.openTasks(a.agentId)]);
-    const reports = a.leadTag ?? `${ownerName(ctx.companyId, a.ownerRole) ?? a.ownerRole} (${a.ownerRole})`;
+    const reports = `${a.leadTag ?? "tethr"} · answers to ${a.owner ? personWords(a.owner) : "the admin"}`;
     return [
       `${indent}- ${a.tag} · ${a.name} · ${a.title}${a.lead ? " · lead" : ""} · ${a.paused ? "paused" : "active"} · ${a.schedule ? scheduleWords(a.schedule.cron, tz) : "on assignment only"}`,
       `${indent}  Mission: ${a.mission}${a.goalTitle ? ` · Goal: ${a.goalTitle}` : ""}`,
@@ -311,6 +336,14 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   if (lead && (await team.subTeam(ctx.companyId, lead.tag)).length >= TEAM_LIMITS.subAgentsMax) {
     return { text: `${lead.tag} already has ${TEAM_LIMITS.subAgentsMax} agents on its team; change one with update_agent instead.`, isError: true };
   }
+  // The person it answers to: a name becomes their id (a sub-agent answers to its lead's person).
+  const people = await peopleOf(ctx);
+  const owner = lead ? null : ownerArg(args.owner, people);
+  if (owner && "error" in owner) return { text: `create_agent: owner: ${owner.error}`, isError: true };
+  if (owner && "memberId" in owner) {
+    const { owner: _owner, ...rest } = args;
+    args = { ...rest, ownerMemberId: owner.memberId };
+  }
   const spec = validateTeamSpec(args, {
     takenTags: await team.takenTags(ctx.companyId),
     connectors: teamConnectorLabels(ctx.companyId),
@@ -363,7 +396,7 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   const output = await stageCard(ctx, caller, {
     kind: TEAM_AGENT_KIND,
     title: `New agent${forTeam}: ${spec.name} (${spec.tag}), ${spec.title}`,
-    body: teamSpecText(spec, { ownerName: ownerName(ctx.companyId, spec.ownerRole), timezone: tz, why, leadTag: lead?.tag ?? null, needs }),
+    body: teamSpecText(spec, { ownerName: (() => { const o = ownerFor(spec, people); return o ? personWords(o) : undefined; })(), timezone: tz, why, leadTag: lead?.tag ?? null, needs }),
     sensitivity: "org",
     meta: { spec, why, leadTag: lead?.tag ?? null },
   });
@@ -404,8 +437,16 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     (a) => a.tag === `@${String(args.agent ?? "").trim().replace(/^@+/, "").toLowerCase()}`,
   );
   if (!agent) return { text: `update_agent: there's no agent ${String(args.agent ?? "")} you can change. Check team_list.`, isError: true };
-  const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, ...fields } = args;
+  const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, owner: rawOwner, ...rest } = args;
   const why = typeof rawWhy === "string" ? rawWhy.trim().slice(0, 600) : "";
+  // A person (or "auto") changes whom it answers to, at once; an old role key goes the usual way.
+  const people = await peopleOf(ctx);
+  const owner = ownerArg(rawOwner, people);
+  if (owner && "error" in owner) return { text: `update_agent: owner: ${owner.error}`, isError: true };
+  if (owner && "memberId" in owner && agent.leadTag) {
+    return { text: `update_agent: ${agent.tag} answers to ${agent.leadTag}'s person; change ${agent.leadTag}'s owner instead.`, isError: true };
+  }
+  const fields = owner && "role" in owner ? { ...rest, owner: owner.role } : rest;
   // Check everything first, so a bad field never leaves half the change applied.
   // Skills: undefined = untouched, null = back to the automatic match, a list = its whole list.
   let skillNames: string[] | null | undefined;
@@ -455,6 +496,11 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   if (icon !== undefined && icon !== agent.icon) {
     await team.update(ctx.companyId, agent.tag, { icon }, {});
     done.push(`${agent.tag}'s icon is now ${icon}.`);
+  }
+  // Whom it answers to is who hears from it, not a new power: it changes at once.
+  if (owner && "memberId" in owner && owner.memberId !== agent.ownerMemberId) {
+    const changed = await team.update(ctx.companyId, agent.tag, { ownerMemberId: owner.memberId }, {});
+    done.push(`${agent.tag} answers to ${changed.owner ? personWords(changed.owner) : "the admin"} now: its cards and questions go to them.`);
   }
   const resume = pause === false && agent.paused;
   if (!Object.keys(patch).length && !resume) {

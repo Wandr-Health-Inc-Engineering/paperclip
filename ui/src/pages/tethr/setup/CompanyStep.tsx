@@ -4,6 +4,7 @@ import { TETHR_STARTER_COMPANY_NAME } from "@paperclipai/shared";
 import { Input } from "@/components/ui/input";
 import { ChoiceChip } from "@/components/tethr/Chip";
 import { MonoTag } from "@/components/tethr/primitives";
+import { Link } from "../../../lib/router";
 import { tethrApi, tethrKeys } from "@/api/tethr";
 import { ErrorLine, Field, GLASS_BUTTON, PRIMARY_BUTTON, StepActions } from "./controls";
 import { TIMEZONES, useRefreshSetup, type SetupData, type StepProps } from "./shared";
@@ -160,17 +161,17 @@ export function CompanyStep({ companyId, data, onDone }: StepProps) {
 }
 
 function InviteComingSoon() {
+  // The rest of the leadership is added on the Team page (2026-11-11): each agent answers to one of them.
   return (
     <div className="space-y-1.5">
-      <span className="block text-[12.5px] font-medium">Invite teammates</span>
-      <div className="flex items-center gap-2">
-        <Input aria-label="Teammate email (coming soon)" disabled placeholder="teammate@company.com" className="h-9 text-[13px] sm:w-72" />
-        <button type="button" disabled className={`${GLASS_BUTTON} opacity-60`}>
-          Invite
-        </button>
-        <MonoTag>coming soon</MonoTag>
-      </div>
-      <span className="block text-[11.5px] tethr-text-3">Each teammate will get their own tethr, working through their position.</span>
+      <span className="block text-[12.5px] font-medium">The rest of the leadership</span>
+      <span className="block text-[12.5px] text-muted-foreground">
+        Add your cofounders and leads on the{" "}
+        <Link to="/company-view" className="underline underline-offset-2 hover:text-foreground">
+          Team page
+        </Link>{" "}
+        once this step is saved: tethr answers to all of you, and each agent answers to one of you.
+      </span>
     </div>
   );
 }

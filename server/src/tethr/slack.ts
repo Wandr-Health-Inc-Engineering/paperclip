@@ -488,6 +488,12 @@ export async function resolveOverseer(
     .from(tethrAgentProfiles)
     .where(and(eq(tethrAgentProfiles.companyId, companyId), eq(tethrAgentProfiles.tag, agentTag)))
     .limit(1);
+  // A team agent answers to a person on the leadership (people.ts): them, when tethr can reach
+  // them on Slack. (A per-agent Slack override on its profile still wins.)
+  if (!profile?.slackId?.trim()) {
+    const member = await import("./team.js").then((m) => m.teamService(db).get(companyId, agentTag)).catch(() => null);
+    if (member?.owner?.slackUserId) return { slackId: member.owner.slackUserId, name: member.owner.name };
+  }
   const fromRoster = getRoster(companyId)[normalizeOverseerRole(profile?.role)];
   // Phase 24: with nobody set for the role, the company's admin (setup step 1)
   // hears it, so a permission request always reaches a person.

@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, count, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companies, tethrMembers } from "@paperclipai/db";
 import { goalsService, oneLine } from "./goals.js";
@@ -68,6 +68,40 @@ export function parseCompanyStep(input: CompanyStepInput): { companyName: string
   };
 }
 
+/** The most people a company's leadership holds. */
+export const PEOPLE_MAX = 25;
+
+export interface PersonInput {
+  name?: unknown;
+  email?: unknown;
+  position?: unknown;
+  positionTitle?: unknown;
+  slackUserId?: unknown;
+  role?: unknown;
+}
+
+/** Check one person for the Team page's people editor. Throws CompanyInputError with a plain message. */
+export function parsePerson(input: PersonInput): AdminFields & { role: "admin" | "member" } {
+  const name = oneLine(input.name, 80);
+  if (!name) throw new CompanyInputError("Add their name.");
+  const email = oneLine(input.email, 160).toLowerCase();
+  if (email && !EMAIL.test(email)) throw new CompanyInputError("That email doesn't look right.");
+  const position = typeof input.position === "string" && POSITIONS.some((p) => p.key === input.position) ? input.position : null;
+  if (!position) throw new CompanyInputError("Pick their position.");
+  const customTitle = oneLine(input.positionTitle, 60);
+  if (position === "other" && !customTitle) throw new CompanyInputError("Say what their position is.");
+  const slackUserId = oneLine(input.slackUserId, 24).toUpperCase();
+  if (slackUserId && !SLACK_ID.test(slackUserId)) throw new CompanyInputError(SLACK_ID_HELP);
+  return {
+    name,
+    email: email || null,
+    position,
+    title: customTitle || positionOf(position).title,
+    slackUserId: slackUserId || null,
+    role: input.role === "admin" ? "admin" : "member",
+  };
+}
+
 export function companyProfileService(db: Db) {
   async function get(companyId: string): Promise<CompanyProfile | null> {
     const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
@@ -88,11 +122,28 @@ export function companyProfileService(db: Db) {
     };
   }
 
+  async function personRow(companyId: string, id: string): Promise<MemberRow> {
+    const [row] = /^[0-9a-f-]{36}$/i.test(id)
+      ? await db.select().from(tethrMembers).where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.id, id))).limit(1)
+      : [];
+    if (!row) throw new CompanyInputError("That person isn't on the team any more.");
+    return row;
+  }
+
+  async function adminCount(companyId: string): Promise<number> {
+    const [{ n }] = await db
+      .select({ n: count() })
+      .from(tethrMembers)
+      .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.role, "admin"), eq(tethrMembers.status, "active")));
+    return Number(n);
+  }
+
   async function saveAdmin(companyId: string, admin: AdminFields, now: Date): Promise<void> {
     const [existing] = await db
       .select({ id: tethrMembers.id })
       .from(tethrMembers)
       .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.role, "admin")))
+      .orderBy(asc(tethrMembers.createdAt))
       .limit(1);
     const fields = { ...admin, status: "active", updatedAt: now };
     if (existing) await db.update(tethrMembers).set(fields).where(eq(tethrMembers.id, existing.id));
@@ -122,10 +173,50 @@ export function companyProfileService(db: Db) {
         .select({ id: tethrMembers.id })
         .from(tethrMembers)
         .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.role, "admin")))
+        .orderBy(asc(tethrMembers.createdAt))
         .limit(1);
       if (!admin) throw new CompanyInputError("Add yourself in Setup → Your company first.");
       await db.update(tethrMembers).set({ slackUserId, updatedAt: new Date() }).where(eq(tethrMembers.id, admin.id));
       return (await get(companyId))!;
+    },
+
+    /** Add someone to the leadership (the Team page). */
+    async addPerson(companyId: string, input: PersonInput): Promise<MemberRow> {
+      const person = parsePerson(input);
+      const [{ n }] = await db.select({ n: count() }).from(tethrMembers).where(eq(tethrMembers.companyId, companyId));
+      if (Number(n) >= PEOPLE_MAX) throw new CompanyInputError(`The leadership holds at most ${PEOPLE_MAX} people.`);
+      const [row] = await db.insert(tethrMembers).values({ companyId, ...person, status: "active" }).returning();
+      return row!;
+    },
+
+    /** Change someone: only the fields given; there's always at least one admin. */
+    async updatePerson(companyId: string, id: string, input: PersonInput): Promise<MemberRow> {
+      const current = await personRow(companyId, id);
+      const merged: PersonInput = {
+        name: current.name,
+        email: current.email,
+        position: current.position,
+        positionTitle: current.position === "other" ? current.title : undefined,
+        slackUserId: current.slackUserId,
+        role: current.role,
+        ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
+      };
+      const person = parsePerson(merged);
+      if (current.role === "admin" && person.role !== "admin" && (await adminCount(companyId)) <= 1) {
+        throw new CompanyInputError("Someone has to stay an admin: make another person an admin first.");
+      }
+      const [row] = await db.update(tethrMembers).set({ ...person, updatedAt: new Date() }).where(eq(tethrMembers.id, current.id)).returning();
+      return row!;
+    },
+
+    /** Take someone off the leadership. Their agents answer to whoever fits their job next (people.ts). */
+    async removePerson(companyId: string, id: string): Promise<MemberRow> {
+      const current = await personRow(companyId, id);
+      if (current.role === "admin" && (await adminCount(companyId)) <= 1) {
+        throw new CompanyInputError("tethr needs an admin: make someone else an admin before removing them.");
+      }
+      await db.delete(tethrMembers).where(eq(tethrMembers.id, current.id));
+      return current;
     },
 
     /** Slack member ids of the company's admins (they may approve from Slack). */

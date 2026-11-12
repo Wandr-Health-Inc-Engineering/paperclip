@@ -140,6 +140,38 @@ export function tethrSetupRoutes(db: Db): Router {
     res.json({ found, reason: found ? null : "Slack didn't find that email (the Slack app may lack the users:read.email permission). Paste your member ID instead." });
   }));
 
+  // The leadership (the Team page's level 1, 2026-11-11): the people tethr answers to and
+  // its agents answer to. Adding, changing and removing them; there's always one admin.
+  const peopleChanged = (req: Request, companyId: string, action: string, person: { id: string; name: string; role: string }) =>
+    logActivity(db, {
+      companyId,
+      actorType: "user",
+      actorId: getActorInfo(req).actorId,
+      action,
+      entityType: "company",
+      entityId: companyId,
+      details: { personId: person.id, name: person.name, role: person.role },
+    }).catch(logFailure("activity log"));
+  router.get("/tethr/:companyId/people", goalRoute(async (_req, res, companyId) => {
+    const profile = await companyProfileService(db).get(companyId);
+    res.json({ people: profile?.members ?? [], positions: POSITIONS });
+  }));
+  router.post("/tethr/:companyId/people", goalRoute(async (req, res, companyId) => {
+    const person = await companyProfileService(db).addPerson(companyId, (req.body ?? {}) as Record<string, unknown>);
+    await peopleChanged(req, companyId, "tethr_person_added", person);
+    res.json({ person });
+  }));
+  router.patch("/tethr/:companyId/people/:id", goalRoute(async (req, res, companyId) => {
+    const person = await companyProfileService(db).updatePerson(companyId, req.params.id as string, (req.body ?? {}) as Record<string, unknown>);
+    await peopleChanged(req, companyId, "tethr_person_changed", person);
+    res.json({ person });
+  }));
+  router.delete("/tethr/:companyId/people/:id", goalRoute(async (req, res, companyId) => {
+    const person = await companyProfileService(db).removePerson(companyId, req.params.id as string);
+    await peopleChanged(req, companyId, "tethr_person_removed", person);
+    res.json({ removed: person.id });
+  }));
+
   // Step 1 (phase 21): the company and you, its admin. The mission is built
   // in; the root goal follows the company's name.
   router.put("/tethr/:companyId/setup/company", goalRoute(async (req, res, companyId) => {

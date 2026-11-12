@@ -17,7 +17,6 @@ import { orgService } from "../org.js";
 import { isAgentsPaused, PAUSED_MESSAGE } from "../throttle.js";
 import { agentDenyRules, agentIdentityText, hasReportHeading, TEAM_TOOL_NAMES } from "../team-spec.js";
 import { teamConnectorLabels, teamContextText, teamService, type TeamAgent } from "../team.js";
-import { getRoster } from "../overseers.js";
 import { getSetup } from "../setup.js";
 import { splitAttachments, withAttachments } from "./attachments.js";
 import { applyStreamLine, newTurnState } from "./events.js";
@@ -444,7 +443,6 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           : teamContextText(roster, {
               settings: cfg.team,
               timezone: setup.timezone,
-              ownerNames: Object.fromEntries(Object.entries(getRoster(companyId)).map(([role, o]) => [role, o.name])),
             });
       const learner = roster.find((a) => a.sandbox) ?? null;
       const switches = switchesContextText({

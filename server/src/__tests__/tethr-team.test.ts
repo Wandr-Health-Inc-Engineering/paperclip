@@ -109,7 +109,7 @@ describe("tethr team — the spec, in words", () => {
     const card = teamSpecText(spec, { ownerName: "Mark", why: "Pricing moves weekly." });
     expect(card).toContain("Runs: every Monday at 9:00 am, and when tethr assigns it work");
     expect(card).toContain("Limits: up to 4 runs a day, $15 a month (hard stop)");
-    expect(card).toContain("Reports to: Mark (growth)");
+    expect(card).toContain("Answers to: Mark: its approval cards and questions go to them. It reports to tethr in the main chat.");
     expect(card).toContain("First task: Baseline the competitors' prices");
     expect(card).toContain("Why: Pricing moves weekly.");
     const turn = agentTaskText({ ...spec }, { identifier: "WD-9", title: "Check prices", brief: "Do it." });

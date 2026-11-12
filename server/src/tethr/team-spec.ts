@@ -74,8 +74,10 @@ export interface TeamAgentSpec {
   schedule: TeamSchedule | null;
   budgetMonthlyUsd: number;
   maxRunsPerDay: number;
-  /** Who it reports to on Slack: the roster person for this role. */
+  /** The kind of work it does, for finding its person when nobody is picked (people.ts). */
   ownerRole: OverseerRole;
+  /** The person on the leadership it answers to (a tethr_members id); null = whoever fits its job. */
+  ownerMemberId?: string | null;
   firstTask: TeamTask | null;
   /** May build and run a small sub-team of its own. Never true for a sub-agent. */
   lead: boolean;
@@ -335,6 +337,7 @@ export function validateTeamSpec(raw: unknown, ctx: SpecContext): TeamAgentSpec 
     budgetMonthlyUsd: bounded(r.budget_usd ?? r.budgetMonthlyUsd, "budget_usd", TEAM_LIMITS.budgetDefaultUsd, 1, TEAM_LIMITS.budgetMaxUsd, false),
     maxRunsPerDay: bounded(r.max_runs_per_day ?? r.maxRunsPerDay, "max_runs_per_day", TEAM_LIMITS.runsDefault, 1, TEAM_LIMITS.runsMax, true),
     ownerRole: validateOwner(r.owner ?? r.ownerRole, `${title} ${mission}`),
+    ownerMemberId: typeof r.ownerMemberId === "string" && /^[0-9a-f-]{36}$/i.test(r.ownerMemberId) ? r.ownerMemberId : null,
     firstTask: r.first_task || r.firstTask ? validateTask(r.first_task ?? r.firstTask, "first_task") : null,
     lead,
     goal: validateGoal(r, ctx.goals ?? new Map()),
@@ -503,7 +506,7 @@ export function teamSpecText(
     ...(opts.needs?.length ? [needsLine(opts.needs)] : []),
     opts.leadTag
       ? `Part of ${opts.leadTag}'s team: it reports to ${opts.leadTag}, which reports to tethr.`
-      : `Reports to: ${opts.ownerName ? `${opts.ownerName} (${spec.ownerRole})` : spec.ownerRole} on Slack, and to the main chat`,
+      : `Answers to: ${opts.ownerName ?? "the admin"}: its approval cards and questions go to them. It reports to tethr in the main chat.`,
   ];
   if (spec.lead) lines.push(`Lead: it can build and run a small sub-team of its own (up to ${TEAM_LIMITS.subAgentsMax} agents); each one is a card like this.`);
   if (spec.schedule) lines.push("", "Each scheduled run:", spec.schedule.brief);
@@ -538,6 +541,8 @@ export interface AgentIdentity {
   skills?: Array<{ name: string; description: string }>;
   /** The sealed learner: no skills, no person-facing tools. */
   sandbox?: boolean;
+  /** The person it answers to (people.ts): its cards and questions go to them. */
+  owner?: { name: string; title: string } | null;
 }
 
 /** Who an agent is, at the top of a fresh session or a task. */
@@ -551,6 +556,11 @@ export function agentIdentityText(agent: AgentIdentity): string {
         ? "You lead a small sub-team for tethr, the team's lead, and report back to tethr. You can create sub-agents for parts of your job (create_agent; each needs the person's approval unless agents are set to Automatic), hand them tasks (assign_task) and change them (update_agent). Split bigger work into tasks for them; when their reports are in, you write the combined report."
         : "You work for tethr, the team's lead, and report back to it. You can't create agents or hand work to other agents.",
     `The person may also talk to you directly in this chat. Your reports go to ${boss}.`,
+    ...(agent.owner && !agent.sandbox
+      ? [
+          `The person you answer to is ${agent.owner.title ? `${agent.owner.name} (${agent.owner.title})` : agent.owner.name}, on the company's leadership: your approval cards and questions go to them, and your reports (through ${boss}) are written for them. Say "you" to them, and keep to what they can act on.`,
+        ]
+      : []),
     `Tools you may use: web search and your files${agent.connectors.length ? `, plus ${agent.connectors.join(", ")}` : ""}.`,
   ];
   lines.push(

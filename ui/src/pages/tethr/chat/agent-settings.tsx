@@ -5,7 +5,8 @@ import { AGENT_ICON_NAMES } from "@paperclipai/shared";
 import { ArrowRight, Pause, Play, Plus, Settings2, X } from "lucide-react";
 import { queryKeys } from "@/lib/queryKeys";
 import { AgentGlyph, StatusDot } from "@/components/tethr/primitives";
-import { tethrApi, tethrKeys, type TethrAgentSettingsPatch, type TethrAgentTool } from "@/api/tethr";
+import { tethrApi, tethrKeys, type TethrAgentSettings, type TethrAgentSettingsPatch, type TethrAgentTool } from "@/api/tethr";
+import { ChoiceChip } from "@/components/tethr/Chip";
 import { cn } from "@/lib/utils";
 import { AutonomyKinds, Pills } from "../settings/AutonomyKinds";
 import { LearningPaceControls } from "../settings/LearningPace";
@@ -136,6 +137,43 @@ const ICON_CHOICES = AGENT_ICON_NAMES.filter((name) => name !== "bot");
 
 /** Its icon, changed in place (Mark, 2026-11-11: an icon picked when it was made
  * that doesn't fit the job could never be changed). Saved on tap. */
+/**
+ * Whom it answers to: a person on the leadership (its approval cards and questions go to them,
+ * and its instructions name them), or whoever's position fits its job. A sub-agent's is its lead's.
+ */
+function AnswersTo({ data, saving, onPick, onOpenLead }: { data: TethrAgentSettings; saving: boolean; onPick: (memberId: string | null) => void; onOpenLead: () => void }) {
+  const people = data.people ?? [];
+  if (!data.owner && !people.length) return null;
+  if (data.ownerFrom) {
+    return (
+      <Section title="answers to">
+        <p className="text-[12.5px] text-muted-foreground">
+          {data.owner ? `${data.owner.name}, ` : ""}through its lead {data.ownerFrom}.{" "}
+          <button type="button" onClick={onOpenLead} className="underline-offset-2 transition-colors hover:text-foreground hover:underline">
+            Change it on {data.ownerFrom}
+          </button>
+        </p>
+      </Section>
+    );
+  }
+  const picked = data.owner?.chosen ? data.owner.memberId : null;
+  return (
+    <Section title="answers to">
+      <div className={cn("flex flex-wrap gap-1.5", saving && "pointer-events-none opacity-60")}>
+        {people.map((p) => (
+          <ChoiceChip key={p.id} selected={picked === p.id} onClick={() => onPick(p.id)}>
+            {p.name}
+          </ChoiceChip>
+        ))}
+        <ChoiceChip selected={!picked} onClick={() => onPick(null)}>
+          Fits its job{!picked && data.owner ? ` (${data.owner.name})` : ""}
+        </ChoiceChip>
+      </div>
+      <p className="text-[11.5px] tethr-text-3">Its approval cards and questions go to them, and its instructions name them.</p>
+    </Section>
+  );
+}
+
 function IconPicker({ current, saving, onPick }: { current: string | null; saving: boolean; onPick: (icon: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
@@ -237,6 +275,8 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
           ) : (
             <>
               <IconPicker current={data.icon} saving={save.isPending} onPick={(icon) => save.mutate({ icon })} />
+
+              <AnswersTo data={data} saving={save.isPending} onPick={(ownerMemberId) => save.mutate({ ownerMemberId })} onOpenLead={() => setCurrent(data.ownerFrom!)} />
 
               {locked ? (
                 <div className="tethr-inset flex flex-wrap items-center gap-2 px-3 py-2.5 text-[12.5px]">

@@ -861,7 +861,33 @@ to be cleaner", "growth should be called analytics".
   edit people in setup), narrow ones a sheet from the bottom. The chart is used when it fits (6.5rem + 11rem
   per level-3 agent, measured with a ResizeObserver), else the same tree indented with "Level N" on each node.
   Lines are `bg-foreground/25` (stronger than a rim: on this page the lines are the information). Footer:
-  the month's spend and the archived line. No header button, no attention strip, no gear on nodes.
+  the month's spend and the archived line. No attention strip, no gear on nodes.
+- **The leadership is editable, and every agent answers to a person** (same day, Mark: "add ability to change
+  leadership and such, also agents should know who to report to"):
+  - **People:** `GET|POST /tethr/:c/people`, `PATCH|DELETE /people/:id` (routes/tethr-setup.ts, people only,
+    activity-logged) over `tethr_members` via `companyProfileService` `addPerson`/`updatePerson`/`removePerson`
+    (`parsePerson`: name, position preset or "other" + title, optional email and Slack member ID, admin or
+    member; at most `PEOPLE_MAX` 25). **There's always one admin:** the last one can't step down or be removed.
+    UI: "Add someone" on the Team page and Edit on a person open `team/person-sheet.tsx`. Setup step 1's "Invite
+    teammates (coming soon)" now points at the Team page. No migration.
+  - **Whom an agent answers to** (`server/src/tethr/people.ts`): `adapterConfig.ownerMemberId` when someone was
+    picked; a sub-agent answers to its lead's person; with nobody picked, the first person whose position fits
+    its work (`ROLE_POSITIONS`: tech → CTO, product…; growth → growth, sales, COO, founder; exec → founder,
+    COO); else the admin. `TeamAgent.owner` is worked out in `list()` and `create()`; a person who leaves hands
+    their agents back to the rule (nothing rewritten).
+  - **Who sets it:** a person in the agent's settings sheet ("answers to", `PUT /team/:tag/settings
+    {ownerMemberId}`, null = fits its job, a sub-agent 409 "answers to its lead's person"), or tethr with
+    `create_agent`/`update_agent` `owner` = a person's name (`findPerson`: full name, id or an unshared first
+    name). It applies at once with no card (it's who hears from it, not a new power). Role keys still work.
+  - **What it changes:** the agent's identity text names its person ("The person you answer to is …: your
+    approval cards and questions go to them"); tethr's roster in CLAUDE.md says "reports to … and answers to
+    …"; the New agent card says "Answers to: …"; `resolveOverseer` sends its Slack notes to that person's Slack
+    ID when they have one (else the old roster role, else the admin). The Team page shows each agent's person as
+    initials on its box and "Answers to" in its details; a person's details list their agents.
+  - Tests: `tethr-people.test.ts` (5).
+  - **Core fix found on the way** (DECISIONS.md): `heartbeat.ts finalizeAgentStatus` read the status, then wrote
+    "idle" at a run's end, so pausing an agent mid-run could be silently undone. Its update now skips paused and
+    terminated agents.
 
 ## Version number (2026-11-11)
 

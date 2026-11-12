@@ -89,7 +89,9 @@ export function tethrTeamRoutes(db: Db): Router {
             ? { ...a.schedule, words: scheduleWords(a.schedule.cron, tz), short: scheduleShort(a.schedule.cron), nextRunAt: (await team.nextRunAt(a))?.toISOString() ?? null }
             : null,
           ownerRole: a.ownerRole,
-          ownerName: roster[a.ownerRole]?.name || null,
+          ownerName: a.owner?.name ?? (roster[a.ownerRole]?.name || null),
+          // The person on the leadership it answers to (people.ts): picked, or whoever fits its job.
+          owner: a.owner ? { memberId: a.owner.memberId, name: a.owner.name, title: a.owner.title, chosen: a.owner.chosen } : null,
           maxRunsPerDay: a.maxRunsPerDay,
           runsToday: await team.runsToday(a.agentId),
           openTasks: await team.openTasks(a.agentId),
@@ -158,6 +160,12 @@ export function tethrTeamRoutes(db: Db): Router {
       summary: summaryFor(agent, all),
       limits: { budgetMonthlyUsd: agent.budgetMonthlyCents / 100, maxRunsPerDay: agent.maxRunsPerDay, spentMonthlyUsd: agent.spentMonthlyCents / 100 },
       paused: agent.paused,
+      // Whom it answers to, and who could be picked (a sub-agent answers to its lead's person).
+      owner: agent.owner ? { memberId: agent.owner.memberId, name: agent.owner.name, title: agent.owner.title, chosen: agent.owner.chosen } : null,
+      ownerFrom: lead ? lead.tag : null,
+      people: ((await companyProfileService(db).get(companyId))?.members ?? [])
+        .filter((m) => m.status === "active")
+        .map((m) => ({ id: m.id, name: m.name, title: m.title })),
       subTeam: all
         .filter((s) => s.leadTag === agent.tag)
         .map((s) => ({ tag: s.tag, name: s.name, title: s.title, icon: s.icon, paused: s.paused, connectors: s.connectors, budgetMonthlyUsd: s.budgetMonthlyCents / 100, maxRunsPerDay: s.maxRunsPerDay })),
@@ -221,18 +229,34 @@ export function tethrTeamRoutes(db: Db): Router {
       }
       // Its icon is its own, a sub-agent's too (it's not one of the settings that live on a lead).
       if (body.icon !== undefined) patch.icon = validateIcon(body.icon);
+      // The person it answers to: someone on the leadership, or null for whoever fits its job.
+      if (body.ownerMemberId !== undefined) {
+        if (agent.leadTag) {
+          res.status(409).json({ error: `${agent.tag} answers to ${agent.leadTag}'s person; change ${agent.leadTag}'s instead.`, ownerFrom: agent.leadTag });
+          return;
+        }
+        if (body.ownerMemberId === null) patch.ownerMemberId = null;
+        else {
+          const people = (await companyProfileService(db).get(companyId))?.members ?? [];
+          const person = people.find((m) => m.id === body.ownerMemberId && m.status === "active");
+          if (!person) throw new TeamInputError("That person isn't on the leadership any more.");
+          patch.ownerMemberId = person.id;
+        }
+      }
       if (!Object.keys(patch).length) {
         res.status(400).json({ error: "Nothing to change." });
         return;
       }
       const updated = await team.update(companyId, agent.tag, patch, { userId: actor.actorId });
       // A new icon alone is only how it looks: nothing tethr needs to hear.
-      if (Object.keys(patch).some((k) => k !== "icon")) {
-        await chats
-          .addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s settings were changed by hand in tethr: ${describePatch(agent, patch).join("; ")}.`)
-          .catch(() => {});
+      const changes = [
+        ...describePatch(agent, patch),
+        ...(patch.ownerMemberId !== undefined ? [`it answers to ${updated.owner?.name ?? "the admin"} now${patch.ownerMemberId === null ? " (whoever fits its job)" : ""}`] : []),
+      ];
+      if (changes.length) {
+        await chats.addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s settings were changed by hand in tethr: ${changes.join("; ")}.`).catch(() => {});
       }
-      res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors });
+      res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner });
     } catch (err) {
       if (err instanceof TeamInputError || err instanceof AgentSettingsError) {
         res.status(400).json({ error: err.message });
