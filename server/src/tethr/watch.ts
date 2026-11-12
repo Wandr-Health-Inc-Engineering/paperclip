@@ -24,6 +24,7 @@ import {
   type PaceState,
 } from "./pace.js";
 import { getSetup, type SetupState } from "./setup.js";
+import { maskPrivate, needsPersonReason } from "./screen.js";
 import { isAgentsPaused } from "./throttle.js";
 import { DAY, HOUR, MINUTE, SECOND } from "./time.js";
 
@@ -572,9 +573,22 @@ async function postIdeaToSlack(db: Db, input: IdeaToDeliver, poster: SlackPoster
   // Under tests Slack is never configured; an injected poster stands in.
   if (!poster && !slack.slackConfigured()) return;
   const post: SlackPoster = poster ?? ((message) => slack.postSlackMessage(message));
+  // An idea goes back into the channel it came from, where anyone in it reads it, so
+  // one that names a person's health, a key or card, an email, a link or a long number
+  // stays in the main chat's card (security audit H3: the check was built from those
+  // people's words and could be steered to repeat private data).
+  if (input.slack && ideaNeedsPrivacy(input.body)) {
+    logger.info({ companyId: input.companyId }, "[tethr] idea kept out of the Slack channel: it names something private");
+    return;
+  }
   const target = input.slack ?? { channel: await ideaDmChannel(db, input.companyId, slack.slackChannel()) };
   const result = await post({ ...target, text: `*Idea from tethr*\n${slack.toSlackMrkdwn(input.body)}` }).catch((err) => ({ ok: false, error: String(err) }));
   if (!result.ok) logger.warn({ companyId: input.companyId, error: (result as { error?: string }).error }, "[tethr] idea Slack post failed");
+}
+
+/** Whether an idea's text names something private (see postIdeaToSlack). */
+export function ideaNeedsPrivacy(body: string): boolean {
+  return !!needsPersonReason(body) || maskPrivate(body) !== body;
 }
 
 /** Goal and quiet ideas go to the admin by DM, or to #tethr when there's no member id. */

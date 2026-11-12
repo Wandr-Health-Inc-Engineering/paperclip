@@ -1173,6 +1173,36 @@ Slack, it suggests an idea). Plan: `tasks/phase-21.md`.
   loopback and read 00 Tethr. A built `.app` bundles its own copy of server.mjs: rebuild it with
   `build-app.sh` to pick up changes (rebuilt 2026-11-08 with the Host check).
 
+## Security audit fixes (2026-11-11): invariants to keep
+
+Report: `tasks/security-audit-2026-11-11.md` (criticals and highs fixed; mediums and lows open).
+- **Tool paths are what Claude Code opens** (`policy.ts toolPath`): trimmed, a leading `~`/`~/` is the home
+  folder (Claude Code expands it AFTER the hook for `path`, so `~/.paperclip/...` used to pass as inside 00
+  Tethr), `~user` refused, symlinks resolved on both sides (`realish`). Settings also deny
+  `SECRET_READ_DENY` (`~/.ssh`, `~/.paperclip/**/.env`, …; gate.ts).
+- **The workspace sweep can't be outrun** (`workspace.ts quarantineClaudeConfig`): the root is read in full
+  first (case-insensitive `.claude`, `.mcp.json`, `CLAUDE.local.md`, and a CLAUDE.md without tethr's
+  marker), then the tree breadth first; past `SWEEP_MAX_ENTRIES` (50,000) the turn is REFUSED, never run
+  unchecked. A CLAUDE.md that isn't tethr's is moved aside and replaced every turn. Each turn's settings
+  carry `claudeMdExcludes` (`claudeMdExcludesFor`): CLAUDE.md files above the workspace (00 Tethr is shared)
+  and under files/ never load.
+- **Hosts:** the private hostname guard checks Host AND X-Forwarded-Host; local_trusted mutations with
+  `Sec-Fetch-Site: cross-site` or a foreign Origin get 403; the live-events socket checks Host + Origin.
+  Native clients (CLI, hooks, the iOS app) send no Origin and pass.
+- **Images load only from tethr** (CSP `img-src 'self' data: blob:` + `frame-ancestors 'self'` in app.ts;
+  `SafeImg` in MarkdownBody and StreamingMarkdown). Slack posts set `unfurl_links/unfurl_media: false`.
+- **Taint is wider** (`hook-handler.ts bringsPrivateData`): connector calls, Read/Grep, and tethr tools that
+  return company data (all but `QUIET_TETHR_TOOLS`). A WebFetch whose address can carry text
+  (`urlCanCarryData`: a query, a long or coded path segment or host label) asks even untainted, and its host
+  is DNS-looked-up only once it will open (the lookup itself leaks the name). A failed `markTainted` or lead
+  lookup denies.
+- **Private turns (the Slack idea check) get tethr's read tools only** (`PRIVATE_TURN_TOOLS`), and an idea
+  naming something private (`ideaNeedsPrivacy`: health, a key, an email, a link, a long number) is not posted
+  into the channel (the main-chat card still shows it). `maskPrivate` now lives in screen.ts.
+- **Office files parse in linear time** (`office-text.ts elements()` with indexOf; never a lazy
+  `[\s\S]*?` regex), columns past XFD skipped, 200k cells max; `readZip` refuses overlapping entries and caps
+  the total unpacked at 80 MB.
+
 ## Documents in and out, and the working nebula (phase 22, 2026-11-08)
 
 Mark: "more than just .md capacity… PDF and all those skills… this system is more like an

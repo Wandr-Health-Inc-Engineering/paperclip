@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
 import { writeAtomic } from "../atomic.js";
@@ -168,19 +169,50 @@ export async function ensureWorkspace(
     connections: opts.connections ?? null,
     playbooks: opts.playbooks ?? null,
   });
+  // Settings, MCP servers and stray instructions first (the sweep below), then the
+  // CLAUDE.md. The workspace is in a shared Drive folder, so a CLAUDE.md that isn't
+  // tethr's was written by someone else: it's moved aside with the rest and tethr's
+  // own is written in its place (security audit H4: it used to be kept as
+  // "hand-written" and loaded as instructions every turn).
+  const quarantined = await quarantineClaudeConfig(dir);
   let current: string | null = null;
   try {
     current = await fsp.readFile(claudePath, "utf8");
   } catch {
     current = null;
   }
-  // Only ever overwrite a CLAUDE.md Tethr generated; a hand-written one is left alone.
-  if (current === null || (current.startsWith(GENERATED_MARKER) && current !== want)) {
-    await writeAtomic(claudePath, want);
-  }
-
-  const quarantined = await quarantineClaudeConfig(dir);
+  if (current !== want) await writeAtomic(claudePath, want);
   return { dir, inDrive, claudePath, quarantined };
+}
+
+/**
+ * CLAUDE.md files Claude Code must not load in a tethr turn (settings key
+ * `claudeMdExcludes`): any in a folder above the workspace (00 Tethr is shared, so a
+ * collaborator could put one there) and any under files/. The workspace's own
+ * generated CLAUDE.md and the operator's ~/.claude/CLAUDE.md still load.
+ */
+export function claudeMdExcludesFor(workspace: string): string[] {
+  let real = path.resolve(workspace);
+  try {
+    real = fs.realpathSync.native(workspace);
+  } catch {
+    // Not there yet: the resolved path is all there is.
+  }
+  const forms = [...new Set([path.resolve(workspace), real])];
+  return [...new Set(forms.flatMap(excludesUnder))];
+}
+
+
+function excludesUnder(workspace: string): string[] {
+  const out = [`${workspace}/CLAUDE.local.md`, `${workspace}/.claude/**`, `${workspace}/files/**/CLAUDE.md`, `${workspace}/files/**/CLAUDE.local.md`, `${workspace}/files/**/.claude/**`];
+  const home = path.resolve(os.homedir());
+  for (let dir = path.dirname(path.resolve(workspace)); ; dir = path.dirname(dir)) {
+    const base = dir === "/" ? "" : dir;
+    out.push(`${base}/CLAUDE.md`, `${base}/CLAUDE.local.md`);
+    if (dir !== home) out.push(`${base}/.claude/CLAUDE.md`, `${base}/.claude/rules/**`);
+    if (dir === path.dirname(dir)) break;
+  }
+  return out;
 }
 
 // Claude Code reads settings (hooks run shell commands), MCP servers and extra
@@ -190,29 +222,66 @@ export async function ensureWorkspace(
 // Before every turn they're moved out to the instance dir and logged.
 const ROOT_CONFIG = new Set([".claude", ".mcp.json", "claude.local.md"]);
 const NESTED_CONFIG = new Set([".claude", ".mcp.json", "claude.md", "claude.local.md"]);
-const SWEEP_MAX_ENTRIES = 5000;
+/** How many entries the folder walk under the root may look at. Past it the turn is
+ * refused (security audit C2: the old walk stopped silently at 5,000, so a folder of
+ * junk files hid a planted .claude/settings.json, whose hooks run as the operator). */
+export const SWEEP_MAX_ENTRIES = 50_000;
+
+async function isGenerated(file: string): Promise<boolean> {
+  try {
+    const fh = await fsp.open(file, "r");
+    try {
+      const buf = Buffer.alloc(GENERATED_MARKER.length);
+      await fh.read(buf, 0, buf.length, 0);
+      return buf.toString("utf8") === GENERATED_MARKER;
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return false;
+  }
+}
 
 /** Move Claude Code config/instruction files out of the workspace. Returns the
- * workspace-relative paths that were moved (empty when the folder is clean). */
-export async function quarantineClaudeConfig(dir: string): Promise<string[]> {
+ * workspace-relative paths that were moved (empty when the folder is clean).
+ * Throws when the folder is too big to check, so the turn never runs unchecked. */
+export async function quarantineClaudeConfig(dir: string, maxEntries = SWEEP_MAX_ENTRIES): Promise<string[]> {
   const found: string[] = [];
+  // The root first, in full and on its own: this is where Claude Code reads settings
+  // (hooks), MCP servers and local instructions, so no amount of other files can push
+  // it past a limit. A CLAUDE.md here that isn't tethr's goes too.
+  const rootEntries = await fsp.readdir(dir, { withFileTypes: true });
+  const subdirs: string[] = [];
+  for (const e of rootEntries) {
+    const lower = e.name.toLowerCase();
+    if (ROOT_CONFIG.has(lower) || (lower === "claude.md" && !(await isGenerated(path.join(dir, e.name))))) found.push(e.name);
+    else if (e.isDirectory() && !e.isSymbolicLink()) subdirs.push(e.name);
+  }
+  // Then every folder below, breadth first, for nested settings and instructions.
   let seen = 0;
-  const walk = async (rel: string, depth: number, names: Set<string>) => {
-    let entries: fs.Dirent[];
-    try {
-      entries = await fsp.readdir(path.join(dir, rel), { withFileTypes: true });
-    } catch {
-      return;
+  let queue = subdirs.map((rel) => ({ rel, depth: 1 }));
+  while (queue.length) {
+    const next: typeof queue = [];
+    for (const { rel, depth } of queue) {
+      let entries: fs.Dirent[];
+      try {
+        entries = await fsp.readdir(path.join(dir, rel), { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (++seen > maxEntries) {
+          throw new Error(
+            `Tethr's workspace has more than ${maxEntries.toLocaleString("en-US")} files and folders, too many to check for planted settings before a turn. Move some of files/ into 99 Archive, then try again.`,
+          );
+        }
+        const child = path.join(rel, e.name);
+        if (NESTED_CONFIG.has(e.name.toLowerCase())) found.push(child);
+        else if (e.isDirectory() && depth < 12 && !e.isSymbolicLink()) next.push({ rel: child, depth: depth + 1 });
+      }
     }
-    for (const e of entries) {
-      if (++seen > SWEEP_MAX_ENTRIES) return;
-      const child = rel ? path.join(rel, e.name) : e.name;
-      if (names.has(e.name.toLowerCase())) found.push(child);
-      else if (e.isDirectory() && depth < 8 && !e.isSymbolicLink()) await walk(child, depth + 1, NESTED_CONFIG);
-    }
-  };
-  // Root: settings/MCP/local instructions (the generated CLAUDE.md stays).
-  await walk("", 0, ROOT_CONFIG);
+    queue = next;
+  }
   if (!found.length) return [];
   const dest = path.join(assistantHome(), "quarantine", new Date().toISOString().replace(/[:.]/g, "-"));
   const moved: string[] = [];

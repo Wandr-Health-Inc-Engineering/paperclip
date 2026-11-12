@@ -223,3 +223,41 @@ describe("Office files people attach, and the preview", () => {
 it("node has zlib.crc32", () => {
   expect(typeof zlib.crc32).toBe("function");
 });
+
+describe("Office files that try to hang the server (audit H5)", () => {
+  it("reads a Word file full of unclosed tags in linear time", () => {
+    const body = "<w:tbl><w:tr><w:tc><w:t>x".repeat(40_000) + "<w:p><w:r><w:t>end</w:t></w:r></w:p>";
+    const docx = writeZip([{ name: "word/document.xml", data: Buffer.from(`<w:document><w:body>${body}</w:body></w:document>`) }]);
+    const started = Date.now();
+    officeText("docx", docx);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("skips a cell past Excel's last column instead of building a huge row", () => {
+    const sheet = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ok</t></is></c><c r="AAAAAAA1" t="inlineStr"><is><t>far</t></is></c></row></sheetData></worksheet>`;
+    const xlsx = writeZip([
+      { name: "xl/workbook.xml", data: Buffer.from('<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>') },
+      { name: "xl/_rels/workbook.xml.rels", data: Buffer.from('<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>') },
+      { name: "xl/worksheets/sheet1.xml", data: Buffer.from(sheet) },
+    ]);
+    const text = officeText("xlsx", xlsx);
+    expect(text).toContain("ok");
+    expect(text).not.toContain("far");
+  });
+
+  it("refuses an archive whose files share bytes", () => {
+    const one = writeZip([{ name: "word/document.xml", data: Buffer.from("<w:document/>") }]);
+    // Point a second central-directory entry at the first one's local header.
+    const endAt = one.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const centralAt = one.readUInt32LE(endAt + 16);
+    const central = one.subarray(centralAt, endAt);
+    const copy = Buffer.from(central);
+    copy.write("word/documenX.xml", 46, "utf8");
+    const end = Buffer.from(one.subarray(endAt));
+    end.writeUInt16LE(2, 8);
+    end.writeUInt16LE(2, 10);
+    end.writeUInt32LE(central.length * 2, 12);
+    const doubled = Buffer.concat([one.subarray(0, endAt), copy, end]);
+    expect(() => readZip(doubled)).toThrow(/overlap/);
+  });
+});

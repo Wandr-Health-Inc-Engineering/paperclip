@@ -25,6 +25,7 @@ import {
 } from "@paperclipai/db";
 import detectPort from "detect-port";
 import { createApp } from "./app.js";
+import { resolvePrivateHostnameAllowSet } from "./middleware/private-hostname-guard.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
@@ -657,6 +658,12 @@ export async function startServer(): Promise<StartedServer> {
   setupLiveEventsWebSocketServer(server, db as any, {
     deploymentMode: config.deploymentMode,
     resolveSessionFromHeaders,
+    // tethr security audit C3: the socket checks Host and Origin like HTTP requests do.
+    // Same rule as app.ts shouldEnablePrivateHostnameGuard (not imported: app.js is mocked in startup tests).
+    hostnameAllowSet:
+      config.deploymentExposure === "private" && (config.deploymentMode === "local_trusted" || config.deploymentMode === "authenticated")
+        ? resolvePrivateHostnameAllowSet({ allowedHostnames: config.allowedHostnames, bindHost: config.host })
+        : null,
   });
 
   void reconcilePersistedRuntimeServicesOnStartup(db as any)

@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type ComponentProps } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MarkdownBody } from "@/components/MarkdownBody";
+import { SafeImg } from "@/components/tethr/SafeImg";
 import { useTheme } from "@/context/ThemeContext";
 import { remarkSoftBreaks } from "@/lib/remark-soft-breaks";
 import { cn } from "@/lib/utils";
@@ -91,6 +92,7 @@ const REHYPE_PLUGINS = [rehypeStreamWords];
 // function per render would remount the whole answer and replay the fades).
 const STREAM_COMPONENTS: Components = {
   a: ({ node: _node, ...props }: ComponentProps<"a"> & { node?: unknown }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+  img: ({ node: _node, ...props }: ComponentProps<"img"> & { node?: unknown }) => <SafeImg {...props} />,
   table: ({ node: _node, ...props }: ComponentProps<"table"> & { node?: unknown }) => (
     <div className="paperclip-markdown-table-scroll">
       <table {...props} />

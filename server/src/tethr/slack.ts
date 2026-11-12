@@ -132,6 +132,9 @@ export async function postSlackMessage(
         text: input.text ?? "",
         ...(input.blocks ? { blocks: input.blocks } : {}),
         ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
+        // Never let Slack fetch a link or image in tethr's text (audit H1).
+        unfurl_links: false,
+        unfurl_media: false,
       }),
     });
     const data = (await res.json().catch(() => ({}))) as {

@@ -36,6 +36,26 @@ function preDecision(decision: "allow" | "deny", reason: string): HookReply {
   };
 }
 
+/** What a private turn may use besides tethr's own read tools. */
+const PRIVATE_TURN_TOOLS = new Set(["ToolSearch", "TodoWrite"]);
+
+/** tethr's own tools that only send or ask, bringing nothing private back. */
+const QUIET_TETHR_TOOLS = new Set(["keyword_ideas", "ask", "checklist", "need_connection", "study", "propose_lesson"]);
+
+/**
+ * Whether an allowed call puts private data into the session, so outside pages need
+ * an ok for the rest of it (the thread's taint). Connector reads always did; since
+ * the security audit (H2, 2026-11-11) so do reading files in 00 Tethr (uploads, CSVs
+ * from earlier connector work, filed invoices) and tethr's own tools that return
+ * company data (goals, team, Google Ads, scored lists, recall, memory, skills).
+ */
+export function bringsPrivateData(toolName: string, c: { connector: string | null; server: string | null }): boolean {
+  if (c.connector && c.server !== "tethr") return true;
+  if (toolName === "Read" || toolName === "Grep") return true;
+  if (toolName.startsWith("mcp__tethr__")) return !QUIET_TETHR_TOOLS.has(toolName.slice("mcp__tethr__".length));
+  return false;
+}
+
 export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: Record<string, unknown>): Promise<HookReply> {
   const toolName = String(payload.tool_name ?? "");
   const toolInput = (payload.tool_input ?? {}) as Record<string, unknown>;
@@ -73,20 +93,37 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
     if (refusal) return preDecision("deny", refusal);
   }
   // A web page whose name resolves to this Mac or its network is blocked like
-  // a literal localhost address (tethr answers loopback requests as Mark).
-  if (c.cls === "web") {
+  // a literal localhost address (tethr answers loopback requests as Mark). Looked
+  // up only for a page about to open: the lookup itself sends the name to its DNS
+  // server, so a name that carries data waits for its card first (audit H2).
+  const webBlocked = async (): Promise<HookReply | null> => {
+    if (c.cls !== "web") return null;
     let host = "";
     try {
       host = new URL(String(toolInput.url ?? "")).hostname.replace(/^\[|\]$/g, "");
     } catch {
       host = "";
     }
-    if (await resolvesToPrivateHost(host)) {
-      return preDecision("deny", "Tethr approval gate: blocked — the chat can't open pages on this computer or its local network.");
-    }
+    return (await resolvesToPrivateHost(host))
+      ? preDecision("deny", "Tethr approval gate: blocked — the chat can't open pages on this computer or its local network.")
+      : null;
+  };
+  // A private turn (the Slack idea check) is built from other people's Slack words,
+  // and its answer can land back in that channel: it gets tethr's read tools and
+  // nothing else, no connectors, no files, no web (security audit H3, 2026-11-11).
+  if (ctx.privateTurn && !PRIVATE_TURN_TOOLS.has(toolName) && !(c.server === "tethr" && c.cls === "read")) {
+    return preDecision("deny", "Tethr approval gate: blocked. An idea check only uses tethr's own read tools.");
   }
   // An agent goes by its own settings (a sub-agent by its lead's); tethr by Integrations.
-  const lead = member?.leadTag ? await teamService(db).get(ctx.companyId, member.leadTag).catch(() => null) : null;
+  let lead: Awaited<ReturnType<ReturnType<typeof teamService>["get"]>> | null = null;
+  if (member?.leadTag) {
+    try {
+      lead = await teamService(db).get(ctx.companyId, member.leadTag);
+    } catch {
+      // Its settings live on its lead; without them nothing runs (never fall back to tethr's).
+      return preDecision("deny", "Tethr approval gate: couldn't check this agent's lead's settings, so this was not done. Try again.");
+    }
+  }
   const { mode, autonomy } = member ? effectiveSettings(cfg, settingsOwner(member, lead), c.connector) : { mode: modeFor(cfg, c.connector), autonomy: autonomyFor(cfg, c.connector) };
   // Spending: whether this call spends more (an account tethr can read knows a
   // budget cut isn't), and whether it stays under the cap that applies.
@@ -102,12 +139,18 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   const logsHere = !!c.connector && c.server !== "tethr" && c.cls !== "read" && c.cls !== "draft";
 
   if (d.action === "allow") {
+    const blocked = await webBlocked();
+    if (blocked) return blocked;
     // Once a thread's session has seen connector data, web pages outside Wandr
     // need approval for the rest of that session (a URL can carry data out).
     // Tethr's own tools bring in no private data, so they don't count, except
     // recall: past answers can quote what a connector returned (phase 25).
-    if ((c.connector && c.server !== "tethr") || toolName === "mcp__tethr__recall") {
-      await markTainted(ctx.companyId, ctx.threadId).catch(() => {});
+    if (bringsPrivateData(toolName, c)) {
+      try {
+        await markTainted(ctx.companyId, ctx.threadId);
+      } catch {
+        return preDecision("deny", "Tethr approval gate: couldn't note that this chat read private data, so this was not done. Try again.");
+      }
     }
     if (d.note === "auto") {
       if (logsHere) {
@@ -147,6 +190,8 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   const hash = inputHash(toolName, toolInput);
   const granted = await consumeGrant(db, ctx.companyId, ctx.threadId, hash);
   if (granted) {
+    const blocked = await webBlocked();
+    if (blocked) return blocked;
     if (logsHere) {
       await recordChange(ctx.companyId, {
         connector: c.connector!,

@@ -73,9 +73,13 @@ export interface ZipLimits {
   entries: number;
   /** Most bytes one entry may unpack to (a small zip can expand enormously). */
   entryBytes: number;
+  /** Most bytes all the entries read from one archive may unpack to together
+   * (security audit H5: entries can share their packed bytes, so the per-entry
+   * limit alone let one small file unpack many times over). */
+  totalBytes?: number;
 }
 
-const DEFAULT_LIMITS: ZipLimits = { entries: 5_000, entryBytes: 40 * 1024 * 1024 };
+const DEFAULT_LIMITS: ZipLimits = { entries: 5_000, entryBytes: 40 * 1024 * 1024, totalBytes: 80 * 1024 * 1024 };
 
 /** The files in a zip archive by name; each unpacks only when read. Throws on
  * anything that isn't a plain zip. */
@@ -85,6 +89,13 @@ export function readZip(buf: Buffer, limits: ZipLimits = DEFAULT_LIMITS): Map<st
   if (count > limits.entries) throw new Error("too many files in the archive");
   let at = buf.readUInt32LE(endAt + 16);
   const files = new Map<string, () => Buffer>();
+  const spans: Array<[number, number]> = [];
+  let budget = limits.totalBytes ?? Number.MAX_SAFE_INTEGER;
+  const take = (out: Buffer): Buffer => {
+    budget -= out.length;
+    if (budget < 0) throw new Error("the archive unpacks to too much");
+    return out;
+  };
   for (let i = 0; i < count; i++) {
     if (at + 46 > buf.length || buf.readUInt32LE(at) !== CENTRAL_HEADER) throw new Error("damaged archive");
     const method = buf.readUInt16LE(at + 10);
@@ -96,7 +107,13 @@ export function readZip(buf: Buffer, limits: ZipLimits = DEFAULT_LIMITS): Map<st
     const name = buf.toString("utf8", at + 46, at + 46 + nameLength);
     at += 46 + nameLength + extraLength + commentLength;
     if (name.endsWith("/")) continue;
-    files.set(name, () => unpack(buf, localAt, packedSize, method, limits.entryBytes));
+    spans.push([localAt, localAt + 30 + packedSize]);
+    files.set(name, () => take(unpack(buf, localAt, packedSize, method, Math.min(limits.entryBytes, Math.max(0, budget)))));
+  }
+  // Two entries over the same bytes is how a tiny file unpacks enormously: refuse it.
+  spans.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i][0] < spans[i - 1][1]) throw new Error("damaged archive (files overlap)");
   }
   return files;
 }

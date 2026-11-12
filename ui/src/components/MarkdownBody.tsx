@@ -12,6 +12,8 @@ import { queryKeys } from "../lib/queryKeys";
 import { parseIssueReferenceFromHref, remarkLinkIssueReferences } from "../lib/issue-reference";
 import { remarkSoftBreaks } from "../lib/remark-soft-breaks";
 import { StatusIcon } from "./StatusIcon";
+import { SafeImg } from "@/components/tethr/SafeImg";
+import { isSafeImageSrc } from "@/lib/safe-image";
 
 interface MarkdownBodyProps {
   children: string;
@@ -627,10 +629,13 @@ export function MarkdownBody({
       );
     },
   };
-  if (resolveImageSrc || onImageClick) {
+  // tethr (security audit H1): every image goes through here, and one from another
+  // site is never fetched (lib/safe-image.ts), so text can't carry data out in a URL.
+  {
     components.img = ({ node: _node, src, alt, ...imgProps }) => {
       const resolved = resolveImageSrc && src ? resolveImageSrc(src) : null;
       const finalSrc = resolved ?? src;
+      if (!isSafeImageSrc(finalSrc)) return <SafeImg src={finalSrc} alt={alt} />;
       return (
         <img
           {...imgProps}

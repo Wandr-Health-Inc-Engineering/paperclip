@@ -8,6 +8,7 @@ import { agentApiKeys, companyMemberships, instanceUserRoles } from "@paperclipa
 import type { DeploymentMode } from "@paperclipai/shared";
 import type { BetterAuthSessionResult } from "../auth/better-auth.js";
 import { logger } from "../middleware/logger.js";
+import { isHostnameAllowed, requestHostnames } from "../middleware/private-hostname-guard.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 
 interface WsSocket {
@@ -175,12 +176,38 @@ async function authorizeUpgrade(
   };
 }
 
+/**
+ * Whether an upgrade request may come from where it says (tethr security audit C3,
+ * 2026-11-11). With the private hostname guard on, its Host (and X-Forwarded-Host)
+ * must be allowed, like every HTTP request; and a browser's Origin must be an allowed
+ * host too, so a page on another site (or a rebound domain) can't open the socket.
+ * Native clients send no Origin.
+ */
+export function upgradeAllowed(req: Pick<IncomingMessage, "headers">, allowSet: Set<string> | null): boolean {
+  if (!allowSet) return true;
+  const header = (name: string) => {
+    const v = req.headers[name];
+    return Array.isArray(v) ? v[0] : v;
+  };
+  const hostnames = requestHostnames({ header: (name: string) => header(name.toLowerCase()) } as never);
+  if (!hostnames || hostnames.some((h) => !isHostnameAllowed(h, allowSet))) return false;
+  const origin = header("origin")?.trim();
+  if (!origin) return true;
+  try {
+    return isHostnameAllowed(new URL(origin).hostname.toLowerCase(), allowSet);
+  } catch {
+    return false;
+  }
+}
+
 export function setupLiveEventsWebSocketServer(
   server: HttpServer,
   db: Db,
   opts: {
     deploymentMode: DeploymentMode;
     resolveSessionFromHeaders?: (headers: Headers) => Promise<BetterAuthSessionResult | null>;
+    /** The private hostname guard's allow set when the guard is on (null = off). */
+    hostnameAllowSet?: Set<string> | null;
   },
 ) {
   const wss = new WebSocketServer({ noServer: true });
@@ -243,6 +270,10 @@ export function setupLiveEventsWebSocketServer(
     const companyId = parseCompanyId(url.pathname);
     if (!companyId) {
       socket.destroy();
+      return;
+    }
+    if (!upgradeAllowed(req, opts.hostnameAllowSet ?? null)) {
+      rejectUpgrade(socket, "403 Forbidden", "forbidden");
       return;
     }
 

@@ -42,6 +42,16 @@ describe("privateHostnameGuard", () => {
     expect(res.status).toBe(200);
   });
 
+  it("checks Host even when X-Forwarded-Host names an allowed host (DNS rebinding, tethr audit C3)", async () => {
+    const app = createApp({ enabled: true });
+    const rebound = await request(app).get("/api/health").set("Host", "evil.example:3100").set("X-Forwarded-Host", "localhost");
+    expect(rebound.status).toBe(403);
+    const forged = await request(app).get("/api/health").set("Host", "localhost:3100").set("X-Forwarded-Host", "evil.example");
+    expect(forged.status).toBe(403);
+    const proxied = await request(app).get("/api/health").set("Host", "127.0.0.1:3100").set("X-Forwarded-Host", "localhost:3100");
+    expect(proxied.status).toBe(200);
+  });
+
   it("blocks unknown hostnames with remediation command", async () => {
     const app = createApp({ enabled: true, allowedHostnames: ["some-other-host"] });
     const res = await request(app).get("/api/health").set("Host", `${unknownHostname}:3100`);
@@ -76,4 +86,19 @@ describe("privateHostnameGuard", () => {
       expect.stringContaining(`please run pnpm paperclipai allowed-hostname ${unknownHostname}`),
     );
   }, 20_000);
+});
+
+describe("live-events socket upgrade check (tethr audit C3)", () => {
+  it("refuses a rebound Host or another site's Origin; lets native clients through", async () => {
+    const { upgradeAllowed } = await import("../realtime/live-events-ws.js");
+    const { resolvePrivateHostnameAllowSet } = await import("../middleware/private-hostname-guard.js");
+    const allow = resolvePrivateHostnameAllowSet({ allowedHostnames: [], bindHost: "127.0.0.1" });
+    const req = (headers: Record<string, string>) => ({ headers });
+    expect(upgradeAllowed(req({ host: "127.0.0.1:3100" }), allow)).toBe(true);
+    expect(upgradeAllowed(req({ host: "127.0.0.1:3100", origin: "http://127.0.0.1:3100" }), allow)).toBe(true);
+    expect(upgradeAllowed(req({ host: "evil.example:3100", origin: "http://evil.example:3100" }), allow)).toBe(false);
+    expect(upgradeAllowed(req({ host: "127.0.0.1:3100", origin: "https://evil.example" }), allow)).toBe(false);
+    expect(upgradeAllowed(req({ host: "evil.example:3100", "x-forwarded-host": "localhost" }), allow)).toBe(false);
+    expect(upgradeAllowed(req({ host: "evil.example:3100" }), null)).toBe(true);
+  });
 });

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { classify, decide, isInternal, parseMcpTool, resolvesToPrivateHost, type PolicyContext } from "../tethr/assistant/policy.js";
 import { selfApiUrl } from "../tethr/self-url.js";
 
@@ -67,6 +70,42 @@ describe("tethr assistant policy — classify", () => {
     expect(classify("Read", { file_path: "../../../Users/mark/.ssh/id_rsa" }, withCwd).cls).toBe("blocked");
   });
 
+  it("reads a ~ path as the home folder, the way Claude Code opens it (audit C1)", () => {
+    const withCwd = { ...ctx, cwd: "/drive/00 Tethr/tethr" };
+    for (const input of [
+      { tool: "Grep", args: { pattern: "KEY", path: "~/.paperclip/instances/default" } },
+      { tool: "Grep", args: { pattern: "KEY", path: " ~/.ssh" } },
+      { tool: "Read", args: { file_path: "~/.paperclip/instances/default/.env" } },
+      { tool: "Glob", args: { pattern: "~/.ssh/*" } },
+      { tool: "Glob", args: { pattern: " /Users/mark/**" } },
+      { tool: "Glob", args: { pattern: "*", path: "~" } },
+      { tool: "Grep", args: { pattern: "x", path: "~root/.ssh" } },
+      { tool: "Write", args: { file_path: "~/files/a.md" } },
+    ]) {
+      expect(classify(input.tool, input.args, withCwd).cls, JSON.stringify(input)).toBe("blocked");
+    }
+  });
+
+  it("follows a symlink out of the folder to where it really points (audit C1)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-policy-"));
+    const ws = path.join(root, "00 Tethr", "tethr");
+    const outside = path.join(root, "secrets");
+    fs.mkdirSync(path.join(ws, "files"), { recursive: true });
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, ".env"), "X=1");
+    fs.symlinkSync(outside, path.join(ws, "files", "link"));
+    const real = { workspaceDir: ws, readableRoots: [path.join(root, "00 Tethr")], internalAddresses: [], cwd: ws };
+    try {
+      expect(classify("Read", { file_path: path.join(ws, "files", "link", ".env") }, real).cls).toBe("blocked");
+      expect(classify("Grep", { pattern: "X", path: "files/link" }, real).cls).toBe("blocked");
+      expect(classify("Write", { file_path: path.join(ws, "files", "link", "x.md") }, real).cls).toBe("blocked");
+      expect(classify("Read", { file_path: path.join(ws, "files", "new.md") }, real).cls).toBe("builtin");
+      expect(classify("Write", { file_path: path.join(ws, "files", "new.md") }, real).cls).toBe("workspace");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("treats a Gmail reply as leaving Wandr unless every recipient is inside", () => {
     expect(classify(gmail("reply"), { message_id: "m1", body: "Thanks!" }, ctx).cls).toBe("public");
     expect(classify(gmail("forward"), { message_id: "m1", to: ["ops@travelwithwandr.com"] }, ctx).cls).toBe("write");
@@ -82,11 +121,14 @@ describe("tethr assistant policy — classify", () => {
     expect(decide(d, { mode: "auto", shell: "off" }).action).toBe("ask");
   });
 
-  it("lets web pages through until the thread has read connector data", () => {
-    const page = classify("WebFetch", { url: "https://example.com/x?d=1", prompt: "p" }, ctx);
+  it("lets plain web pages through until the thread has read private data", () => {
+    const page = classify("WebFetch", { url: "https://example.com/blog/how-to-grow", prompt: "p" }, ctx);
     expect(page.cls).toBe("web");
     expect(decide(page, { mode: "ask", shell: "off" }).action).toBe("allow");
     expect(decide(page, { mode: "ask", shell: "off", tainted: true }).action).toBe("ask");
+    // An address that can carry text out asks even before (audit H2).
+    const query = classify("WebFetch", { url: "https://example.com/x?d=1", prompt: "p" }, ctx);
+    expect(decide(query, { mode: "ask", shell: "off" }).action).toBe("ask");
     const own = classify("WebFetch", { url: "https://www.travelwithwandr.com/a", prompt: "p" }, ctx);
     expect(decide(own, { mode: "ask", shell: "off", tainted: true }).action).toBe("allow");
   });

@@ -122,11 +122,26 @@ function shellQuote(s: string): string {
 }
 
 /** Build the per-turn settings JSON (hooks, deny rules, no auto-memory). */
-export function buildSettings(opts: { nodePath: string; hookScript: string; deny: string[] }) {
+/** Never readable from a chat or agent turn, whatever the hook decides (security audit
+ * C1, belt and braces behind policy.ts toolPath): keys, logins and tethr's own .env. Read
+ * rules also apply to Grep and Glob. */
+export const SECRET_READ_DENY = [
+  "~/.ssh/**",
+  "~/.aws/**",
+  "~/.gnupg/**",
+  "~/.netrc",
+  "~/.claude.json",
+  "~/.paperclip/**/.env",
+  "~/.paperclip/**/secrets/**",
+  "~/.hermes/**/.env",
+].map((p) => `Read(${p})`);
+
+export function buildSettings(opts: { nodePath: string; hookScript: string; deny: string[]; claudeMdExcludes?: string[] }) {
   const cmd = (phase: "pre" | "post") => `${shellQuote(opts.nodePath)} ${shellQuote(opts.hookScript)} ${phase}`;
   return {
     autoMemoryEnabled: false,
-    permissions: { deny: [...new Set(opts.deny)] },
+    ...(opts.claudeMdExcludes?.length ? { claudeMdExcludes: opts.claudeMdExcludes } : {}),
+    permissions: { deny: [...new Set([...opts.deny, ...SECRET_READ_DENY])] },
     hooks: {
       PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: cmd("pre"), timeout: 30 }] }],
       PostToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: cmd("post"), timeout: 30 }] }],

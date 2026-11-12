@@ -5,17 +5,32 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
 }
 
-function extractHostname(req: Request): string | null {
-  const forwardedHost = req.header("x-forwarded-host")?.split(",")[0]?.trim();
-  const hostHeader = req.header("host")?.trim();
-  const raw = forwardedHost || hostHeader;
-  if (!raw) return null;
-
+function parseHostname(raw: string): string {
   try {
     return new URL(`http://${raw}`).hostname.trim().toLowerCase();
   } catch {
     return raw.trim().toLowerCase();
   }
+}
+
+/**
+ * Every hostname the request names: its Host header and, when present, the first
+ * X-Forwarded-Host. Each must be allowed (tethr security audit C3, 2026-11-11): a page
+ * served from a rebound domain (evil.example → 127.0.0.1) could send
+ * `X-Forwarded-Host: localhost` itself, and the old guard believed it over Host. A
+ * proxy in front sets both, so either way both are checked.
+ */
+export function requestHostnames(req: Pick<Request, "header">): string[] | null {
+  const hostHeader = req.header("host")?.trim();
+  if (!hostHeader) return null;
+  const names = [parseHostname(hostHeader)];
+  const forwardedHost = req.header("x-forwarded-host")?.split(",")[0]?.trim();
+  if (forwardedHost) names.push(parseHostname(forwardedHost));
+  return names;
+}
+
+export function isHostnameAllowed(hostname: string, allowSet: Set<string>): boolean {
+  return isLoopbackHostname(hostname) || allowSet.has(hostname);
 }
 
 function normalizeAllowedHostnames(values: string[]): string[] {
@@ -64,10 +79,10 @@ export function privateHostnameGuard(opts: {
   });
 
   return (req, res, next) => {
-    const hostname = extractHostname(req);
+    const hostnames = requestHostnames(req);
     const wantsJson = req.path.startsWith("/api") || req.accepts(["json", "html", "text"]) === "json";
 
-    if (!hostname) {
+    if (!hostnames) {
       const error = "Missing Host header. If you want to allow a hostname, run pnpm paperclipai allowed-hostname <host>.";
       if (wantsJson) {
         res.status(403).json({ error });
@@ -77,12 +92,13 @@ export function privateHostnameGuard(opts: {
       return;
     }
 
-    if (isLoopbackHostname(hostname) || allowSet.has(hostname)) {
+    const blocked = hostnames.find((hostname) => !isHostnameAllowed(hostname, allowSet));
+    if (!blocked) {
       next();
       return;
     }
 
-    const error = blockedHostnameMessage(hostname);
+    const error = blockedHostnameMessage(blocked);
     if (wantsJson) {
       res.status(403).json({ error });
     } else {

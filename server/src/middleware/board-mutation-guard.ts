@@ -44,6 +44,14 @@ function isTrustedBoardMutationRequest(req: Request) {
   return false;
 }
 
+export function isCrossSiteLocalRequest(req: Request): boolean {
+  if (req.header("sec-fetch-site")?.trim().toLowerCase() === "cross-site") return true;
+  const rawOrigin = req.header("origin");
+  if (rawOrigin === undefined) return false;
+  const origin = parseOrigin(rawOrigin);
+  return !origin || !trustedOriginsForRequest(req).has(origin);
+}
+
 export function boardMutationGuard(): RequestHandler {
   return (req, res, next) => {
     if (SAFE_METHODS.has(req.method.toUpperCase())) {
@@ -56,9 +64,22 @@ export function boardMutationGuard(): RequestHandler {
       return;
     }
 
-    // Local-trusted mode and board bearer keys are not browser-session requests.
-    // In these modes, origin/referer headers can be absent; do not block those mutations.
-    if (req.actor.source === "local_implicit" || req.actor.source === "board_key") {
+    // Board bearer keys are not browser-session requests: origin/referer can be absent.
+    if (req.actor.source === "board_key") {
+      next();
+      return;
+    }
+
+    // Local-trusted mode: every loopback request is the instance admin, so a page on
+    // another site could change things with a body-less or form POST (tethr security
+    // audit C3/M4, 2026-11-11). Native clients (the CLI, hooks, the iOS app) send no
+    // Origin and no Sec-Fetch-Site, so they pass; a browser's cross-site request,
+    // or one whose Origin isn't this server, doesn't.
+    if (req.actor.source === "local_implicit") {
+      if (isCrossSiteLocalRequest(req)) {
+        res.status(403).json({ error: "Board mutation requires trusted browser origin" });
+        return;
+      }
       next();
       return;
     }

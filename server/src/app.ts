@@ -139,6 +139,15 @@ export async function createApp(
 ) {
   const app = express();
 
+  // tethr security audit H1 + M3 (2026-11-11): images load only from this server (a
+  // Markdown image in model text can't carry data out to another site), and no other
+  // site can frame the app to trick a click onto Approve.
+  app.use((_req, res, next) => {
+    res.setHeader("Content-Security-Policy", "img-src 'self' data: blob:; frame-ancestors 'self'");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    next();
+  });
+
   app.use(express.json({
     // Company import/export payloads can inline full portable packages.
     limit: "10mb",

@@ -168,3 +168,12 @@ const MEDICAL_CLAIM: RegExp[] = [
 export function medicalClaimReason(text: string): string | null {
   return MEDICAL_CLAIM.some((re) => re.test(text)) ? "it makes a medical claim, which is a licensed person's call" : null;
 }
+
+/** Emails, phone and long numbers, and links (to their host), masked. */
+export function maskPrivate(text: string): string {
+  return text
+    .replace(/https?:\/\/([^\s/?#]+)[^\s]*/gi, (_m, host: string) => `[link to ${host.toLowerCase()}]`)
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[email]")
+    .replace(/\+?\d[\d\s().-]{8,}\d/g, "[number]")
+    .replace(/\b\d{7,}\b/g, "[number]");
+}

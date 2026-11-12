@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isPrivateHost } from "../net.js";
 import { areaById, isAreaId } from "../growth-map/areas.js";
@@ -56,6 +58,9 @@ export interface Classified {
   opaque?: string;
   /** web: the page is on one of Wandr's own domains. */
   internalHost?: boolean;
+  /** web: the address itself can carry text out (a query string, a long or coded path
+   * segment or host label), so it asks even before the thread is tainted (audit H2). */
+  carriesData?: boolean;
   /** An ad platform: its deletes always ask, and its ad text is screened for medical claims, not words like "prescription". */
   adPlatform?: boolean;
 }
@@ -217,15 +222,47 @@ export function parseMcpTool(tool: string): { server: string; connector: string;
   return { server, connector, name };
 }
 
-/** A tool path as an absolute path, resolving relative ones against the Claude
- * session's cwd (not this server's). */
-function absPath(file: string, ctx: PolicyContext): string {
-  return path.resolve(ctx.cwd ?? ctx.workspaceDir, file);
+/**
+ * A tool path as the file Claude Code will actually open (security audit C1,
+ * 2026-11-11). Claude Code trims a tool's path and expands a leading "~" or "~/" to
+ * the home folder before Read/Grep/Glob run, but the hook sees the raw text, so
+ * "~/.paperclip/…" used to resolve to "<cwd>/~/.paperclip/…" here, count as inside
+ * 00 Tethr, and be allowed. Relative paths resolve against the Claude session's cwd
+ * (not this server's), and symlinks are resolved, so a link inside the folder can't
+ * point out of it. "~user" forms are refused (null).
+ */
+export function toolPath(raw: string, ctx: Pick<PolicyContext, "cwd" | "workspaceDir">): string | null {
+  let p = raw.trim();
+  if (p === "~") p = os.homedir();
+  else if (p.startsWith("~/")) p = path.join(os.homedir(), p.slice(2));
+  else if (p.startsWith("~")) return null;
+  return realish(path.resolve(ctx.cwd ?? ctx.workspaceDir, p));
 }
 
-function within(abs: string, roots: string[]): boolean {
+/** The real path of `abs`: symlinks resolved on its deepest folder that exists, the rest kept. */
+function realish(abs: string): string {
+  let head = abs;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(head), ...tail);
+    } catch {
+      const parent = path.dirname(head);
+      if (parent === head) return abs;
+      tail.unshift(path.basename(head));
+      head = parent;
+    }
+  }
+}
+
+function absPath(file: string, ctx: PolicyContext): string | null {
+  return toolPath(file, ctx);
+}
+
+function within(abs: string | null, roots: string[]): boolean {
+  if (!abs) return false;
   return roots.some((root) => {
-    const r = path.resolve(root);
+    const r = realish(path.resolve(root));
     return abs === r || abs.startsWith(r + path.sep);
   });
 }
@@ -236,7 +273,7 @@ function within(abs: string, roots: string[]): boolean {
  * tethr writes (phase 25); memories are saved with the memory tool.
  * Returns why a target is refused, or null when it's fine. */
 export function workspaceWriteRefusal(abs: string, workspaceDir: string): string | null {
-  const rel = path.relative(path.resolve(workspaceDir), abs);
+  const rel = path.relative(realish(path.resolve(workspaceDir)), realish(abs));
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return "Tethr only writes inside its workspace folder";
   const parts = rel.split(path.sep);
   const lower = parts.map((p) => p.toLowerCase());
@@ -440,13 +477,21 @@ export function classify(tool: string, input: Record<string, unknown> | undefine
       if (!host || isPrivateHost(host)) {
         return { tool, connector: null, server: null, cls: "blocked", summary: builtinSummary(tool, args), blockedReason: "the chat can't open pages on this computer or its local network" };
       }
-      return { tool, connector: null, server: null, cls: "web", summary: builtinSummary(tool, args), internalHost: isInternalHost(host, ctx.internalAddresses) };
+      return {
+        tool,
+        connector: null,
+        server: null,
+        cls: "web",
+        summary: builtinSummary(tool, args),
+        internalHost: isInternalHost(host, ctx.internalAddresses),
+        carriesData: urlCanCarryData(String(args.url)),
+      };
     }
     if (SAFE_BUILTINS.has(tool)) return { tool, connector: null, server: null, cls: "builtin", summary: builtinSummary(tool, args) };
     if (READ_BUILTINS.has(tool)) {
       const target = String(args.file_path ?? args.path ?? "");
       // A Glob pattern can name its own folder ("/Users/x/**", "../**"): its fixed part counts too.
-      const pattern = typeof args.pattern === "string" ? args.pattern : "";
+      const pattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
       const patternRoot = tool === "Glob" && (/^[/~]/.test(pattern) || pattern.split("/").includes("..")) ? pattern.split(/[*?[{]/)[0] || "/" : "";
       if (patternRoot && !within(absPath(patternRoot, ctx), ctx.readableRoots)) {
         return { tool, connector: null, server: null, cls: "blocked", summary: builtinSummary(tool, args), blockedReason: "it's outside Tethr's folders (00 Tethr)" };
@@ -458,7 +503,8 @@ export function classify(tool: string, input: Record<string, unknown> | undefine
     }
     if (WRITE_BUILTINS.has(tool)) {
       const target = String(args.file_path ?? args.notebook_path ?? "");
-      const refusal = target ? workspaceWriteRefusal(absPath(target, ctx), ctx.workspaceDir) : "Tethr only writes inside its workspace folder";
+      const abs = target ? absPath(target, ctx) : null;
+      const refusal = abs ? workspaceWriteRefusal(abs, ctx.workspaceDir) : "Tethr only writes inside its workspace folder";
       if (refusal) {
         return { tool, connector: null, server: null, cls: "blocked", summary: builtinSummary(tool, args), blockedReason: refusal };
       }
@@ -567,6 +613,36 @@ export function isInternalHost(host: string, internal: string[]): boolean {
   });
 }
 
+/**
+ * Whether a web address can carry text out by itself (security audit H2, 2026-11-11).
+ * Every turn holds the company's memory and goals, so a page fetch is never free of
+ * private context: an injected page can ask for `https://x.example/p?d=<notes>`. An
+ * ordinary page address (a few words in its path) is fine; a query string, a long or
+ * coded path segment, or a long or coded host label (data in a subdomain) asks.
+ */
+export function urlCanCarryData(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return true;
+  }
+  if (url.search.length > 1 || url.username || url.password) return true;
+  const coded = (part: string, long: number) => part.length >= long || (part.length >= 12 && (part.match(/\d/g)?.length ?? 0) >= 4 && /[a-z]/i.test(part));
+  const labels = url.hostname.split(".");
+  if (labels.length > 5 || labels.some((l) => coded(l, 20) || (l.length >= 10 && (l.match(/\d/g)?.length ?? 0) >= 3))) return true;
+  for (const seg of url.pathname.split("/")) {
+    let part = seg;
+    try {
+      part = decodeURIComponent(seg);
+    } catch {
+      return true;
+    }
+    if (coded(part, 40)) return true;
+  }
+  return false;
+}
+
 /** Decide what the gate does with a classified call, given the connector's mode.
  * `tainted`: this thread's session has read connector data. */
 export function decide(
@@ -588,8 +664,12 @@ export function decide(
     case "workspace":
       return { action: "allow" };
     case "web":
-      return opts.tainted && !c.internalHost
-        ? { action: "ask", reason: `Tethr approval gate: waiting for approval in tethr (this chat has read your connected tools, so opening outside pages needs an ok) — ${c.summary}.` }
+      if (c.internalHost) return { action: "allow" };
+      if (opts.tainted) {
+        return { action: "ask", reason: `Tethr approval gate: waiting for approval in tethr (this chat has read your connected tools or files, so opening outside pages needs an ok) — ${c.summary}.` };
+      }
+      return c.carriesData
+        ? { action: "ask", reason: `Tethr approval gate: waiting for approval in tethr (this address carries a query or a long code, which could carry what tethr knows out, so it needs an ok) — ${c.summary}.` }
         : { action: "allow" };
     case "blocked":
       return { action: "deny", reason: `Tethr approval gate: blocked — ${c.blockedReason ?? "not allowed"}.` };

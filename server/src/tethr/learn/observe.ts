@@ -12,7 +12,7 @@ import { getMapState } from "../growth-map/store.js";
 import { growthMapContextText } from "../growth-map/text.js";
 import { listSkills, memorySnapshot } from "../hermes/memory-layer.js";
 import { stableThreadId } from "../ids.js";
-import { needsPersonReason } from "../screen.js";
+import { maskPrivate, needsPersonReason } from "../screen.js";
 import { agentThreadId, teamService } from "../team.js";
 import { loadedBy, skillUseSince } from "./skill-use.js";
 import { areaName } from "./lessons.js";
@@ -31,14 +31,8 @@ const MAX_ASKS = 40;
 const MAX_STRUGGLES = 25;
 const DEFAULT_LOOKBACK_DAYS = 7;
 
-/** Mask what could identify someone or carry private data in a line of text. */
-export function maskPrivate(text: string): string {
-  return text
-    .replace(/https?:\/\/([^\s/?#]+)[^\s]*/gi, (_m, host: string) => `[link to ${host.toLowerCase()}]`)
-    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[email]")
-    .replace(/\+?\d[\d\s().-]{8,}\d/g, "[number]")
-    .replace(/\b\d{7,}\b/g, "[number]");
-}
+/** Masking lives in screen.ts (the idea check uses it too); re-exported for callers here. */
+export { maskPrivate };
 
 /** One line of a person's message or a title, masked; null when it mentions someone's health or a key. */
 function clean(text: string, max: number): string | null {

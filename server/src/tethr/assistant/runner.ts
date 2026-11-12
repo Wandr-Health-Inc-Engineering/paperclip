@@ -30,7 +30,7 @@ import { TETHR_TOOL_DEFS, TETHR_TOOLS_LABEL } from "./tethr-tools.js";
 /** Tethr tools other than the team tools (a lead without "Tethr tools" gets only the team ones). */
 const NON_TEAM_TETHR_TOOLS = TETHR_TOOL_DEFS.map((d) => d.name).filter((n) => !(TEAM_TOOL_NAMES as readonly string[]).includes(n));
 import { buildMcpConfig, ensureToolsBridge, removeMcpConfig, writeMcpConfig } from "./tools-bridge.js";
-import { ensureWorkspace, readableRoots } from "./workspace.js";
+import { claudeMdExcludesFor, ensureWorkspace, readableRoots } from "./workspace.js";
 import { switchesContextText } from "./switches.js";
 import { connectionsContextText } from "../connections.js";
 import { decisionMode } from "../decide/decide.js";
@@ -495,7 +495,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       ];
       settingsPath = await writeSettingsFile(
         companyId,
-        buildSettings({ nodePath: process.execPath, hookScript, deny }),
+        buildSettings({ nodePath: process.execPath, hookScript, deny, claudeMdExcludes: claudeMdExcludesFor(ws.dir) }),
         member ? `agent-${member.tag}${room ? `-${room}` : ""}` : undefined,
       );
     } catch (err) {

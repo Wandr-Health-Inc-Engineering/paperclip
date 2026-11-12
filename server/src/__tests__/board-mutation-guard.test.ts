@@ -60,6 +60,18 @@ describe("boardMutationGuard", () => {
     expect([200, 204]).toContain(res.status);
   });
 
+  it("blocks local implicit mutations from another site (tethr audit C3/M4)", async () => {
+    const app = createApp("board", "local_implicit");
+    const crossSite = await request(app).post("/mutate").set("Sec-Fetch-Site", "cross-site").send({ ok: true });
+    expect(crossSite.status).toBe(403);
+    const foreignOrigin = await request(app).post("/mutate").set("Origin", "https://evil.example").send({ ok: true });
+    expect(foreignOrigin.status).toBe(403);
+    const nullOrigin = await request(app).post("/mutate").set("Origin", "null").send({ ok: true });
+    expect(nullOrigin.status).toBe(403);
+    const sameOrigin = await request(app).post("/mutate").set("Origin", "http://localhost:3100").set("Sec-Fetch-Site", "same-origin").send({ ok: true });
+    expect(sameOrigin.status).toBe(204);
+  });
+
   it("allows board bearer-key mutations without origin", async () => {
     const app = createApp("board", "board_key");
     const res = await request(app).post("/mutate").send({ ok: true });
