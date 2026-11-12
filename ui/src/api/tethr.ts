@@ -1169,6 +1169,7 @@ export const tethrKeys = {
   memorySkill: (c: string, name: string) => ["tethr", c, "memory", "skill", name] as const,
   chatRuns: (c: string, threadId: string) => ["tethr", c, "chats", threadId, "runs"] as const,
   growthMap: (c: string) => ["tethr", c, "growth-map"] as const,
+  playbook: (c: string, name: string) => ["tethr", c, "growth-map", "playbook", name] as const,
   decisions: (c: string) => ["tethr", c, "decisions"] as const,
   inbox: (c: string) => ["tethr", c, "inbox"] as const,
   learning: (c: string) => ["tethr", c, "learning"] as const,
@@ -1425,6 +1426,9 @@ export const tethrApi = {
   settleLesson: (c: string, id: string, keep: boolean) => api.post<TethrLesson>(`/tethr/${c}/lessons/${id}/settle`, { keep }),
   /** Phase 26.9: the growth map. */
   growthMap: (c: string) => api.get<TethrGrowthMap>(`/tethr/${c}/growth-map`),
+  /** An installed playbook's text, for the Skills page. */
+  playbook: (c: string, name: string) =>
+    api.get<{ name: string; description: string; content: string }>(`/tethr/${c}/growth-map/playbooks/${encodeURIComponent(name)}`),
   exploreArea: (c: string, area: TethrAreaId) =>
     api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/growth-map/${area}/explore`, {}),
   setAreaHidden: (c: string, area: TethrAreaId, hidden: boolean) => api.post<TethrGrowthMap>(`/tethr/${c}/growth-map/${area}/hidden`, { hidden }),

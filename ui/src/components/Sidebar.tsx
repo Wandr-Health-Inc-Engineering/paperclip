@@ -1,7 +1,6 @@
 import {
   Search,
   Network,
-  Boxes,
   Brain,
   GitBranch,
   MessagesSquare,
@@ -16,6 +15,7 @@ import { SidebarNavItem } from "./SidebarNavItem";
 import { TethrSetupNavItem } from "./tethr/SetupNavItem";
 import { TethrNeedsYouNavItem } from "./tethr/NeedsYouNavItem";
 import { TethrSettingsNavGroup } from "./tethr/SettingsNavGroup";
+import { TethrSkillsNavItem } from "./tethr/SkillsNavItem";
 import { projectsApi } from "../api/projects";
 import { SidebarProjects } from "./SidebarProjects";
 import { SidebarAgents } from "./SidebarAgents";
@@ -77,7 +77,7 @@ export function Sidebar() {
         <div className="flex flex-col gap-0.5">
           {/* Tethr (Mark, 2026-11-11: regrouped from 23 rows; see DECISIONS.md "Core changes").
               The chat leads, then what needs you, the growth board, the team and the files.
-              Dashboard left the sidebar (⌘K still opens it), and so did the growth map;
+              Dashboard left the sidebar (⌘K still opens it); the growth map is Skills, under Knowledge;
               Inbox was retired earlier (its Approve bypassed tethr's gate; /inbox goes to Needs you). */}
           <TethrSetupNavItem />
           <SidebarNavItem to="/chat" label="Chat" icon={MessagesSquare} />
@@ -107,11 +107,12 @@ export function Sidebar() {
 
         <SidebarAgents />
 
-        {/* What tethr knows: its memory, what Sage studies, and the skills library (Mark kept Skills). */}
+        {/* What tethr knows: its memory, what Sage studies, and its skills by growth area (the
+            growth map, 2026-11-11; Paperclip's own skills library opens from that page). */}
         <SidebarSection label="Knowledge">
           <SidebarNavItem to="/memory" label="Memory" icon={Brain} />
           <SidebarNavItem to="/learning" label="Learning" icon={Sprout} />
-          <SidebarNavItem to="/skills" label="Skills" icon={Boxes} />
+          <TethrSkillsNavItem />
         </SidebarSection>
 
         {/* Integrations, budgets, activity, environment and company settings, folded away. */}

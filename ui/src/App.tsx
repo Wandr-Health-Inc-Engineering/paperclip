@@ -54,7 +54,7 @@ import { InviteLandingPage } from "./pages/InviteLanding";
 import { NotFoundPage } from "./pages/NotFound";
 import { TethrChat } from "./pages/tethr/TethrChat";
 import { TethrGrowth } from "./pages/tethr/TethrGrowth";
-import { TethrGrowthMap } from "./pages/tethr/TethrGrowthMap";
+import { TethrSkills } from "./pages/tethr/TethrSkills";
 import { TethrLearning } from "./pages/tethr/TethrLearning";
 import { TethrCompany } from "./pages/tethr/TethrCompany";
 import { TethrQueue } from "./pages/tethr/TethrQueue";
@@ -82,7 +82,8 @@ function boardRoutes() {
       <Route path="dashboard/live" element={<DashboardLive />} />
       {/* Tethr operate screens (see DECISIONS.md "Core changes") */}
       <Route path="growth" element={<TethrGrowth />} />
-      <Route path="growth-map" element={<TethrGrowthMap />} />
+      {/* The growth map is the Skills page (2026-11-11); the address stays so old links work. */}
+      <Route path="growth-map" element={<TethrSkills />} />
       <Route path="learning" element={<TethrLearning />} />
       <Route path="chat" element={<TethrChat />} />
       <Route path="console" element={<Navigate to="/chat" replace />} />

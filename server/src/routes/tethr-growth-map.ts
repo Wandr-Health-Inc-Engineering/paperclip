@@ -6,6 +6,7 @@ import { workspaceDir } from "../tethr/assistant/workspace.js";
 import * as chats from "../tethr/chats.js";
 import { isAreaId } from "../tethr/growth-map/areas.js";
 import { growthMap } from "../tethr/growth-map/evidence.js";
+import { readPlaybook } from "../tethr/growth-map/playbooks.js";
 import { setAreaHidden } from "../tethr/growth-map/store.js";
 import type { GrowthMapView } from "../tethr/growth-map/map.js";
 import { exploreBrief } from "../tethr/growth-map/text.js";
@@ -60,6 +61,19 @@ export function tethrGrowthMapRoutes(db: Db): Router {
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
     });
     res.json(ids);
+  });
+
+  // An installed playbook's text, opened from the Skills page. Read-only, and only a
+  // growth area's playbook that's installed (readPlaybook checks the name).
+  router.get("/tethr/:companyId/growth-map/playbooks/:name", (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const playbook = readPlaybook(String(req.params.name));
+    if (!playbook) {
+      res.status(404).json({ error: "That playbook isn't installed here." });
+      return;
+    }
+    res.json(playbook);
   });
 
   router.post("/tethr/:companyId/growth-map/:area/hidden", async (req, res) => {

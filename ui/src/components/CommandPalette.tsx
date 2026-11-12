@@ -40,6 +40,7 @@ import {
   Compass,
   Brain,
   TrendingUp,
+  Boxes,
   Sprout,
 } from "lucide-react";
 import { Identity } from "./Identity";
@@ -218,6 +219,10 @@ export function CommandPalette() {
           <CommandItem onSelect={() => go("/growth")}>
             <TrendingUp className="mr-2 h-4 w-4" />
             Growth
+          </CommandItem>
+          <CommandItem onSelect={() => go("/growth-map")}>
+            <Boxes className="mr-2 h-4 w-4" />
+            Skills
           </CommandItem>
           <CommandItem onSelect={() => go("/learning")}>
             <Sprout className="mr-2 h-4 w-4" />

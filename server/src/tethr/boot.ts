@@ -51,10 +51,10 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // Phase 26.3: tethr's Inbox (the Drive's 00 Inbox folder), once a minute.
   const { startInboxWatcher } = await import("./inbox/pipeline.js");
   startInboxWatcher(db);
-  // Growth map level-ups (growth-map/levels.ts startLevelWatch) are no longer announced:
-  // the map left the sidebar (Mark, 2026-11-11: "an overwhelming bunch of dots and content
-  // which is useless"), so a bell pointing at it would be noise. tethr still uses the map
-  // behind the scenes to sort what it knows.
+  // Growth map level-ups: a bell notification, and the sidebar's Skills item marked (the
+  // map is the Skills page since 2026-11-11).
+  const { startLevelWatch } = await import("./growth-map/levels.js");
+  startLevelWatch(db);
 }
 
 /**

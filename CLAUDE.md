@@ -735,7 +735,7 @@ Integrations) edits the instance `.env` (`resolvePaperclipEnvPath()`, i.e.
 - Tests: `tethr-env.test.ts` (7). Verified live: added and removed a dummy key, and the real .env
   came back byte-identical.
 
-## The sidebar, regrouped; the growth map out of sight (2026-11-11)
+## The sidebar, regrouped; the growth map is the Skills page (2026-11-11)
 
 Mark, after a review of the sidebar (23 rows, three things called "Company", agents below the fold): "you
 can reorganize how you recommended but please keep skills tab", and the growth map is "an overwhelming
@@ -752,12 +752,30 @@ bunch of dots and content which is useless".
   Budgets, Activity, Environment (instance admins only, from `/cli-auth/me`), Company settings. Its arrow
   always shows (core sections show theirs only on hover); open/closed is kept in localStorage
   `tethr.sidebar.settingsOpen`, and it opens by itself on one of its pages (`inSettingsGroup`).
-- **The growth map is out of sight, not gone.** No sidebar item, no palette entry, no level-up bell
-  (`startLevelWatch` isn't started at boot). The page still opens at `/growth-map`, and tethr still uses
-  the map to sort what it knows (CLAUDE.md block, `growth_map`/`map_area`, the Monday plan's focus). The
-  block now tells tethr the team doesn't see the map: never send anyone to it or talk about levels.
+- **The growth map is the Skills page.** Mark first heard "hide it" in his note and corrected it: "I still
+  wanted the growth map but… more succinct and not overwhelming… nested with skills". The galaxy is gone;
+  `/growth-map` renders `pages/tethr/TethrSkills.tsx` (breadcrumb "Skills", sidebar Knowledge → Skills via
+  `components/tethr/SkillsNavItem.tsx`, which keeps the "level up" marker; palette "Skills").
+  - **One row per area** in two halves (Getting found / Winning and keeping customers): name, a six-step
+    `LevelBar`, the level word (desktop), "N skills" (learned + installed playbooks), a chevron. A line
+    on top says where tethr is strongest and how many areas aren't explored (audited) yet, beside the
+    company level.
+  - **One tap opens an area** (one at a time, `?area=` so a level-up notification lands on it): the
+    blurb, **Learned** and **Playbooks** chips that open a reader (a portaled `tethr-window` sheet;
+    learned skills from `GET /memory/skills/:name`, playbooks from the new
+    `GET /growth-map/playbooks/:name` → `readPlaybook`, which reads only an installed growth playbook's
+    SKILL.md, ≤256 KB, front matter split off), the one next step (Explore beside it only when an audit
+    is that step, else in the bottom row), the last audit, a line of facts, "Doesn't apply to us".
+    Hidden areas sit at the bottom with Show. Paperclip's own skills library (core `/skills`, its
+    internal skills) is a quiet link at the foot.
+  - Helpers: `ui/src/lib/tethr-skills.ts` (`skillsSummary`, `skillTitle` with acronyms, `areaFacts`,
+    `midSentence`, `nextStepText`, `readableSkillBody`, and what's new since the last visit, same
+    localStorage key as before).
+  - Level-ups are back on (`startLevelWatch` at boot). tethr's map block says the team sees it as Skills;
+    the explore brief opens "Explore <Area> in Skills: …".
 - Tests: UI `Sidebar.test.tsx` (+2: the order, Knowledge, folded Settings, Environment for admins only),
-  `tethr/SettingsNavGroup.test.ts`.
+  `tethr/SettingsNavGroup.test.ts`, `lib/tethr-skills.test.ts` (8); server `tethr-growth-map.test.ts`
+  (+1: reading a playbook).
 
 ## Version number (2026-11-11)
 
@@ -1706,11 +1724,11 @@ Day and phone; nothing run on his instance.
   is `target`, the same as Paid Ads).
 - **Needs you page** is one centred column (`max-w-4xl`); cards there fill it via `--tethr-card-max:none`
   (decision and checklist cards use `max-w-[var(--tethr-card-max,42rem)]`, so the chat keeps 42rem).
-- **Level-ups** (`growth-map/levels.ts`; **off since 2026-11-11**, see "The sidebar, regrouped"): every 5 minutes (`startLevelWatch`, no longer started at boot) the
+- **Level-ups** (`growth-map/levels.ts`): every 5 minutes (`startLevelWatch` from boot, never under tests) the
   map is compared with `announced` unlocks in the map store; a new one is a bell notification of kind
   **`level`** ("Search (SEO) leveled up: Informed", links to the area). The first check records a baseline;
-  hidden areas and re-earned unlocks stay quiet. The sidebar's Growth map item says "level up" while one is
-  unread (`components/tethr/GrowthMapNavItem.tsx`); opening the map reads them (`useLevelUpsSeen`).
+  hidden areas and re-earned unlocks stay quiet. The sidebar's Skills item says "level up" while one is
+  unread (`components/tethr/SkillsNavItem.tsx`); opening Skills reads them (`useLevelUpsSeen`).
 - **Sidebar:** no Work section. Goals, All tasks (Issues) and Schedules (Routines) are links at the top of
   Growth; Projects shows only once a company has one. Core edits logged in DECISIONS.md. (Regrouped again
   2026-11-11, see "The sidebar, regrouped".)
@@ -1759,19 +1777,11 @@ want it to improve with a visual understanding." Plan: `tasks/phase-26.md` 26.9;
 - **Routes** `routes/tethr-growth-map.ts`: `GET /tethr/:c/growth-map` (audits carry `panelPath` for
   the side panel), `POST /growth-map/:area/explore` (people only: a system turn in the main chat,
   `exploreBrief`, first line "Explore <Area> on the growth map…"), `POST /growth-map/:area/hidden`.
-- **UI** `/growth-map` (out of the sidebar and the palette since 2026-11-11; the page still opens by address): `TethrGrowthMap.tsx` + `map/Galaxy.tsx`
-  (SVG, all currentColor; the live dot is the only color), `map/AreaPanel.tsx` (unlocks with what
-  earns the next, Explore, last audit with its file in the side panel, knowledge, numbers, owners,
-  playbooks, data, blind spots, hide/show), `map/AreaList.tsx`, `map/Overview.tsx`. Geometry is pure in
-  `ui/src/lib/tethr-growth-map.ts` (`specFor(width)`: wide 800×512 or compact 600×660 under 640px;
-  text sized to land 12.5/10px wide, 11px compact; labels placed so none overlaps another label, a
-  star, the center or the frame). Desktop ≥980px: map | panel; narrower: panel below; phone: compact
-  map, the list under it, the panel as a sheet. New unlocks since the last visit (localStorage
-  `tethr.growthMap.seen.<company>`, nothing on a first visit) bloom once and carry a "new" tag. Styles:
-  `.tethr-galaxy*` at the end of tethr-theme.css; reduced motion stops orbits, swirl, halo and bloom.
-- Tests: `tethr-growth-map.test.ts` (server, 29), `ui/src/lib/tethr-growth-map.test.ts` (layout at
-  320-1200px with every level, full orbits and each focus; what's new). The page is keyed by company,
-  so switching company starts "what's new" over.
+- **UI** `/growth-map`: since 2026-11-11 the **Skills page** (`TethrSkills.tsx`, see "The sidebar, regrouped;
+  the growth map is the Skills page"). The galaxy (`TethrGrowthMap.tsx`, `map/*`, `lib/tethr-growth-map.ts`,
+  `.tethr-galaxy*` styles) was removed: Mark found it "an overwhelming bunch of dots". The page is keyed by
+  company, so switching company starts "what's new" over.
+- Tests: `tethr-growth-map.test.ts` (server, 32).
 - **Independent review (2026-11-09)** found 5 defects in the first version, all fixed above: a flat
   number earned Proven, one metric or agent linked in every area lifted them all, two back-to-back
   audits proved an area, what's new carried over between companies, and a mixed patch dropped a

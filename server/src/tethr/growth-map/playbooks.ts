@@ -23,6 +23,44 @@ export function installedPlaybooks(): Set<string> {
   return new Set([...wanted].filter((name) => fs.existsSync(path.join(dir, name, "SKILL.md"))));
 }
 
+/** The longest playbook file the Skills page will read. */
+const PLAYBOOK_MAX_BYTES = 256 * 1024;
+
+/**
+ * One installed playbook, for the Skills page (Mark, 2026-11-11: skills shown as
+ * plain names weren't helpful). Only a growth area's playbook that's installed
+ * can be read, so the name never reaches the file system unchecked. Its front
+ * matter's `description` comes back on its own; the rest is the Markdown body.
+ */
+export function readPlaybook(name: string): { name: string; description: string; content: string } | null {
+  if (!installedPlaybooks().has(name)) return null;
+  const file = path.join(playbooksDir(), name, "SKILL.md");
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > PLAYBOOK_MAX_BYTES) return null;
+    const raw = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+    const front = /^---\n([\s\S]*?)\n---\n?/.exec(raw);
+    return { name, description: front ? frontMatterDescription(front[1]!) : "", content: (front ? raw.slice(front[0].length) : raw).trim() };
+  } catch {
+    return null;
+  }
+}
+
+/** A skill's `description:` from its front matter, one line or YAML's folded/literal block (`>` / `|`). */
+export function frontMatterDescription(front: string): string {
+  const lines = front.split("\n");
+  const i = lines.findIndex((l) => /^description:/.test(l));
+  if (i < 0) return "";
+  const value = lines[i]!.replace(/^description:\s*/, "").trim();
+  if (!/^[>|][-+]?$/.test(value)) return value.replace(/^["']|["']$/g, "");
+  const block: string[] = [];
+  for (const line of lines.slice(i + 1)) {
+    if (!/^\s+\S/.test(line) && line.trim()) break;
+    block.push(line.trim());
+  }
+  return block.join(" ").replace(/\s+/g, " ").trim();
+}
+
 /** A skill tethr or the learner saved, placed on a growth-map area (skill_view loads it). */
 export interface LearnedSkill {
   name: string;

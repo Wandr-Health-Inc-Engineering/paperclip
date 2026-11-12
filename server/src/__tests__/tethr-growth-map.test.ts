@@ -13,6 +13,7 @@ import { exploreBrief, growthMapContextText, growthMapToolText } from "../tethr/
 import { companyDomain, growthMap } from "../tethr/growth-map/evidence.ts";
 import { getMapState } from "../tethr/growth-map/store.ts";
 import { levelUpNotice, newUnlocks } from "../tethr/growth-map/levels.ts";
+import { readPlaybook } from "../tethr/growth-map/playbooks.ts";
 import { runTethrTool } from "../tethr/assistant/tethr-tools.ts";
 import { classify, decide } from "../tethr/assistant/policy.ts";
 import { ensureWorkspace } from "../tethr/assistant/workspace.ts";
@@ -378,10 +379,37 @@ describe("tethr growth map — as text", () => {
 
   it("briefs an audit with the area's playbooks, data and blind spots", () => {
     const brief = exploreBrief(seoOf(evidence()));
-    expect(brief.split("\n")[0]).toBe("Explore Search (SEO) on the growth map: audit it and record what you find.");
+    expect(brief.split("\n")[0]).toBe("Explore Search (SEO) in Skills: audit it and record what you find.");
     expect(brief).toContain("seo-audit, programmatic-seo, schema-markup");
     expect(brief).toContain("Search Console");
     expect(brief).toContain('area "seo"');
+  });
+});
+
+// Mark, 2026-11-11: the map is the Skills page, and a playbook opens there to read.
+describe("tethr growth map — reading a playbook", () => {
+  it("reads only an installed growth playbook, with its description (one line or a folded block)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-playbooks-"));
+    const before = process.env.TETHR_SKILLS_DIR;
+    process.env.TETHR_SKILLS_DIR = dir;
+    try {
+      fs.mkdirSync(path.join(dir, "paid-ads"));
+      fs.writeFileSync(path.join(dir, "paid-ads", "SKILL.md"), "---\nname: paid-ads\ndescription: >\n  When the user wants\n  help with ads.\n---\n# Paid ads\n\nStart small.\n");
+      fs.mkdirSync(path.join(dir, "seo-audit"));
+      fs.writeFileSync(path.join(dir, "seo-audit", "SKILL.md"), '---\ndescription: "Audit a site\'s SEO."\n---\nBody');
+      fs.mkdirSync(path.join(dir, "not-a-playbook"));
+      fs.writeFileSync(path.join(dir, "not-a-playbook", "SKILL.md"), "secret");
+      expect(readPlaybook("paid-ads")).toEqual({ name: "paid-ads", description: "When the user wants help with ads.", content: "# Paid ads\n\nStart small." });
+      expect(readPlaybook("seo-audit")?.description).toBe("Audit a site's SEO.");
+      // Not a growth area's playbook, not installed, or a path: nothing.
+      expect(readPlaybook("not-a-playbook")).toBeNull();
+      expect(readPlaybook("cold-email")).toBeNull();
+      expect(readPlaybook("../paid-ads")).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env.TETHR_SKILLS_DIR;
+      else process.env.TETHR_SKILLS_DIR = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -591,7 +619,7 @@ describePg("tethr growth map — tools, memory and routes", () => {
     const started = await request(mark).post(`/api/tethr/${companyId}/growth-map/geo/explore`).expect(200);
     expect(started.body).toMatchObject({ routeRunId: "run-1", threadId: companyId });
     expect(sent.at(-1)).toMatchObject({ threadId: companyId, kind: "system" });
-    expect(sent.at(-1)!.text.split("\n")[0]).toBe("Explore AI search (GEO) on the growth map: audit it and record what you find.");
+    expect(sent.at(-1)!.text.split("\n")[0]).toBe("Explore AI search (GEO) in Skills: audit it and record what you find.");
 
     await request(agentActor).post(`/api/tethr/${companyId}/growth-map/geo/hidden`).send({ hidden: true }).expect(403);
     const hidden = await request(mark).post(`/api/tethr/${companyId}/growth-map/geo/hidden`).send({ hidden: true }).expect(200);
