@@ -69,6 +69,10 @@ describe("a study's words", () => {
     expect(studyLine(study({ kind: "review", status: "applying", findings: [] }))).toContain("does it hold as the company grows");
     expect(outcomeWords(study({ kind: "review", findings: [], skills: [skill({ change: "updated" })] }))).toBe("1 rewritten");
     expect(outcomeWords(study({ kind: "review", findings: [] }))).toBe("Every skill holds up");
+    // Phase 28: Sage matching skills to agents.
+    expect(outcomeWords(study({ kind: "fit", findings: [], fitted: [{ tag: "@paid-ads", skills: ["a", "b"], why: "" }, { tag: "@drive", skills: [], why: "" }] }))).toBe("@paid-ads: 2 skills · @drive: none");
+    expect(outcomeWords(study({ kind: "fit", findings: [] }))).toBe("No change to anyone's skills");
+    expect(studyLine(study({ kind: "fit", status: "applying" }))).toBe("Matching skills to agents: which ones each should load for its job.");
     // A memory tidy says what it changed.
     const change = (action: "merge" | "rewrite" | "retire", status: "applied" | "pending" = "applied") => ({ action, ids: ["a"], before: [""], text: null, why: "", status });
     expect(outcomeWords(study({ kind: "tidy", findings: [], tidied: [change("merge"), change("merge"), change("retire"), change("rewrite", "pending")] }))).toBe("Merged 2, retired 1, 1 waiting for your OK");

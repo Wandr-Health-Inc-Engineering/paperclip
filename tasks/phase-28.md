@@ -37,6 +37,13 @@ could tell whether a skill was ever loaded; tethr's daily review didn't look at 
    it's off, with a link to Learning). A learned skill's reader says who it's for and how often it was
    loaded this week; a chip shows a small count when it was loaded.
 
+## Then: tighten it, and let the team do it (same day)
+
+Mark: "Yes, tighten it", then mid-build: "all of what youre doing also should be done by the team itself
+automatically going forward so it knows". So the word-matching rule is only the default until the team
+decides; Sage's `fit` upkeep (when agents or skills change, at most daily) decides each agent's whole list,
+and every skill Sage saves names the agents it fits. A list the team set replaces the guess for good.
+
 ## Not changed
 
 Sage's sealed rooms and the crossing screen (only the topic and questions reach the web). Defaults on

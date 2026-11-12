@@ -457,7 +457,7 @@ describePg("a study from plan to skills", () => {
     const call = await request(app).post("/api/tethr/assistant/tools/call").set("authorization", tethrToken).send({ name: "apply_skill", arguments: {} }).expect(200);
     expect(call.body.isError).toBe(true);
     // Each room lists only its own.
-    for (const [room, expected] of [["desk", ["review_skills", "skill_view", "start_study"]], ["plan", ["plan_study", "skip_study"]], ["research", ["submit_findings"]], ["apply", ["apply_skill", "finish_study", "tidy_note"]]] as const) {
+    for (const [room, expected] of [["desk", ["review_skills", "skill_view", "start_study"]], ["plan", ["plan_study", "skip_study"]], ["research", ["submit_findings"]], ["apply", ["apply_skill", "finish_study", "fit_skills", "tidy_note"]]] as const) {
       const token = `Bearer ${issueHookToken({ companyId, threadId: sage.threadId, runId: "00000000-0000-4000-8000-000000000002", room })}`;
       const res = await request(app).post("/api/tethr/assistant/tools/list").set("authorization", token).expect(200);
       expect(res.body.tools.map((t: { name: string }) => t.name).sort()).toEqual([...expected].sort());

@@ -115,6 +115,7 @@ export function skillsForJob(
   learned: Array<{ name: string; description: string }>,
   areas: Record<string, string>,
   given: string[] = [],
+  opts: { curated?: boolean; areaFrom?: string } = {},
 ): AgentSkill[] {
   const byName = new Map(learned.map((s) => [s.name, s]));
   const out: AgentSkill[] = [];
@@ -122,13 +123,72 @@ export function skillsForJob(
     const s = byName.get(name);
     if (s && !out.some((x) => x.name === name)) out.push({ name, description: s.description, given: true });
   }
-  const area = sortIntoArea(job);
-  if (area) {
-    for (const s of learned) {
-      if (areas[s.name] === area && !out.some((x) => x.name === s.name)) out.push({ name: s.name, description: s.description, given: false });
-    }
+  // Once the team has decided this agent's skills (Sage's fit review, or tethr), its list is
+  // the whole list: no guessing on top.
+  if (opts.curated) return out.slice(0, AGENT_SKILLS_MAX);
+  for (const m of matchSkillsToJob(job, learned, areas, opts.areaFrom)) {
+    if (!out.some((x) => x.name === m.name)) out.push({ name: m.name, description: m.description, given: false });
   }
   return out.slice(0, AGENT_SKILLS_MAX);
+}
+
+// ---- matching a skill to a job (until the team has decided) ------------------------
+//
+// Mark, 2026-11-11: "tighten it": an agent got every skill on its growth area, so the
+// Drive organizer was told about Instagram formats. A skill now reaches an agent when
+// their words clearly overlap: words shared by the skill's name and description and the
+// agent's title, mission and instructions, each worth more the fewer skills use it. Within
+// the agent's own area one telling word is enough; across areas it takes two.
+
+const FILLER = new Set(
+  "about after again against also and any are because been before being both build built but can cannot company could create created current customer customers daily data does doesn done each even every for from goal goals good have help into just keep keeps like make makes many month monthly more most much need needs new not now once one only other our out over per plan real ready run runs same should small so some steady such team tethr than that the their them then there these they thing things this those through turn turns under until use used using very via wandr want week weekly what when where which while who will with without work works would year your".split(" "),
+);
+const SHORT_WORDS = new Set(["ad", "ab", "seo", "geo", "cpa", "cpc", "roi", "api", "crm", "sms", "ig", "fb"]);
+const SAME_WORD: Record<string, string> = { ads: "ad", paid: "ad", ppc: "ad", advertising: "ad", adwords: "ad", advert: "ad", adverts: "ad" };
+
+/** A text's telling words, lightly stemmed so "campaigns" meets "campaign" and "tracking" meets "track". */
+export function jobWords(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of text.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (!raw || /\d/.test(raw) || FILLER.has(raw)) continue;
+    let w = SAME_WORD[raw] ?? raw;
+    if (w.length < 4 && !SHORT_WORDS.has(w)) continue;
+    if (w.endsWith("ies") && w.length > 5) w = `${w.slice(0, -3)}y`;
+    else if (w.endsWith("ing") && w.length > 6) w = w.slice(0, -3);
+    else if (w.endsWith("ed") && w.length > 5) w = w.slice(0, -2);
+    else if (w.endsWith("s") && !w.endsWith("ss") && w.length > 4) w = w.slice(0, -1);
+    if (!FILLER.has(w)) out.add(w);
+  }
+  return out;
+}
+
+/**
+ * The learned skills whose words clearly overlap a job's, best first. `job` is the job in
+ * short (title and mission); `areaFrom` (its whole description, instructions too) places it
+ * on an area.
+ */
+export function matchSkillsToJob(
+  job: string,
+  learned: Array<{ name: string; description: string }>,
+  areas: Record<string, string>,
+  areaFrom: string = job,
+): Array<{ name: string; description: string; score: number }> {
+  const jobSet = jobWords(job);
+  const area = sortIntoArea(areaFrom) ?? sortIntoArea(job);
+  const skillSets = learned.map((s) => ({ s, words: jobWords(`${s.name} ${s.description}`), named: jobWords(s.name) }));
+  // How many skills use each word: a word every skill has says little.
+  const df = new Map<string, number>();
+  for (const { words } of skillSets) for (const w of words) df.set(w, (df.get(w) ?? 0) + 1);
+  const common = Math.max(3, Math.ceil(learned.length / 4));
+  const out: Array<{ name: string; description: string; score: number }> = [];
+  for (const { s, words, named } of skillSets) {
+    let score = 0;
+    // A word in the skill's name says more about it than one in its description.
+    for (const w of words) if (jobSet.has(w)) score += ((df.get(w) ?? 0) >= common ? 0.5 : 1) * (named.has(w) ? 1.5 : 1);
+    const sameArea = !!area && areas[s.name] === area;
+    if (score >= (sameArea ? 1 : 2)) out.push({ name: s.name, description: s.description, score });
+  }
+  return out.sort((a, b) => b.score - a.score);
 }
 
 /** The installed playbooks for whatever area a job description is clearly about (none when it isn't clear). */

@@ -808,9 +808,26 @@ agent should oversee it all and even recommend other agents or whatever… to cl
 - **Skills page:** `GET /growth-map` adds `skillUse` (`learned:`/`playbook:` → uses this week, by, agents)
   and `sage` (on, watching, studying, last skill and whom it was for). A Sage line under the summary links
   to Learning; a chip shows "3×" when loaded this week; the reader says "For @x · loaded N times this week".
-- Tests: `tethr-agent-skills.test.ts` (4: skillsForJob, skill use, an agent told its skills + given more +
-  Sage's digest + study refused for an unknown agent, a study for an agent gives it the skill), UI
-  `lib/tethr-skills.test.ts` (+1).
+- **Which skills reach an agent is the team's call (same day, Mark: "tighten it", then "all of what you're
+  doing also should be done by the team itself automatically going forward so it knows"):**
+  - Until the team decides, `matchSkillsToJob` (playbooks.ts) guesses by shared words between the skill
+    (name + description) and the job (title + mission), each word worth less the more skills use it, a word
+    in the skill's name ×1.5, "paid"/"ads"/"PPC" one word, filler ignored: within the agent's area (placed
+    from its whole description) a score of 1, across areas 2. On Mark's real data the Drive organizer no
+    longer gets Instagram skills and the reporting agent gets only conversion tracking (locked in the test).
+  - **Sage decides it itself:** a `fit` study (upkeep like the tidy, no pace limit, no web): the apply room
+    with every working agent's job and every learned skill (`fitContext`), `fit_skills {agents: [{tag,
+    skills, why}]}` sets each agent's whole list. `fitDue`: Sage's scheduled run starts one when the team or
+    the skills changed (`fitKey`, a hash of agents' jobs and skill names) and the last fit is a day old.
+  - When Sage saves a skill it names the agents it fits (`apply_skill {for_agents}`; the apply room sees the
+    roster); each is given it (on an approved card too: `SkillChange.forAgents`).
+  - A list the team set (fit, or tethr's `update_agent {skills}`) is curated (`adapterConfig.skillsCurated`):
+    it's the whole list, no guessing on top. `giveSkill` (a study for an agent) adds without changing that.
+  - Study card: "Skills upkeep", "@x: 2 skills · @y: none".
+- Tests: `tethr-agent-skills.test.ts` (6: skillsForJob + curated, matching on Mark's real agents and skills,
+  skill use, an agent told its skills + given more + Sage's digest + study refused for an unknown agent, a
+  study for an agent and for_agents give the skill, Sage's fit: due when things change, fit_skills sets whole
+  lists, only in a fit), UI `lib/tethr-skills.test.ts` (+1), `lib/tethr-study.test.ts` (+fit).
 
 ## Version number (2026-11-11)
 

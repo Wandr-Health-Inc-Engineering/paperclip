@@ -333,7 +333,11 @@ export interface TethrPaceSchedule {
 export interface TethrStudy {
   id: string;
   /** review: checking tethr's skills hold as the company grows; tidy: merging and refreshing memory notes (no research). */
-  kind?: "learn" | "review" | "tidy";
+  kind?: "learn" | "review" | "tidy" | "fit";
+  /** A fit (phase 28): the skills Sage chose for each agent. */
+  fitted?: Array<{ tag: string; skills: string[]; why: string }>;
+  /** The agent the study was for (its skills are given to it). */
+  forAgent?: string | null;
   tidied?: Array<{ action: "merge" | "rewrite" | "retire"; ids: string[]; before: string[]; text: string | null; why: string; status: "applied" | "pending" | "refused" }>;
   trigger: "observed" | "asked";
   by: string;

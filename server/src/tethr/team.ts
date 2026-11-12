@@ -143,6 +143,10 @@ interface TeamConfig {
   settings?: AgentSettings;
   /** Phase 28: learned skills given to it (by Sage for its job, tethr or a lead), by name. */
   skills?: string[];
+  /** Phase 28: the team decided its skills (Sage's fit review or tethr): `skills` is the whole list. */
+  skillsCurated?: boolean;
+  /** When Sage last reviewed which skills fit it. */
+  skillsReviewedAt?: string;
 }
 
 type Actor = { userId?: string | null; agentId?: string | null };
@@ -181,6 +185,8 @@ export interface TeamPatch {
   icon?: string;
   /** Phase 28: the whole list of learned skills given to it (replaces the old list). */
   skills?: string[];
+  /** With `skills`: the team decided this list (Sage's fit review, or tethr), so it's the whole list. */
+  curated?: boolean;
 }
 
 /** The most learned skills that can be given to one agent. */
@@ -309,9 +315,14 @@ export function teamService(db: Db) {
       settings: config.settings && typeof config.settings === "object" ? config.settings : {},
       // The playbooks for its job's area: it's told to load them before it plans or writes.
       playbooks: sandbox ? [] : playbooksForJob(`${row.agent.title ?? ""} ${row.profile.mission ?? ""} ${config.instructions ?? ""}`, installed),
+      // Words from its job in short; the area from all of it. Once the team has decided its
+      // skills (skillsCurated), its list is the whole list.
       skills: sandbox
         ? []
-        : skillsForJob(`${row.agent.title ?? ""} ${row.profile.mission ?? ""} ${config.instructions ?? ""}`, learned.skills, learned.areas, Array.isArray(config.skills) ? config.skills : []),
+        : skillsForJob(`${row.agent.title ?? ""} ${row.profile.mission ?? ""}`, learned.skills, learned.areas, Array.isArray(config.skills) ? config.skills : [], {
+            curated: config.skillsCurated === true,
+            areaFrom: `${row.agent.title ?? ""} ${row.profile.mission ?? ""} ${config.instructions ?? ""}`,
+          }),
       icon: row.agent.icon ?? null,
       needs: Array.isArray(config.needs) ? config.needs : [],
       waived: Array.isArray(config.waived) ? config.waived : [],
@@ -610,6 +621,10 @@ export function teamService(db: Db) {
     }
     if (patch.maxRunsPerDay !== undefined) config.maxRunsPerDay = patch.maxRunsPerDay;
     if (patch.skills !== undefined) config.skills = patch.skills;
+    if (patch.curated) {
+      config.skillsCurated = true;
+      config.skillsReviewedAt = new Date().toISOString();
+    }
     // A need that stays keeps what's known about it; one that's dropped no longer holds the agent.
     if (patch.needs !== undefined) {
       config.needs = patch.needs.map((key) => agent.needs.find((n) => n.key === key) ?? { key, why: null, confirmFirst: false });

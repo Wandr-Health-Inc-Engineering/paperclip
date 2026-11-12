@@ -109,6 +109,7 @@ export const STUDY_TOOL_DEFS: McpToolDef[] = [
         area: { type: "string", enum: [...AREA_IDS] },
         body: { type: "string" },
         what_changed: { type: "string" },
+        for_agents: { type: "array", items: { type: "string" }, description: "The agents (by @tag) whose job this skill fits: each is given it and told to load it. None is fine." },
       },
       required: ["name", "description", "area", "body", "what_changed"],
     },
@@ -126,6 +127,26 @@ export const STUDY_TOOL_DEFS: McpToolDef[] = [
         why: { type: "string" },
       },
       required: ["action", "ids", "why"],
+    },
+  },
+  {
+    name: "fit_skills",
+    description:
+      "While matching skills to agents: for every agent, the learned skills it should load before its work (by name) and why in a line. Each list becomes that agent's whole list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agents: {
+          type: "array",
+          minItems: 1,
+          items: {
+            type: "object",
+            properties: { tag: { type: "string" }, skills: { type: "array", items: { type: "string" } }, why: { type: "string" } },
+            required: ["tag", "skills"],
+          },
+        },
+      },
+      required: ["agents"],
     },
   },
   {
@@ -157,6 +178,7 @@ const ROOM_OF: Record<string, SandboxRoom> = {
   submit_findings: "research",
   apply_skill: "apply",
   tidy_note: "apply",
+  fit_skills: "apply",
   finish_study: "apply",
 };
 const STEP_OF: Partial<Record<string, Study["status"]>> = {
@@ -165,6 +187,7 @@ const STEP_OF: Partial<Record<string, Study["status"]>> = {
   submit_findings: "researching",
   apply_skill: "applying",
   tidy_note: "applying",
+  fit_skills: "applying",
   finish_study: "applying",
 };
 
@@ -298,7 +321,12 @@ export async function runStudyTool(name: string, a: Record<string, unknown>, ctx
       if (others.length >= cap) return err(name, `at most ${cap} skills per ${study.kind === "review" ? "review" : "study"}.`);
       const member = ctx.threadId ? await teamService(db).byThread(companyId, ctx.threadId) : null;
       if (!member?.sandbox) return err(name, "only Sage saves skills from a study.");
-      const record = await recordSkillChange(db, companyId, study, { ...k, whatChanged: oneLine(a.what_changed, LIMITS.whatChanged) }, {
+      // The agents it fits (phase 28): checked against the team; an unknown tag is dropped, not fatal.
+      const team = await teamService(db).list(companyId);
+      const forAgents = (Array.isArray(a.for_agents) ? a.for_agents : [])
+        .map((t) => team.find((x) => !x.sandbox && x.tag === `@${String(t).trim().replace(/^@+/, "").toLowerCase()}`)?.tag)
+        .filter((t): t is string => !!t);
+      const record = await recordSkillChange(db, companyId, study, { ...k, whatChanged: oneLine(a.what_changed, LIMITS.whatChanged), ...(forAgents.length ? { forAgents: [...new Set(forAgents)] } : {}) }, {
         applyMode: learningStore.get(companyId).applyMode ?? "auto",
         agent: member,
       });
@@ -309,6 +337,29 @@ export async function runStudyTool(name: string, a: Record<string, unknown>, ctx
             : `Saved ${record.change === "new" ? "the new skill" : "the update to"} ${record.name}. tethr lists it from its next turn.`,
         meta: { skill: record.name, status: record.status },
       };
+    }
+
+    if (name === "fit_skills") {
+      if (study.kind !== "fit") return err(name, "only while matching skills to agents.");
+      const { listSkills } = await import("../hermes/memory-layer.js");
+      const known = new Set(listSkills(companyId).map((s) => s.name));
+      const team = await teamService(db).list(companyId);
+      const fitted: Array<{ tag: string; skills: string[]; why: string }> = [];
+      const problems: string[] = [];
+      for (const raw of Array.isArray(a.agents) ? a.agents : []) {
+        const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+        const agent = team.find((x) => !x.sandbox && x.tag === `@${String(row.tag ?? "").trim().replace(/^@+/, "").toLowerCase()}`);
+        if (!agent) {
+          problems.push(`no agent ${String(row.tag ?? "?")}`);
+          continue;
+        }
+        const names = [...new Set((Array.isArray(row.skills) ? row.skills : []).map((s) => String(s).trim()))].filter((n) => known.has(n)).slice(0, 12);
+        await teamService(db).update(companyId, agent.tag, { skills: names, curated: true }, {});
+        fitted.push({ tag: agent.tag, skills: names, why: oneLine(row.why, 200) });
+      }
+      if (!fitted.length) return err(name, `nothing was set${problems.length ? ` (${problems.join("; ")})` : ""}. Give each agent's tag and skill names.`);
+      await updateStudy(companyId, study.id, (s) => ({ ...s, fitted: [...(s.fitted ?? []).filter((f) => !fitted.some((x) => x.tag === f.tag)), ...fitted] }));
+      return { text: `Set skills for ${fitted.map((f) => `${f.tag} (${f.skills.length})`).join(", ")}.${problems.length ? ` Skipped: ${problems.join("; ")}.` : ""} Now call finish_study.` };
     }
 
     if (name === "tidy_note") {

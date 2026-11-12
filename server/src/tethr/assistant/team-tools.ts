@@ -418,7 +418,8 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     const known = new Set(listSkills(ctx.companyId).map((s) => s.name));
     const missing = names.filter((n) => !known.has(n));
     if (missing.length) return { text: `update_agent: there's no learned skill called ${missing.join(", ")}. Check the names with skill_view.`, isError: true };
-    await team.update(ctx.companyId, agent.tag, { skills: names }, {});
+    // tethr (or a lead) decided: this list is the agent's whole list from now on.
+    await team.update(ctx.companyId, agent.tag, { skills: names, curated: true }, {});
     done.push(names.length ? `${agent.tag} now has ${names.join(", ")}; each task tells it to load them.` : `${agent.tag} has no skills given now (its area's still reach it).`);
   }
   // An icon is how it looks, nothing more: it changes at once, like pausing.

@@ -59,6 +59,8 @@ export function StudyCard({ run, companyId, inMainChat }: { run: TethrChatRun; c
                 : "Sage learned"
               : study.kind === "tidy"
                 ? "Memory upkeep"
+                : study.kind === "fit"
+                  ? "Skills upkeep"
                 : study.trigger === "asked"
                   ? `Asked by ${study.by}`
                   : "Sage picked this on its own"
@@ -81,7 +83,7 @@ export function StudyCard({ run, companyId, inMainChat }: { run: TethrChatRun; c
           )}
         </p>
         {study.status === "done" && study.skills.length ? <SkillList study={study} companyId={companyId} onChange={refresh} /> : null}
-        {study.status === "done" && (!study.skills.length || study.kind === "tidy") ? <p className="text-[12.5px] tethr-text-3">{outcomeWords(study)}</p> : null}
+        {study.status === "done" && (!study.skills.length || study.kind === "tidy" || study.kind === "fit") ? <p className="text-[12.5px] tethr-text-3">{outcomeWords(study)}</p> : null}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           {study.findings.length || study.questions.length ? (
             <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="inline-flex items-center gap-1 text-[12.5px] tethr-text-3 transition-colors hover:text-foreground">

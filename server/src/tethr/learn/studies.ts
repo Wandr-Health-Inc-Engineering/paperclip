@@ -47,6 +47,8 @@ export interface SkillChange {
   status: "applied" | "pending" | "refused" | "undone";
   /** The Ask-first card, when there is one. */
   outputId?: string;
+  /** Phase 28: agents Sage said the skill fits; each is given it when it's saved. */
+  forAgents?: string[];
   at: string;
 }
 
@@ -66,8 +68,11 @@ export interface NoteChange {
 export interface Study {
   id: string;
   /** learn: plan → research → apply. review: the apply room alone, checking that tethr's skills hold as the
-   * company grows. tidy: the apply room alone, merging and refreshing memory notes. */
-  kind?: "learn" | "review" | "tidy";
+   * company grows. tidy: the apply room alone, merging and refreshing memory notes. fit (phase 28): the
+   * apply room alone, deciding which skills each agent should load. */
+  kind?: "learn" | "review" | "tidy" | "fit";
+  /** A fit's decisions: each agent's skills, and why. */
+  fitted?: Array<{ tag: string; skills: string[]; why: string }>;
   /** A tidy's changes to notes. */
   tidied?: NoteChange[];
   trigger: "observed" | "asked";
