@@ -33,7 +33,7 @@ import {
   proposeAgent,
 } from "../tethr/proposals.js";
 import { driveService } from "../tethr/drive.js";
-import { CARD_COMMENT_MAX, cardCommentText, gatingService } from "../tethr/gating.js";
+import { CARD_COMMENT_MAX, CardCommentError, cardCommentFallbackNote, cardCommentText, gatingService } from "../tethr/gating.js";
 import { memoryService } from "../tethr/memory.js";
 import { notificationService } from "../tethr/notify.js";
 import { orgService } from "../tethr/org.js";
@@ -1384,17 +1384,26 @@ export function tethrRoutes(db: Db) {
     try {
       closed = await gating.commentOnOutput({ companyId, outputId: req.params.id as string, reviewer: actor.actorId, comment });
     } catch (err) {
-      // A card that's gone or already decided, or one with no chat to send it to.
-      res.status(409).json({ error: err instanceof Error ? err.message : String(err) });
+      // A card that's gone or already decided, or one with no chat to send it to. Anything else is a real error.
+      if (!(err instanceof CardCommentError)) throw err;
+      res.status(409).json({ error: err.message });
       return;
     }
-    const ids = await getAssistantRunner(db).send({
-      companyId,
-      threadId: closed.threadId,
-      text: cardCommentText(closed.output?.title ?? "", comment),
-      requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
-    });
-    res.json({ output: closed.output, ...ids });
+    // The card is closed now, so the comment must not be lost: if it can't go in as a message, it waits as a
+    // note that the chat's next turn reads.
+    try {
+      const ids = await getAssistantRunner(db).send({
+        companyId,
+        threadId: closed.threadId,
+        text: cardCommentText(closed.output?.title ?? "", comment),
+        requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
+      });
+      res.json({ output: closed.output, ...ids });
+    } catch (err) {
+      logger.warn({ err, companyId, outputId: req.params.id }, "tethr: a card comment couldn't be sent; kept as a note");
+      await chats.addNote(companyId, closed.threadId, cardCommentFallbackNote(comment));
+      res.json({ output: closed.output, routeRunId: null, threadId: closed.threadId });
+    }
   });
 
   // ---- Drive -------------------------------------------------------------------

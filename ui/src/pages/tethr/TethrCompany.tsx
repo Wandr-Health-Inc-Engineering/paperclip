@@ -65,9 +65,13 @@ export function TethrCompany() {
 
   const team = data.agents.filter((a) => !a.sandbox);
   const sage = data.agents.find((a) => a.sandbox) ?? null;
-  const leads = team.filter((a) => !a.leadTag && a.subTeam.length);
+  // A sub-agent whose lead isn't on the roster any more (removed on the Agents page) stands on its own,
+  // as it does in the chat's drawer (orderTeam).
+  const tags = new Set(team.map((a) => a.tag));
+  const onTop = (a: TethrTeamAgent) => !a.leadTag || !tags.has(a.leadTag);
+  const leads = team.filter((a) => onTop(a) && a.subTeam.length);
   const solo = team
-    .filter((a) => !a.leadTag && !a.subTeam.length)
+    .filter((a) => onTop(a) && !a.subTeam.length)
     // Who reported most recently first; paused ones last.
     .sort((a, b) => Number(a.paused) - Number(b.paused) || (b.lastReport?.at ?? "").localeCompare(a.lastReport?.at ?? ""));
   const subsOf = (lead: TethrTeamAgent) => team.filter((s) => s.leadTag === lead.tag);

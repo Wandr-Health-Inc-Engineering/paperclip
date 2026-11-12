@@ -62,11 +62,6 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
     const refusal = sandboxRefusal(member.tag, toolName, room);
     if (refusal) return preDecision("deny", refusal);
   }
-  // A playbook loaded with the Skill tool (phase 28): noted, so Sage and the Skills page see what's used.
-  if (toolName === "Skill" && !room && !ctx.privateTurn) {
-    const skill = [toolInput.skill, toolInput.name, toolInput.command].find((v): v is string => typeof v === "string" && /^[\w.:-]{1,80}$/.test(v));
-    if (skill) await recordSkillUse(ctx.companyId, { name: skill.replace(/^.*:/, ""), kind: "playbook", by: member?.tag ?? "@tethr" });
-  }
   let c = classify(toolName, toolInput, {
     workspaceDir: sealed ?? workspaceDir().dir,
     readableRoots: sealed ? [sealed] : readableRoots(),
@@ -204,6 +199,16 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
 
 export async function handlePostToolUse(db: Db, ctx: HookTokenContext, payload: Record<string, unknown>): Promise<HookReply> {
   const toolName = String(payload.tool_name ?? "");
+  // A playbook loaded with the Skill tool (phase 28): noted once it has loaded (never a call the gate
+  // refused), so Sage and the Skills page see what's used. Never Sage's own rooms or a private turn.
+  if (toolName === "Skill" && !ctx.room && !ctx.privateTurn && !responseFailed(payload.tool_response)) {
+    const input = (payload.tool_input ?? {}) as Record<string, unknown>;
+    const skill = [input.skill, input.name, input.command].find((v): v is string => typeof v === "string" && /^[\w.:-]{1,80}$/.test(v));
+    if (skill) {
+      const member = await teamService(db).byThread(ctx.companyId, ctx.threadId).catch(() => null);
+      if (!member?.sandbox) await recordSkillUse(ctx.companyId, { name: skill.replace(/^.*:/, ""), kind: "playbook", by: member?.tag ?? "@tethr" });
+    }
+  }
   if (toolName.startsWith("mcp__") || toolName === "Bash" || toolName === "WebFetch") {
     const hash = inputHash(toolName, payload.tool_input ?? {});
     // An approved call that came back with an error is NOT marked sent.

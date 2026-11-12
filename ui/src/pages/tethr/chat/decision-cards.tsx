@@ -157,9 +157,9 @@ export function ApprovalCard({ output, companyId, threadId, from }: { output: Te
           outputId={output.id}
           companyId={companyId}
           threadId={threadId}
-          onSent={() => {
+          onSent={(delivered) => {
             setReplying(false);
-            finish(`Comment sent, nothing ran: ${output.title}`);
+            finish(delivered ? `Comment sent, nothing ran: ${output.title}` : `Comment kept for tethr's next reply, nothing ran: ${output.title}`);
           }}
           onCancel={() => setReplying(false)}
         />
@@ -211,14 +211,27 @@ export function DecidedLine({ output }: { output: TethrChatOutput }) {
  * instead. Like Approve and Reject it closes the card (Mark, 2026-11-11), and
  * nothing it asked for runs; the comment goes to the chat that asked, which can
  * ask again with the change. */
-function CardReply({ outputId, companyId, threadId, onSent, onCancel }: { outputId: string; companyId: string; threadId: string; onSent: () => void; onCancel: () => void }) {
+function CardReply({
+  outputId,
+  companyId,
+  threadId,
+  onSent,
+  onCancel,
+}: {
+  outputId: string;
+  companyId: string;
+  threadId: string;
+  /** delivered: false when the comment waits as a note for tethr's next turn (it couldn't go in as a message). */
+  onSent: (delivered: boolean) => void;
+  onCancel: () => void;
+}) {
   const queryClient = useQueryClient();
   const send = useMutation({
     mutationFn: (message: string) => tethrApi.commentOnOutput(companyId, outputId, message),
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, threadId) });
       queryClient.invalidateQueries({ queryKey: tethrKeys.chats(companyId) });
-      onSent();
+      onSent(!!result.routeRunId);
     },
   });
   return (

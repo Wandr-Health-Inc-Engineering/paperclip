@@ -10,6 +10,35 @@ import { desktopBridge } from "./DesktopTerminalButton";
 // stops a chat turn or study that's running.
 
 const RESTART_CONFIRM = "Restart the tethr server? Anything running now (a chat turn, a study) stops, and tethr is back in about 20 seconds.";
+const RESTART_UNSUPPORTED = "This copy of the app can't restart tethr yet. Quit it and open it again, then try once more.";
+/** How long to wait for the app to say it's restarting. */
+const RESTART_ANSWER_MS = 4000;
+
+/** Resolves true when the app says it's restarting (a `tethr-app` window event), false after `ms`. */
+function restartAnswer(ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const onAnswer = (event: Event) => {
+      if (!(event as CustomEvent<{ restarting?: boolean }>).detail?.restarting) return;
+      done(true);
+    };
+    const timer = window.setTimeout(() => done(false), ms);
+    function done(answered: boolean) {
+      window.clearTimeout(timer);
+      window.removeEventListener("tethr-app", onAnswer);
+      resolve(answered);
+    }
+    window.addEventListener("tethr-app", onAnswer);
+  });
+}
+
+/** Does the server still answer? (Unanswered = a restart is under way.) */
+async function serverAnswers(): Promise<boolean> {
+  try {
+    return (await fetch("/api/health", { cache: "no-store" })).ok;
+  } catch {
+    return false;
+  }
+}
 
 /** Ask a service worker for the newest files first (best effort, never more than a second). */
 async function freshWorker(): Promise<void> {
@@ -21,7 +50,7 @@ async function freshWorker(): Promise<void> {
   }
 }
 
-export function RefreshButton({ className }: { className?: string }) {
+export function RefreshButton({ className, restartAnswerMs = RESTART_ANSWER_MS }: { className?: string; restartAnswerMs?: number }) {
   const [bridge] = useState(desktopBridge);
   const [busy, setBusy] = useState(false);
   const label = bridge ? "Reload tethr (⌥-click restarts the server)" : "Reload tethr";
@@ -31,8 +60,15 @@ export function RefreshButton({ className }: { className?: string }) {
     if (event.altKey && bridge) {
       if (!window.confirm(RESTART_CONFIRM)) return;
       setBusy(true);
-      // The app stops and starts the server; its window shows "starting" and comes back on its own.
+      // The app answers, then stops and starts the server; its window shows "starting" and comes back on its own.
+      const answered = restartAnswer(restartAnswerMs);
       bridge.postMessage({ app: "restart" });
+      if (await answered) return;
+      // No answer and the server still up: an app built before it could restart (it learns when reopened).
+      if (await serverAnswers()) {
+        setBusy(false);
+        window.alert(RESTART_UNSUPPORTED);
+      }
       return;
     }
     setBusy(true);

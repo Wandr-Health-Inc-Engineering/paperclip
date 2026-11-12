@@ -630,8 +630,12 @@ export function agentRollupText(agent: AgentIdentity, task: { identifier?: strin
 }
 
 const SLACK_SUMMARY_RE = /^\s*\**slack summary:?\**:?\s*(.+)$/im;
-/** A line that's only "Report:" (or "**Report**", "## Report"): the report starts after it. */
-const REPORT_HEADING_RE = /^\s*(?:#{1,3}\s*)?\**report:?\**:?\s*$/gim;
+/**
+ * Where a report starts: a line that's only "Report:" (or "**Report**", "## Report"), or a line
+ * that opens with "Report:" and goes on with the report itself ("Report: Found 3 clinics…").
+ * Either way the report is what follows the label.
+ */
+const REPORT_HEADING_RE = /^[ \t]*(?:#{1,3}[ \t]*)?\**report(?:\**[ \t]*:\**[ \t]*|\**[ \t]*$)/gim;
 
 /** Pull the agent's "Slack summary:" line out of its report. */
 export function splitSlackSummary(text: string): { body: string; summary: string | null } {

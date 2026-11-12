@@ -41,14 +41,20 @@ export function hiddenCard(run: Pick<TethrChatRun, "id" | "dismissed">): boolean
 
 /** Folded or not, keyed by the card's newest run (a report joining a folded group opens it again). */
 function useCollapsed(companyId: string, key: string): [boolean, () => void] {
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(companyId).includes(key));
-  const toggle = () =>
-    setCollapsed((was) => {
-      const keys = readCollapsed(companyId).filter((k) => k !== key);
-      writeCollapsed(companyId, was ? keys : [...keys, key]);
-      return !was;
-    });
-  return [collapsed, toggle];
+  const [state, setState] = useState(() => ({ key, collapsed: readCollapsed(companyId).includes(key) }));
+  // The card stays mounted when a report joins its group, so a new newest run is read again here
+  // (it was never folded, so the group opens for it).
+  let current = state;
+  if (state.key !== key) {
+    current = { key, collapsed: readCollapsed(companyId).includes(key) };
+    setState(current);
+  }
+  const toggle = () => {
+    const keys = readCollapsed(companyId).filter((k) => k !== key);
+    writeCollapsed(companyId, current.collapsed ? keys : [...keys, key]);
+    setState({ key, collapsed: !current.collapsed });
+  };
+  return [current.collapsed, toggle];
 }
 
 function useDismiss(companyId: string, runs: Pick<TethrChatRun, "id" | "threadId">[]) {
@@ -62,18 +68,30 @@ function useDismiss(companyId: string, runs: Pick<TethrChatRun, "id" | "threadId
       );
     }
   };
+  /** This page's own record (the Undo line) and the cached runs, together. */
+  const remember = (dismissed: boolean) => {
+    for (const r of runs) {
+      if (dismissed) dismissedHere.add(r.id);
+      else dismissedHere.delete(r.id);
+    }
+    mark(dismissed);
+  };
   return useMutation({
     mutationFn: async (dismissed: boolean) => {
-      for (const r of runs) await tethrApi.dismissCard(companyId, r.id, dismissed);
-    },
-    onMutate: (dismissed) => {
-      for (const r of runs) {
-        if (dismissed) dismissedHere.add(r.id);
-        else dismissedHere.delete(r.id);
+      // All or nothing: if one run of a group fails, the ones that went through are put back.
+      const done: string[] = [];
+      try {
+        for (const r of runs) {
+          await tethrApi.dismissCard(companyId, r.id, dismissed);
+          done.push(r.id);
+        }
+      } catch (err) {
+        await Promise.allSettled(done.map((id) => tethrApi.dismissCard(companyId, id, !dismissed)));
+        throw err;
       }
-      mark(dismissed);
     },
-    onError: (_e, dismissed) => mark(!dismissed),
+    onMutate: (dismissed) => remember(dismissed),
+    onError: (_e, dismissed) => remember(!dismissed),
     onSettled: () => {
       for (const t of threads) void queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, t) });
     },

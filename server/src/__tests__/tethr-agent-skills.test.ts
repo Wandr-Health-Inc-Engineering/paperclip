@@ -170,7 +170,7 @@ describePg("Sage gives agents skills, and tethr oversees it", () => {
     // tethr gives it another at once (no card); an unknown name is refused.
     const ctx = { workspaceDir: path.join(dir, "workspace"), db, companyId, threadId: companyId };
     const given = await runTethrTool("update_agent", { agent: agent.tag, skills: ["landing-page-trust", "telehealth-search-campaign-structure"] }, ctx);
-    expect(given.text).toContain(`${agent.tag} now has landing-page-trust, telehealth-search-campaign-structure`);
+    expect(given.text).toContain(`${agent.tag} now loads landing-page-trust, telehealth-search-campaign-structure`);
     // tethr decided: that list is now its whole list (no word-matching on top).
     expect((await team.get(companyId, agent.tag))!.skills.map((s) => [s.name, s.given])).toEqual([
       ["landing-page-trust", true],
@@ -282,11 +282,71 @@ describePg("Sage gives agents skills, and tethr oversees it", () => {
     const ctx = { workspaceDir: path.join(dir, "workspace"), db, companyId, threadId: companyId, studyId: fit.id, room: "apply" };
     const res = await runTethrTool("fit_skills", { agents: [{ tag: "@ad-writer", skills: ["search-ad-headlines", "no-such-skill"], why: "It writes the ads." }, { tag: "@nobody", skills: [] }] }, ctx as never);
     expect(res.text).toContain("Set skills for @ad-writer (1)");
-    expect(res.text).toContain("Skipped: no agent @nobody");
+    expect(res.text).toContain("@ad-writer: no skill called no-such-skill");
+    expect(res.text).toContain("no agent @nobody");
     const writer = (await team.get(companyId, "@ad-writer"))!;
     expect(writer.skills.map((s) => [s.name, s.given])).toEqual([["search-ad-headlines", true]]);
     // Outside a fit, fit_skills does nothing.
     const notFit = await runTethrTool("fit_skills", { agents: [{ tag: "@ad-writer", skills: [] }] }, { ...ctx, studyId: undefined } as never);
     expect(notFit.isError).toBe(true);
+  });
+
+  // Code review, 2026-11-11: upkeep used Sage's pace, and a failed fit tried again on every run.
+  it("upkeep never takes Sage's daily learning, and a fit that failed waits a day", async () => {
+    const { studiesStore } = await import("../tethr/learn/studies.ts");
+    const { fitDue, studyAllowed } = await import("../tethr/learn/study.ts");
+    const { learningStore } = await import("../tethr/learn/store.ts");
+    await studiesStore.update(companyId, () => ({ studies: [] }));
+    await learningStore.update(companyId, (s) => ({ ...s, pace: { preset: "light" }, fitKey: "changed-since", fittedAt: undefined, fitTriedAt: undefined }));
+    const upkeep = (kind: "fit" | "tidy") => ({
+      id: crypto.randomUUID(), kind, trigger: "observed", by: "@sage", asked: null, status: "failed", depth: "quick", topic: kind, why: null, area: null,
+      questions: [], baseline: null, findings: [], researchSummary: null, verdicts: [], summary: null, skills: [], reason: "it failed", runs: {},
+      cardRunId: null, mainCardRunId: null, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
+    });
+    await studiesStore.update(companyId, (s) => ({ ...s, studies: [upkeep("fit") as never, upkeep("tidy") as never] }));
+    // Light pace is one study a day: a fit and a tidy today still leave it.
+    expect(studyAllowed(companyId, "observed")).toBeNull();
+    // The team changed, so a fit is due; once one was tried (even one that failed), not again for a day.
+    expect(await fitDue(db, companyId)).toBe(true);
+    await learningStore.update(companyId, (s) => ({ ...s, fitTriedAt: new Date().toISOString() }));
+    expect(await fitDue(db, companyId)).toBe(false);
+    expect(await fitDue(db, companyId, new Date(Date.now() + 25 * 3_600_000))).toBe(true);
+  });
+
+  it("update_agent applies whole or not at all, skills: null brings back the match, and a newer gift always reaches the agent", async () => {
+    const { teamService, GIVEN_SKILLS_MAX } = await import("../tethr/team.ts");
+    const { saveSkill } = await import("../tethr/hermes/memory-layer.ts");
+    const { runTethrTool } = await import("../tethr/assistant/tethr-tools.ts");
+    const team = teamService(db);
+    const ctx = { workspaceDir: path.join(dir, "workspace"), db, companyId, threadId: companyId };
+    const agent = (await team.get(companyId, "@paid-ads"))!;
+    expect(agent.paused).toBe(false);
+    const before = agent.skills.map((s) => s.name);
+
+    // A bad field: nothing applies, not the pause or the skills that came with it.
+    const bad = await runTethrTool("update_agent", { agent: agent.tag, pause: true, skills: [], title: "x" }, ctx);
+    expect(bad.isError).toBe(true);
+    const unchanged = (await team.get(companyId, agent.tag))!;
+    expect(unchanged.paused).toBe(false);
+    expect(unchanged.skills.map((s) => s.name)).toEqual(before);
+
+    // An empty list means none at all, and says so; null goes back to the automatic match.
+    const none = await runTethrTool("update_agent", { agent: agent.tag, skills: [] }, ctx);
+    expect(none.text).toContain("not even ones that fit its job");
+    expect((await team.get(companyId, agent.tag))!.skills).toEqual([]);
+    const back = await runTethrTool("update_agent", { agent: agent.tag, skills: null }, ctx);
+    expect(back.text).toContain("back to the automatic match");
+    expect((await team.get(companyId, agent.tag))!.skills.some((s) => !s.given)).toBe(true);
+
+    // At the limit, the newest skill given (a study for this agent) still reaches it; the oldest goes.
+    const names = Array.from({ length: GIVEN_SKILLS_MAX + 1 }, (_, i) => `gift-${i}`);
+    for (const name of names) await saveSkill(companyId, { name, description: `Gift ${name}`, body: "# Steps\n\n1. Do the thing well." });
+    await runTethrTool("update_agent", { agent: agent.tag, skills: names.slice(0, GIVEN_SKILLS_MAX) }, ctx);
+    expect((await runTethrTool("update_agent", { agent: agent.tag, skills: names }, ctx)).isError).toBe(true);
+    await team.giveSkill(companyId, agent.tag, names[GIVEN_SKILLS_MAX]!);
+    const told = (await team.get(companyId, agent.tag))!.skills.map((s) => s.name);
+    expect(told).toContain(names[GIVEN_SKILLS_MAX]);
+    expect(told).not.toContain(names[0]);
+    expect(told).toHaveLength(GIVEN_SKILLS_MAX);
   });
 });

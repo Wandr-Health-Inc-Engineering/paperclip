@@ -133,7 +133,7 @@ function plainWords(markdown: string): string {
  * told to make it the result and what they need). Cut at a word with "…" when long.
  */
 export function reportLead(markdown: string | null | undefined): string {
-  // Some agents write "Report: …" on the same line; the label isn't part of what they did.
+  // Reports saved before the server learned the inline "Report: …" form still start with the label.
   const text = plainWords(markdown ?? "").replace(/^report\s*:\s*/i, "");
   if (!text) return "";
   const end = text.search(/[.!?](\s|$)/);

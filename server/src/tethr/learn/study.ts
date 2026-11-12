@@ -68,13 +68,19 @@ function startOfDay(now: Date): Date {
 
 /** May the learner start another study today? Asked-for studies count only against the ceiling. */
 export function studyAllowed(companyId: string, trigger: Study["trigger"], now = new Date()): string | null {
-  const today = studiesSince(companyId, startOfDay(now));
+  // Upkeep (a tidy or a fit) isn't learning: it never takes a slot from the pace or the ceiling.
+  const today = studiesSince(companyId, startOfDay(now)).filter((s) => !isUpkeep(s));
   if (today.length >= STUDY_CEILING) return `Sage has done ${STUDY_CEILING} studies today, the most a day.`;
   if (trigger === "observed") {
     const cap = paceSchedule(learningStore.get(companyId).pace).cap;
     if (today.filter((s) => s.trigger === "observed").length >= cap) return `Sage already did ${cap} on its own today (its pace).`;
   }
   return null;
+}
+
+/** A tidy or a fit: upkeep Sage does on its scheduled run, not a study it chose. */
+export function isUpkeep(study: Pick<Study, "kind">): boolean {
+  return study.kind === "tidy" || study.kind === "fit";
 }
 
 /** May an observed study go deep this time (the pace decides)? */
@@ -264,6 +270,8 @@ async function runReview(db: Db, companyId: string, sage: TeamAgent, study: Stud
 
 /** A tidy: the apply room alone with tethr's notes, merging, refreshing and retiring them. */
 async function runTidy(db: Db, companyId: string, sage: TeamAgent, study: Study): Promise<void> {
+  // Noted first: a tidy that fails or is stopped waits a day, not until the next scheduled run.
+  await learningStore.update(companyId, (s) => ({ ...s, tidyTriedAt: new Date().toISOString() }));
   const { notesService } = await import("../memory/notes.js");
   const notes = [...(await notesService(db).list(companyId, { where: "core", limit: 200 })), ...(await notesService(db).list(companyId, { where: "kept", limit: TIDY_NOTES }))];
   if (notes.length < 2) return void (await finishStudy(db, companyId, study.id, "nothing", "There's too little in memory to tidy yet."));
@@ -287,6 +295,8 @@ async function runTidy(db: Db, companyId: string, sage: TeamAgent, study: Study)
  * (fit_skills); that list becomes the agent's whole list, so no word-matching guess sits on top.
  */
 async function runFit(db: Db, companyId: string, sage: TeamAgent, study: Study): Promise<void> {
+  // Noted first: a fit that fails or is stopped waits a day, not until the next scheduled run.
+  await learningStore.update(companyId, (s) => ({ ...s, fitTriedAt: new Date().toISOString() }));
   const { listing, key, agents, skills } = await fitContext(db, companyId);
   if (!agents || !skills) return void (await finishStudy(db, companyId, study.id, "nothing", !agents ? "There are no working agents to match skills to." : "There are no learned skills to match yet."));
   await setStatus(companyId, study.id, "applying");
@@ -324,7 +334,9 @@ export async function fitContext(db: Db, companyId: string): Promise<{ listing: 
 /** Is a fit due? When the team or the skills changed since the last one, at most once a day, Sage on. */
 export async function fitDue(db: Db, companyId: string, now = new Date()): Promise<boolean> {
   const state = learningStore.get(companyId);
-  if (state.fittedAt && now.getTime() - Date.parse(state.fittedAt) < DAY) return false;
+  // At most one try a day, whether it worked or not.
+  const tried = state.fitTriedAt ?? state.fittedAt;
+  if (tried && now.getTime() - Date.parse(tried) < DAY) return false;
   if (listStudies(companyId).some((s) => s.kind === "fit" && ACTIVE_STUDY.has(s.status))) return false;
   const { key, agents, skills } = await fitContext(db, companyId);
   return agents > 0 && skills > 0 && key !== state.fitKey;
@@ -347,8 +359,10 @@ async function updateMemoryTidiedAt(companyId: string): Promise<void> {
 
 /** Is a weekly tidy due (Sage on, a week since the last, enough notes to be worth it)? */
 export async function tidyDue(db: Db, companyId: string, now = new Date()): Promise<boolean> {
-  const last = learningStore.get(companyId).tidiedAt;
+  const { tidiedAt: last, tidyTriedAt: tried } = learningStore.get(companyId);
   if (last && now.getTime() - Date.parse(last) < 7 * DAY) return false;
+  // One that failed or was stopped tries again a day later.
+  if (tried && now.getTime() - Date.parse(tried) < DAY) return false;
   if (listStudies(companyId).some((s) => s.kind === "tidy" && ACTIVE_STUDY.has(s.status))) return false;
   const { notesService } = await import("../memory/notes.js");
   const counts = await notesService(db).counts(companyId);

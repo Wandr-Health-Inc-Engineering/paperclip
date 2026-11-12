@@ -30,7 +30,7 @@ import {
   validateSchedule,
 } from "./team-spec.js";
 import { DAY } from "./time.js";
-import { installedPlaybooks, playbooksForJob, skillsForJob, type AgentSkill } from "./growth-map/playbooks.js";
+import { AGENT_SKILLS_MAX, installedPlaybooks, playbooksForJob, skillsForJob, type AgentSkill } from "./growth-map/playbooks.js";
 import { inheritedSettings, settingsForTools, settingsLines, widensSettings, widensSpending, type AgentSettings } from "./agent-settings.js";
 
 // Phase 23: tethr's team. An agent on the team is a real Paperclip agent (a
@@ -185,12 +185,14 @@ export interface TeamPatch {
   icon?: string;
   /** Phase 28: the whole list of learned skills given to it (replaces the old list). */
   skills?: string[];
-  /** With `skills`: the team decided this list (Sage's fit review, or tethr), so it's the whole list. */
+  /** With `skills`: true = the team decided this list (Sage's fit review, or tethr), so it's the whole
+   * list; false = back to the automatic match by its job. */
   curated?: boolean;
 }
 
-/** The most learned skills that can be given to one agent. */
-export const GIVEN_SKILLS_MAX = 12;
+/** The most learned skills that can be given to one agent: the same as an agent is ever told about, so a
+ * given skill can't be stored and then cut. */
+export const GIVEN_SKILLS_MAX = AGENT_SKILLS_MAX;
 
 /** A list of skill names to give an agent, checked for shape (whether each exists is checked by the caller). */
 export function validateSkillNames(raw: unknown): string[] {
@@ -624,6 +626,9 @@ export function teamService(db: Db) {
     if (patch.curated) {
       config.skillsCurated = true;
       config.skillsReviewedAt = new Date().toISOString();
+    } else if (patch.curated === false) {
+      // Merged into the stored config, so it's written as false (leaving it out would keep the old true).
+      config.skillsCurated = false;
     }
     // A need that stays keeps what's known about it; one that's dropped no longer holds the agent.
     if (patch.needs !== undefined) {
@@ -834,8 +839,8 @@ export function teamService(db: Db) {
   async function giveSkill(companyId: string, tag: string, name: string): Promise<TeamAgent | null> {
     const agent = await get(companyId, tag);
     if (!agent) return null;
-    const config = (await db.select({ c: agents.adapterConfig }).from(agents).where(eq(agents.id, agent.agentId)).limit(1))[0]?.c as Partial<TeamConfig> | undefined;
-    const given = Array.isArray(config?.skills) ? config!.skills : [];
+    // The given skills that still exist (a deleted one holds no place), newest gift last.
+    const given = agent.skills.filter((s) => s.given).map((s) => s.name);
     if (given.includes(name)) return agent;
     // The newest gift stays; the oldest falls off past the limit.
     return update(companyId, agent.tag, { skills: [...given, name].slice(-GIVEN_SKILLS_MAX) }, {});

@@ -28,9 +28,13 @@ export interface LearningState {
   watchedAt?: string;
   /** When it last tidied memory (a weekly tidy). */
   tidiedAt?: string;
+  /** When it last started a tidy, even one that failed (a failed tidy waits a day). */
+  tidyTriedAt?: string;
   /** Phase 28: when Sage last matched skills to agents, and what the team and skills looked like then. */
   fittedAt?: string;
   fitKey?: string;
+  /** When it last started a fit, even one that failed (a failed fit waits a day). */
+  fitTriedAt?: string;
   /** Topics a person or tethr queued for the learner, oldest first. */
   queue?: Array<{ topic: string; by: string; at: string }>;
   /** By web domain. */

@@ -18,7 +18,7 @@ import {
 } from "../learn/study.js";
 import { noteRefusal, notesService } from "../memory/notes.js";
 import { injectionReason, medicalClaimReason, needsPersonReason } from "../screen.js";
-import { teamService } from "../team.js";
+import { GIVEN_SKILLS_MAX, teamService } from "../team.js";
 import type { SandboxRoom } from "./sandbox.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
@@ -353,7 +353,12 @@ export async function runStudyTool(name: string, a: Record<string, unknown>, ctx
           problems.push(`no agent ${String(row.tag ?? "?")}`);
           continue;
         }
-        const names = [...new Set((Array.isArray(row.skills) ? row.skills : []).map((s) => String(s).trim()))].filter((n) => known.has(n)).slice(0, 12);
+        const asked = [...new Set((Array.isArray(row.skills) ? row.skills : []).map((s) => String(s).trim()).filter(Boolean))];
+        const unknown = asked.filter((n) => !known.has(n));
+        if (unknown.length) problems.push(`${agent.tag}: no skill called ${unknown.join(", ")}`);
+        const names = asked.filter((n) => known.has(n));
+        if (names.length > GIVEN_SKILLS_MAX) problems.push(`${agent.tag}: kept the first ${GIVEN_SKILLS_MAX} of ${names.length}`);
+        names.splice(GIVEN_SKILLS_MAX);
         await teamService(db).update(companyId, agent.tag, { skills: names, curated: true }, {});
         fitted.push({ tag: agent.tag, skills: names, why: oneLine(row.why, 200) });
       }

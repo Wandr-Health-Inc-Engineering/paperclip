@@ -14,13 +14,14 @@ describe("the refresh icon beside the version", () => {
   const realLocation = window.location;
   const realAgent = navigator.userAgent;
 
-  const render = () => {
+  const render = (restartAnswerMs?: number) => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
-    act(() => root!.render(<RefreshButton />));
+    act(() => root!.render(<RefreshButton restartAnswerMs={restartAnswerMs} />));
     return host.querySelector("button")!;
   };
+  const answerRestart = () => window.dispatchEvent(new CustomEvent("tethr-app", { detail: { restarting: true } }));
 
   afterEach(() => {
     act(() => root?.unmount());
@@ -44,9 +45,11 @@ describe("the refresh icon beside the version", () => {
   it("in the desktop app, Option-click restarts the server after a confirm; a plain click still reloads", async () => {
     Object.defineProperty(window, "location", { value: { ...realLocation, reload }, configurable: true });
     Object.defineProperty(navigator, "userAgent", { value: `${realAgent} TethrDesktop/1.0`, configurable: true });
-    const postMessage = vi.fn();
+    // The app answers that it's restarting, as the current launcher does.
+    const postMessage = vi.fn(() => answerRestart());
     (window as unknown as { webkit: unknown }).webkit = { messageHandlers: { tethrApp: { postMessage } } };
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
     const button = render();
     expect(button.getAttribute("aria-label")).toBe("Reload tethr (⌥-click restarts the server)");
 
@@ -57,5 +60,25 @@ describe("the refresh icon beside the version", () => {
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(postMessage).toHaveBeenCalledWith({ app: "restart" });
     expect(reload).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+    // It keeps spinning: the app's window takes over while tethr restarts.
+    expect(button.disabled).toBe(true);
+  });
+
+  it("an app that doesn't answer (built before restarts) gets a plain-words note, and the icon works again", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: `${realAgent} TethrDesktop/1.0`, configurable: true });
+    const postMessage = vi.fn();
+    (window as unknown as { webkit: unknown }).webkit = { messageHandlers: { tethrApp: { postMessage } } };
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
+    const button = render(20);
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true }));
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    expect(postMessage).toHaveBeenCalledWith({ app: "restart" });
+    expect(alert).toHaveBeenCalledWith(expect.stringContaining("Quit it and open it again"));
+    expect(button.disabled).toBe(false);
   });
 });

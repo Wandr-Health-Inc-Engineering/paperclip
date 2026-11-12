@@ -22,7 +22,7 @@ import {
   validateTeamSpec,
   type TeamAgentSpec,
 } from "../team-spec.js";
-import { describePatch, raisesLimits, teamConnectorLabels, teamService, validateSkillNames, validateTeamPatch, widensAutonomy, type TeamAgent, type TeamPatch } from "../team.js";
+import { describePatch, GIVEN_SKILLS_MAX, raisesLimits, teamConnectorLabels, teamService, validateSkillNames, validateTeamPatch, widensAutonomy, type TeamAgent, type TeamPatch } from "../team.js";
 import { AgentSettingsError, parseAgentSettings } from "../agent-settings.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
@@ -159,9 +159,9 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
         pause: { type: "boolean", description: "true pauses it now; false resumes it." },
         icon: { type: "string", enum: TEAM_ICON_CHOICES, description: "A new icon that fits its job better. Changes at once, no approval." },
         skills: {
-          type: "array",
+          type: ["array", "null"],
           items: { type: "string" },
-          description: "The whole list of learned skills (by name, as skill_view shows them) to give it: each task tells it to load them. Changes at once, no approval. Skills on its job's growth area reach it anyway.",
+          description: `The whole list of learned skills (by name, as skill_view shows them, at most ${GIVEN_SKILLS_MAX}) it loads: each task tells it to load them. It replaces the automatic match by its job, so an empty list means none at all; null goes back to the automatic match. Changes at once, no approval.`,
         },
         title: { type: "string" },
         mission: { type: "string" },
@@ -406,30 +406,18 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   if (!agent) return { text: `update_agent: there's no agent ${String(args.agent ?? "")} you can change. Check team_list.`, isError: true };
   const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, ...fields } = args;
   const why = typeof rawWhy === "string" ? rawWhy.trim().slice(0, 600) : "";
-  const done: string[] = [];
-  if (pause === true && !agent.paused) {
-    await team.setPaused(ctx.companyId, agent.tag, true, {});
-    done.push(`Paused ${agent.tag}: no scheduled or assigned runs until it's resumed.`);
-  }
-  // Skills are knowledge, not new powers: given at once, like pausing.
-  if (rawSkills !== undefined) {
-    const names = validateSkillNames(rawSkills);
+  // Check everything first, so a bad field never leaves half the change applied.
+  // Skills: undefined = untouched, null = back to the automatic match, a list = its whole list.
+  let skillNames: string[] | null | undefined;
+  if (rawSkills === null) skillNames = null;
+  else if (rawSkills !== undefined) {
+    skillNames = validateSkillNames(rawSkills);
     const { listSkills } = await import("../hermes/memory-layer.js");
     const known = new Set(listSkills(ctx.companyId).map((s) => s.name));
-    const missing = names.filter((n) => !known.has(n));
+    const missing = skillNames.filter((n) => !known.has(n));
     if (missing.length) return { text: `update_agent: there's no learned skill called ${missing.join(", ")}. Check the names with skill_view.`, isError: true };
-    // tethr (or a lead) decided: this list is the agent's whole list from now on.
-    await team.update(ctx.companyId, agent.tag, { skills: names, curated: true }, {});
-    done.push(names.length ? `${agent.tag} now has ${names.join(", ")}; each task tells it to load them.` : `${agent.tag} has no skills given now (its area's still reach it).`);
   }
-  // An icon is how it looks, nothing more: it changes at once, like pausing.
-  if (rawIcon !== undefined) {
-    const icon = validateIcon(rawIcon);
-    if (icon !== agent.icon) {
-      await team.update(ctx.companyId, agent.tag, { icon }, {});
-      done.push(`${agent.tag}'s icon is now ${icon}.`);
-    }
-  }
+  const icon = rawIcon !== undefined ? validateIcon(rawIcon) : undefined;
   const { settings: rawSettings, ...plainFields } = fields;
   const patch: TeamPatch = validateTeamPatch(plainFields, ctx.companyId);
   if (rawSettings !== undefined) {
@@ -444,6 +432,29 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   if (caller.kind === "lead" && patch.connectors) {
     const extra = patch.connectors.filter((c) => !caller.agent.connectors.includes(c));
     if (extra.length) return { text: `update_agent: a sub-agent can only use tools you have; you don't have ${extra.join(", ")}.`, isError: true };
+  }
+
+  // What applies at once: pausing, skills (knowledge, not new powers) and an icon (only how it looks).
+  const done: string[] = [];
+  if (pause === true && !agent.paused) {
+    await team.setPaused(ctx.companyId, agent.tag, true, {});
+    done.push(`Paused ${agent.tag}: no scheduled or assigned runs until it's resumed.`);
+  }
+  if (skillNames === null) {
+    await team.update(ctx.companyId, agent.tag, { skills: [], curated: false }, {});
+    done.push(`${agent.tag} is back to the automatic match: the learned skills that fit its job reach it.`);
+  } else if (skillNames) {
+    // tethr (or a lead) decided: this list is the agent's whole list from now on.
+    await team.update(ctx.companyId, agent.tag, { skills: skillNames, curated: true }, {});
+    done.push(
+      skillNames.length
+        ? `${agent.tag} now loads ${skillNames.join(", ")}; each task tells it to. That's its whole list, with no automatic match on top.`
+        : `${agent.tag} has no learned skills now, not even ones that fit its job; skills: null goes back to the automatic match.`,
+    );
+  }
+  if (icon !== undefined && icon !== agent.icon) {
+    await team.update(ctx.companyId, agent.tag, { icon }, {});
+    done.push(`${agent.tag}'s icon is now ${icon}.`);
   }
   const resume = pause === false && agent.paused;
   if (!Object.keys(patch).length && !resume) {

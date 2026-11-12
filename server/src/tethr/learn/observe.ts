@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { issues, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { splitAttachments } from "../assistant/attachments.js";
@@ -63,26 +63,40 @@ export async function teamDigest(db: Db, companyId: string, since: Date): Promis
   if (!team.length) return [];
   const lines: string[] = [];
   const questions = questionStore.get(companyId).questions ?? [];
-  for (const a of team) {
-    const tasks = await db
-      .select({ title: issues.title, status: issues.status })
+  const agentIds = team.map((a) => a.agentId);
+  // Three queries for the whole team, side by side (not three per agent, one after another).
+  const [taskRows, runRows, declinedRows] = await Promise.all([
+    db
+      .select({ agentId: issues.assigneeAgentId, title: issues.title, status: issues.status })
       .from(issues)
-      .where(and(eq(issues.companyId, companyId), eq(issues.assigneeAgentId, a.agentId), gte(issues.updatedAt, since)))
-      .limit(40);
+      .where(and(eq(issues.companyId, companyId), inArray(issues.assigneeAgentId, agentIds), gte(issues.updatedAt, since)))
+      .orderBy(desc(issues.updatedAt))
+      .limit(40 * team.length),
+    // Failed turns and steps the approval gate blocked, counted in the database (no hops loaded).
+    db
+      .select({
+        threadId: tethrRouteRuns.threadId,
+        failed: sql<number>`count(*) filter (where ${tethrRouteRuns.status} = 'failed')`.mapWith(Number),
+        blocked: sql<number>`coalesce(sum((select count(*) from jsonb_array_elements(${tethrRouteRuns.hops}) h where h->>'status' = 'blocked')), 0)`.mapWith(Number),
+      })
+      .from(tethrRouteRuns)
+      .where(and(eq(tethrRouteRuns.companyId, companyId), inArray(tethrRouteRuns.threadId, team.map((a) => a.threadId)), gte(tethrRouteRuns.createdAt, since)))
+      .groupBy(tethrRouteRuns.threadId),
+    db
+      .select({ agentId: tethrOutputs.agentId, title: tethrOutputs.title })
+      .from(tethrOutputs)
+      .where(and(eq(tethrOutputs.companyId, companyId), inArray(tethrOutputs.agentId, agentIds), inArray(tethrOutputs.status, ["rejected", "changes_requested"]), gte(tethrOutputs.updatedAt, since)))
+      .orderBy(desc(tethrOutputs.updatedAt))
+      .limit(10 * team.length),
+  ]);
+  for (const a of team) {
+    const tasks = taskRows.filter((t) => t.agentId === a.agentId).slice(0, 40);
     const done = tasks.filter((t) => t.status === "done").length;
     const stuck = tasks.filter((t) => t.status === "blocked" || t.status === "cancelled");
-    const runs = await db
-      .select({ status: tethrRouteRuns.status, hops: tethrRouteRuns.hops })
-      .from(tethrRouteRuns)
-      .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.threadId, a.threadId), gte(tethrRouteRuns.createdAt, since)))
-      .limit(100);
-    const failed = runs.filter((r) => r.status === "failed").length;
-    const blockedSteps = runs.flatMap((r) => (r.hops ?? []).filter((h) => h.status === "blocked")).length;
-    const declined = await db
-      .select({ title: tethrOutputs.title })
-      .from(tethrOutputs)
-      .where(and(eq(tethrOutputs.companyId, companyId), eq(tethrOutputs.agentId, a.agentId), inArray(tethrOutputs.status, ["rejected", "changes_requested"]), gte(tethrOutputs.updatedAt, since)))
-      .limit(10);
+    const runs = runRows.find((r) => r.threadId === a.threadId);
+    const failed = runs?.failed ?? 0;
+    const blockedSteps = runs?.blocked ?? 0;
+    const declined = declinedRows.filter((d) => d.agentId === a.agentId);
     const asked = questions.filter((q) => q.agentTag === a.tag && Date.parse(q.askedAt) >= since.getTime());
     const loaded = loadedBy(companyId, a.tag, since);
     const struggles = [

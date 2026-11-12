@@ -445,6 +445,7 @@ export function gatingService(db: Db) {
   async function commentOnOutput(input: { companyId: string; outputId: string; reviewer: string; comment: string }) {
     const output = await getOutput(input.companyId, input.outputId);
     if (!output) throw new CardCommentError("That card isn't there anymore.");
+    if (!output.approvalId || !["gated", "changes_requested"].includes(output.status)) throw new CardCommentError("That card was already decided.");
     const threadId = await threadOfCard(output);
     if (!threadId) throw new CardCommentError("This card has no chat to comment in. Approve or reject it.");
     const decided = await decide({ companyId: input.companyId, outputId: input.outputId, decision: "reject", reviewer: input.reviewer, note: input.comment, via: "comment" });
@@ -1067,6 +1068,11 @@ export class CardCommentError extends Error {}
 
 /** The longest comment a card takes. */
 export const CARD_COMMENT_MAX = 4000;
+
+/** The comment as a note, when it couldn't be sent as a message: the chat's next turn still reads it. */
+export function cardCommentFallbackNote(comment: string): string {
+  return `The person's comment on that card (it couldn't be sent as a message): ${comment}`;
+}
 
 /** What the card's chat hears with the comment: the card is closed and nothing ran. */
 export function cardClosedByCommentNote(title: string): string {

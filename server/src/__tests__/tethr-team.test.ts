@@ -26,6 +26,7 @@ import {
   agentToolRefusal,
   joinedText,
   nextRunWords,
+  hasReportHeading,
   reportBody,
   scheduleShort,
   scheduleWords,
@@ -129,7 +130,12 @@ describe("tethr team — the spec, in words", () => {
     expect(reportBody("Notes.\n\n**Report:**\n\nAll quiet.")).toBe("All quiet.");
     expect(reportBody("## Report\nDone.")).toBe("Done.");
     expect(reportBody("Just the answer.")).toBe("Just the answer.");
-    expect(reportBody("Report: inline text stays whole.")).toBe("Report: inline text stays whole.");
+    // "Report: …" on the same line counts too (a lead's follow-up written that way reaches tethr).
+    expect(reportBody("I'll check the pages.\nReport: Two clinics, $49 and $59.\nNext I'll ask.")).toBe("Two clinics, $49 and $59.\nNext I'll ask.");
+    expect(hasReportHeading("Looked again.\nReport: Prices unchanged.")).toBe(true);
+    expect(hasReportHeading("Reporting tools are slow today.\nReport from @x: noted.")).toBe(false);
+    // The label alone is cut; the report written after it stays whole.
+    expect(reportBody("Report: inline text stays whole.")).toBe("inline text stays whole.");
   });
 
   it("keeps an agent inside its connectors, away from the shell and tethr's team tools", () => {

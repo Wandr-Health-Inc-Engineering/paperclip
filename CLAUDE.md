@@ -785,16 +785,21 @@ also by default monitor the current agents to give them better skills to do thei
 agent should oversee it all and even recommend other agents or whatever… to close gaps". Plan:
 `tasks/phase-28.md`. No migration.
 - **Skill use is recorded** (`learn/skill-use.ts`, store `tethr-skill-use.json`, in the reset list, last
-  500): every `skill_view` (learned) in memory-tools and every `Skill` call the hook sees (a playbook), with
-  who loaded it (an agent's tag or @tethr; never Sage's rooms or a private turn). `skillUseSince`,
-  `loadedBy`.
+  500): every `skill_view` (learned) in memory-tools and every `Skill` call that loaded (a playbook; counted
+  in the PostToolUse hook, so a refused or failed call never counts), with who loaded it (an agent's tag or
+  @tethr; never Sage's rooms or a private turn). `skillUseSince`, `loadedBy`.
 - **Agents have skills.** `TeamAgent.skills` (`growth-map/playbooks.ts skillsForJob`): the ones given to it
   (`adapterConfig.skills`) first, then learned skills placed on its job's area, at most 8. `agentIdentityText`
   (so every task and a fresh session) lists them with their descriptions: load the ones that fit with
   skill_view; a learned skill wins over a playbook; say in the report if one was wrong. `team.list()` reads
-  the skills with a lazy import (the memory layer imports the team). `update_agent {skills}` (tethr or a
-  lead) replaces the given list at once, no card (knowledge, not a power; unknown names refused);
-  `teamService.giveSkill` adds one (Sage). `team_list` shows each agent's skills.
+  the skills with a lazy import (the memory layer imports the team); `listSkills` keeps a listing 5 seconds
+  per folder and drops it on every `saveSkill`/`deleteSkill` (the roster is built on every hook call).
+  `update_agent {skills}` (tethr or a lead) replaces the given list at once, no card (knowledge, not a
+  power; unknown names refused); `skills: null` goes back to the automatic match. update_agent checks every
+  field before it applies anything (pause, skills and icon apply at once, so a bad field never leaves half a
+  change). At most `GIVEN_SKILLS_MAX` (= `AGENT_SKILLS_MAX`, 8) given: a given skill is never stored and then
+  cut. `teamService.giveSkill` adds one (Sage), the newest kept and the oldest dropped at the limit.
+  `team_list` shows each agent's skills.
 - **Sage watches the agents by default.** `learn/observe.ts teamDigest`: per working agent, its job, skills
   (given or its area's), playbooks, what it loaded, tasks done, and struggles (blocked/dropped tasks, cards
   turned down, questions, failed turns, gate blocks), masked like the rest of the digest. The skills section
@@ -816,10 +821,13 @@ agent should oversee it all and even recommend other agents or whatever… to cl
     in the skill's name ×1.5, "paid"/"ads"/"PPC" one word, filler ignored: within the agent's area (placed
     from its whole description) a score of 1, across areas 2. On Mark's real data the Drive organizer no
     longer gets Instagram skills and the reporting agent gets only conversion tracking (locked in the test).
-  - **Sage decides it itself:** a `fit` study (upkeep like the tidy, no pace limit, no web): the apply room
+  - **Sage decides it itself:** a `fit` study (upkeep like the tidy: `isUpkeep`, never counted against the
+    pace or the daily ceiling; no web): the apply room
     with every working agent's job and every learned skill (`fitContext`), `fit_skills {agents: [{tag,
-    skills, why}]}` sets each agent's whole list. `fitDue`: Sage's scheduled run starts one when the team or
-    the skills changed (`fitKey`, a hash of agents' jobs and skill names) and the last fit is a day old.
+    skills, why}]}` sets each agent's whole list (unknown names are named back). `fitDue`: Sage's scheduled
+    run starts one when the team or the skills changed (`fitKey`, a hash of agents' jobs and skill names) and
+    the last TRY is a day old (`fitTriedAt`, written when a fit starts, so a failed or stopped one waits a
+    day; the tidy does the same with `tidyTriedAt`).
   - When Sage saves a skill it names the agents it fits (`apply_skill {for_agents}`; the apply room sees the
     roster); each is given it (on an approved card too: `SkillChange.forAgents`).
   - A list the team set (fit, or tethr's `update_agent {skills}`) is curated (`adapterConfig.skillsCurated`):
@@ -865,10 +873,11 @@ version (`components/tethr/RefreshButton.tsx`, mounted in core `SidebarAccountMe
 service worker for new files (≤1s) and reloads the page: fresh data, icons and app code, nothing running is
 touched. In the desktop app, **Option-click** restarts the server after a confirm (it stops a running chat
 turn or study): the page posts `{app: "restart"}` to `tethrApp`; `AppWindow.swift` accepts it only from
-tethr's own pages (`isAppURL`, main frame) and `main.swift restartTethr()` stops and starts tethr with no
-Slack down/up posts (`restarting`, cleared when it's running again or on an error). The launcher is
-local-only: rebuilt with `scripts/tethr-launcher/build.sh`; a running app picks it up when reopened.
-Test: `RefreshButton.test.tsx` (2).
+tethr's own pages (`isAppURL`, main frame), answers with a `tethr-app` window event `{restarting: true}`,
+then `main.swift restartTethr()` stops and starts tethr with no Slack down/up posts (`restarting`, cleared
+when it's running again or on an error). No answer within 4s while the server still answers = an app built
+before restarts: the icon works again and says to reopen the app. The launcher is local-only: rebuilt with
+`scripts/tethr-launcher/build.sh`; a running app picks it up when reopened. Test: `RefreshButton.test.tsx` (3).
 
 ## Startup intro (2026-11-08)
 
@@ -1276,7 +1285,8 @@ anything on Mark's instance (DECISIONS 31–34; plan `tasks/phase-24.md`).
 - **Who wakes whom:** a sub-agent's own report (first task, schedule; not a lead's sub-task) lands
   in its lead's chat as a card + note and wakes the lead (`leadNudgeText`); approving a sub-agent
   with no first task wakes the lead to hand it one. A lead's follow-up reaches tethr only when it
-  writes a "Report:" (`hasReportHeading`), headlined "@lead has an update: … (from @sub)".
+  writes a "Report:" (`hasReportHeading`: a "Report:" line, or a line opening "Report: …" with the report
+  after it), headlined "@lead has an update: … (from @sub)".
 - **tethr acts on its own** (`team-brain.ts`, all **off** by default; Integrations → Team → "On its
   own"): `actOnReports` → one "Check-in: N reports from …" system turn in the main chat 3 quiet
   minutes after reports arrive; `dailyReview {time, weekdaysOnly}` → a "Daily review" turn once a
@@ -1357,7 +1367,9 @@ DECISIONS 57-64. No migration. One new store: `tethr-questions.json` (in the res
     so a card is never closed with nowhere to send the comment), decides it `reject` with `via: "comment"`
     (output `meta.closedBy = {via: "comment", by, at}`; none of the "Rejected… don't ask again" notes; a
     linked task gets "changes requested", not cancelled), adds a note that the card closed and nothing ran,
-    then the route sends `About your request "<title>": <comment>` into that chat as the person's message.
+    then the route sends `About your request "<title>": <comment>` into that chat as the person's message
+    (if that send fails, the comment waits as a note for the chat's next turn and the card says "Comment
+    kept for tethr's next reply"; only a card still waiting can be commented on, else 409).
     The card draws the check ("Comment sent, nothing ran: …") and folds to "You commented"
     (`lib/tethr-cards.ts closedByComment`; the Queue record says "Closed with a comment"). CLAUDE.md's
     "Talking with the team" tells tethr the card is closed: ask again with any change (a new card), and

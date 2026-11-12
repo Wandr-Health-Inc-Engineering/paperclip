@@ -88,11 +88,27 @@ export interface SkillInfo {
 /** Where the built-in store keeps skills (one folder per skill, like Hermes). */
 const builtinSkillsDir = (companyId: string) => path.join(builtinDir(companyId), "skills");
 
+/**
+ * A listing is kept a few seconds per folder: it reads every SKILL.md, and the team's roster lists
+ * skills on every tool call of an agent's turn. Saving or removing a skill through tethr drops it at
+ * once; an edit made by hand shows within the few seconds.
+ */
+const SKILLS_LISTING_MS = 5000;
+const skillListings = new Map<string, { at: number; skills: SkillInfo[] }>();
+
 /** tethr's skills: in Hermes, or the built-in store's skills folder. Read from
  * the files, so listing them never starts Hermes. */
 export function listSkills(companyId: string): SkillInfo[] {
   const profile = activeHermesProfile(companyId);
   const dir = profile ? path.join(profileHome(profile), "skills", SKILL_CATEGORY) : builtinSkillsDir(companyId);
+  const kept = skillListings.get(dir);
+  if (kept && Date.now() - kept.at < SKILLS_LISTING_MS) return kept.skills.map((s) => ({ ...s }));
+  const skills = readSkillListing(dir);
+  skillListings.set(dir, { at: Date.now(), skills });
+  return skills.map((s) => ({ ...s }));
+}
+
+function readSkillListing(dir: string): SkillInfo[] {
   let names: string[] = [];
   try {
     names = fs.readdirSync(dir).filter((n) => !n.startsWith("."));
@@ -450,6 +466,7 @@ export async function saveSkill(companyId: string, skill: { name: string; descri
     const file = path.join(builtinSkillsDir(companyId), skill.name, "SKILL.md");
     await fsp.mkdir(path.dirname(file), { recursive: true });
     await writeAtomic(file, skillMarkdown(skill.name, skill.description, skill.body));
+    skillListings.clear();
     await writeMemoryCopy(companyId);
     return;
   }
@@ -457,6 +474,7 @@ export async function saveSkill(companyId: string, skill: { name: string; descri
     name: skill.name,
     content: skillMarkdown(skill.name, skill.description, skill.body),
   });
+  skillListings.clear();
   if (!res.success) throw new MemoryChangeError(res.error ?? "Hermes didn't save that skill.");
   await writeMemoryCopy(companyId);
 }
@@ -465,10 +483,12 @@ export async function deleteSkill(companyId: string, name: string): Promise<void
   if (!SKILL_NAME_RE.test(name)) throw new MemoryChangeError("There's no skill by that name.");
   if (memoryBackend(companyId) === "builtin") {
     await fsp.rm(path.join(builtinSkillsDir(companyId), name), { recursive: true, force: true });
+    skillListings.clear();
     await writeMemoryCopy(companyId);
     return;
   }
   const res = await runHelper<{ success: boolean; error?: string }>(requireProfile(companyId), "skills.delete", { name });
+  skillListings.clear();
   if (!res.success) throw new MemoryChangeError(res.error ?? "Hermes didn't remove that skill.");
   await writeMemoryCopy(companyId);
 }
