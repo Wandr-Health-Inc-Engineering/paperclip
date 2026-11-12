@@ -39,7 +39,7 @@ import {
   KeyRound,
   Compass,
   Brain,
-  Orbit,
+  TrendingUp,
   Sprout,
 } from "lucide-react";
 import { Identity } from "./Identity";
@@ -215,9 +215,9 @@ export function CommandPalette() {
             <Send className="mr-2 h-4 w-4" />
             Chat
           </CommandItem>
-          <CommandItem onSelect={() => go("/growth-map")}>
-            <Orbit className="mr-2 h-4 w-4" />
-            Growth map
+          <CommandItem onSelect={() => go("/growth")}>
+            <TrendingUp className="mr-2 h-4 w-4" />
+            Growth
           </CommandItem>
           <CommandItem onSelect={() => go("/learning")}>
             <Sprout className="mr-2 h-4 w-4" />
@@ -225,7 +225,7 @@ export function CommandPalette() {
           </CommandItem>
           <CommandItem onSelect={() => go("/company-view")}>
             <Network className="mr-2 h-4 w-4" />
-            Company
+            Team
           </CommandItem>
           <CommandItem onSelect={() => go("/queue")}>
             <ShieldCheck className="mr-2 h-4 w-4" />
@@ -259,7 +259,7 @@ export function CommandPalette() {
             <KeyRound className="mr-2 h-4 w-4" />
             Environment
           </CommandItem>
-          <CommandItem onSelect={() => go("/company/settings/memory")}>
+          <CommandItem onSelect={() => go("/memory")}>
             <Brain className="mr-2 h-4 w-4" />
             Memory
           </CommandItem>

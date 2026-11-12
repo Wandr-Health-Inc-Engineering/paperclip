@@ -280,7 +280,7 @@ export function Dashboard() {
               icon={ShieldCheck}
               value={data.pendingApprovals + data.budgets.pendingApprovals}
               label="Pending Approvals"
-              to="/approvals"
+              to="/queue"
               description={
                 <span>
                   {data.budgets.pendingApprovals > 0

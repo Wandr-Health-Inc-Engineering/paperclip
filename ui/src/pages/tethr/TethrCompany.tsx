@@ -61,7 +61,7 @@ export function TethrCompany() {
   } | null>(null);
 
   useEffect(() => {
-    setBreadcrumbs([{ label: "Company" }]);
+    setBreadcrumbs([{ label: "Team" }]);
   }, [setBreadcrumbs]);
 
   const { data, isLoading, error } = useQuery({

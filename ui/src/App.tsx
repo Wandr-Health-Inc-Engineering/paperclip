@@ -97,7 +97,9 @@ function boardRoutes() {
       <Route path="tethr-settings" element={<TethrSettings />} />
       <Route path="environment" element={<TethrEnv />} />
       <Route path="setup" element={<TethrSetup />} />
-      <Route path="memory" element={<Navigate to="/company/settings/memory" replace />} />
+      {/* Memory has its own address, so the sidebar's Knowledge link keeps the main sidebar
+          (under /company/settings the shell swaps to the settings sidebar). */}
+      <Route path="memory" element={<TethrMemory />} />
       <Route path="onboarding" element={<OnboardingRoutePage />} />
       <Route path="companies" element={<Companies />} />
       <Route path="company/settings" element={<CompanySettings />} />

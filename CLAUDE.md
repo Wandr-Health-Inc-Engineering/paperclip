@@ -735,6 +735,30 @@ Integrations) edits the instance `.env` (`resolvePaperclipEnvPath()`, i.e.
 - Tests: `tethr-env.test.ts` (7). Verified live: added and removed a dummy key, and the real .env
   came back byte-identical.
 
+## The sidebar, regrouped; the growth map out of sight (2026-11-11)
+
+Mark, after a review of the sidebar (23 rows, three things called "Company", agents below the fold): "you
+can reorganize how you recommended but please keep skills tab", and the growth map is "an overwhelming
+bunch of dots and content which is useless".
+- **Order** (core `Sidebar.tsx`, logged in DECISIONS.md): Set up tethr (until done) · Chat · Needs you ·
+  Growth · Team · Drive, then Agents, **Knowledge** (Memory, Learning, Skills) and **Settings**.
+  - "Team" is the old "Company" page (`/company-view`, breadcrumb "Team") and carries the live-run
+    count the Dashboard item had.
+  - Dashboard left the sidebar (⌘K still opens it). Its "Pending Approvals" card now links to Needs
+    you (`/queue`): core `/approvals` approves without tethr's gate.
+  - Memory has its own address, `/memory` (it used to redirect into company settings, where the shell
+    swaps to the settings sidebar).
+- **Settings** is tethr's own folded group (`components/tethr/SettingsNavGroup.tsx`): Integrations,
+  Budgets, Activity, Environment (instance admins only, from `/cli-auth/me`), Company settings. Its arrow
+  always shows (core sections show theirs only on hover); open/closed is kept in localStorage
+  `tethr.sidebar.settingsOpen`, and it opens by itself on one of its pages (`inSettingsGroup`).
+- **The growth map is out of sight, not gone.** No sidebar item, no palette entry, no level-up bell
+  (`startLevelWatch` isn't started at boot). The page still opens at `/growth-map`, and tethr still uses
+  the map to sort what it knows (CLAUDE.md block, `growth_map`/`map_area`, the Monday plan's focus). The
+  block now tells tethr the team doesn't see the map: never send anyone to it or talk about levels.
+- Tests: UI `Sidebar.test.tsx` (+2: the order, Knowledge, folded Settings, Environment for admins only),
+  `tethr/SettingsNavGroup.test.ts`.
+
 ## Version number (2026-11-11)
 
 tethr's own version is **`TETHR_VERSION`** in `packages/shared/src/tethr.ts` (started at **1.02**, Mark's
@@ -1682,13 +1706,14 @@ Day and phone; nothing run on his instance.
   is `target`, the same as Paid Ads).
 - **Needs you page** is one centred column (`max-w-4xl`); cards there fill it via `--tethr-card-max:none`
   (decision and checklist cards use `max-w-[var(--tethr-card-max,42rem)]`, so the chat keeps 42rem).
-- **Level-ups** (`growth-map/levels.ts`): every 5 minutes (`startLevelWatch` from boot, never under tests) the
+- **Level-ups** (`growth-map/levels.ts`; **off since 2026-11-11**, see "The sidebar, regrouped"): every 5 minutes (`startLevelWatch`, no longer started at boot) the
   map is compared with `announced` unlocks in the map store; a new one is a bell notification of kind
   **`level`** ("Search (SEO) leveled up: Informed", links to the area). The first check records a baseline;
   hidden areas and re-earned unlocks stay quiet. The sidebar's Growth map item says "level up" while one is
   unread (`components/tethr/GrowthMapNavItem.tsx`); opening the map reads them (`useLevelUpsSeen`).
 - **Sidebar:** no Work section. Goals, All tasks (Issues) and Schedules (Routines) are links at the top of
-  Growth; Projects shows only once a company has one. Core edits logged in DECISIONS.md.
+  Growth; Projects shows only once a company has one. Core edits logged in DECISIONS.md. (Regrouped again
+  2026-11-11, see "The sidebar, regrouped".)
 - Tests: `tethr-team` (+2: schedule words, joined card on approval and Automatic, next run), `tethr-growth-map`
   (+3 level-ups), `tethr-chats` (+1 dismiss), UI `tethr-cards` (+3), `tethr-team`, `tethr-agent-tree` (+1).
 
@@ -1734,7 +1759,7 @@ want it to improve with a visual understanding." Plan: `tasks/phase-26.md` 26.9;
 - **Routes** `routes/tethr-growth-map.ts`: `GET /tethr/:c/growth-map` (audits carry `panelPath` for
   the side panel), `POST /growth-map/:area/explore` (people only: a system turn in the main chat,
   `exploreBrief`, first line "Explore <Area> on the growth map…"), `POST /growth-map/:area/hidden`.
-- **UI** `/growth-map` (nav "Growth map" under Growth, palette): `TethrGrowthMap.tsx` + `map/Galaxy.tsx`
+- **UI** `/growth-map` (out of the sidebar and the palette since 2026-11-11; the page still opens by address): `TethrGrowthMap.tsx` + `map/Galaxy.tsx`
   (SVG, all currentColor; the live dot is the only color), `map/AreaPanel.tsx` (unlocks with what
   earns the next, Explore, last audit with its file in the side panel, knowledge, numbers, owners,
   playbooks, data, blind spots, hide/show), `map/AreaList.tsx`, `map/Overview.tsx`. Geometry is pure in

@@ -29,7 +29,13 @@ vi.mock("@/lib/router", () => ({
       {children}
     </a>
   ),
+  useLocation: () => ({ pathname: "/WD/chat", search: "", hash: "" }),
 }));
+
+const mockAccessApi = vi.hoisted(() => ({
+  getCurrentBoardAccess: vi.fn(async () => ({ isInstanceAdmin: true })),
+}));
+vi.mock("@/api/access", () => ({ accessApi: mockAccessApi }));
 
 vi.mock("../context/DialogContext", () => ({
   useDialog: () => ({
@@ -144,6 +150,44 @@ describe("Sidebar", () => {
     const root = await renderSidebar();
 
     expect(container.textContent).not.toContain("Workspaces");
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  // Mark, 2026-11-11: regrouped from 23 rows; kept Skills; the growth map and Dashboard left.
+  it("leads with Chat, Growth, Team and Drive, groups what tethr knows, and folds the settings away", async () => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: false });
+    const root = await renderSidebar();
+    const links = () => [...container.querySelectorAll("nav a")].map((a) => a.textContent?.trim());
+    expect(links()).toEqual(expect.arrayContaining(["Chat", "Growth", "Team", "Drive", "Memory", "Learning", "Skills"]));
+    expect(links()).not.toContain("Dashboard");
+    expect(links()).not.toContain("Growth map");
+    expect(container.textContent).not.toContain("Operate");
+    expect(container.querySelector('a[href="/memory"]')).not.toBeNull();
+    // Folded until opened; Environment shows for an instance admin.
+    expect(links()).not.toContain("Integrations");
+    const toggle = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Settings")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    await flushReact();
+    expect(links()).toEqual(expect.arrayContaining(["Integrations", "Budgets", "Activity", "Environment", "Company settings"]));
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("hides Environment from anyone who isn't an instance admin", async () => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: false });
+    mockAccessApi.getCurrentBoardAccess.mockResolvedValueOnce({ isInstanceAdmin: false });
+    window.localStorage.setItem("tethr.sidebar.settingsOpen", "1");
+    const root = await renderSidebar();
+    const links = [...container.querySelectorAll("nav a")].map((a) => a.textContent?.trim());
+    expect(links).toContain("Integrations");
+    expect(links).not.toContain("Environment");
+    window.localStorage.removeItem("tethr.sidebar.settingsOpen");
 
     await act(async () => {
       root.unmount();

@@ -1,18 +1,13 @@
 import {
-  LayoutDashboard,
-  History,
   Search,
   Network,
   Boxes,
+  Brain,
   GitBranch,
-  Settings,
   MessagesSquare,
   TrendingUp,
   Sprout,
   HardDrive,
-  Wallet,
-  Plug,
-  KeyRound,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { NavLink } from "@/lib/router";
@@ -20,7 +15,7 @@ import { SidebarSection } from "./SidebarSection";
 import { SidebarNavItem } from "./SidebarNavItem";
 import { TethrSetupNavItem } from "./tethr/SetupNavItem";
 import { TethrNeedsYouNavItem } from "./tethr/NeedsYouNavItem";
-import { TethrGrowthMapNavItem } from "./tethr/GrowthMapNavItem";
+import { TethrSettingsNavGroup } from "./tethr/SettingsNavGroup";
 import { projectsApi } from "../api/projects";
 import { SidebarProjects } from "./SidebarProjects";
 import { SidebarAgents } from "./SidebarAgents";
@@ -80,14 +75,16 @@ export function Sidebar() {
 
       <nav className="flex-1 min-h-0 overflow-y-auto scrollbar-auto-hide flex flex-col gap-4 px-3 py-2">
         <div className="flex flex-col gap-0.5">
-          {/* Tethr: the chat is the main way in, so it leads; no "New Issue" here
-              (Mark, 2026-11-10). What needs you comes right after it, above Dashboard. */}
+          {/* Tethr (Mark, 2026-11-11: regrouped from 23 rows; see DECISIONS.md "Core changes").
+              The chat leads, then what needs you, the growth board, the team and the files.
+              Dashboard left the sidebar (⌘K still opens it), and so did the growth map;
+              Inbox was retired earlier (its Approve bypassed tethr's gate; /inbox goes to Needs you). */}
           <TethrSetupNavItem />
           <SidebarNavItem to="/chat" label="Chat" icon={MessagesSquare} />
           <TethrNeedsYouNavItem />
-          <SidebarNavItem to="/dashboard" label="Dashboard" icon={LayoutDashboard} liveCount={liveRunCount} />
-          {/* Inbox removed (see DECISIONS.md): its Approve bypassed Tethr gating —
-              the Queue is the single approval surface. /inbox redirects there. */}
+          <SidebarNavItem to="/growth" label="Growth" icon={TrendingUp} />
+          <SidebarNavItem to="/company-view" label="Team" icon={Network} liveCount={liveRunCount} />
+          <SidebarNavItem to="/drive" label="Drive" icon={HardDrive} />
           <PluginSlotOutlet
             slotTypes={["sidebar"]}
             context={pluginContext}
@@ -96,19 +93,6 @@ export function Sidebar() {
             missingBehavior="placeholder"
           />
         </div>
-
-        {/* Tethr operate surfaces (see DECISIONS.md "Core changes") */}
-        <SidebarSection label="Operate">
-          <SidebarNavItem to="/growth" label="Growth" icon={TrendingUp} />
-          <TethrGrowthMapNavItem />
-          <SidebarNavItem to="/learning" label="Learning" icon={Sprout} />
-          <SidebarNavItem to="/company-view" label="Company" icon={Network} />
-          <SidebarNavItem to="/drive" label="Drive" icon={HardDrive} />
-          <SidebarNavItem to="/budgets" label="Budgets" icon={Wallet} />
-          <SidebarNavItem to="/audit" label="Activity" icon={History} />
-          <SidebarNavItem to="/tethr-settings" label="Integrations" icon={Plug} />
-          <SidebarNavItem to="/environment" label="Environment" icon={KeyRound} />
-        </SidebarSection>
 
         {/* Tethr: no "Work" section (Mark, 2026-11-10: "the work tabs aren't really needed").
             Goals, tasks (Issues) and schedules (Routines) open from the Growth page; Projects
@@ -123,10 +107,15 @@ export function Sidebar() {
 
         <SidebarAgents />
 
-        <SidebarSection label="Company">
+        {/* What tethr knows: its memory, what Sage studies, and the skills library (Mark kept Skills). */}
+        <SidebarSection label="Knowledge">
+          <SidebarNavItem to="/memory" label="Memory" icon={Brain} />
+          <SidebarNavItem to="/learning" label="Learning" icon={Sprout} />
           <SidebarNavItem to="/skills" label="Skills" icon={Boxes} />
-          <SidebarNavItem to="/company/settings" label="Settings" icon={Settings} />
         </SidebarSection>
+
+        {/* Integrations, budgets, activity, environment and company settings, folded away. */}
+        <TethrSettingsNavGroup />
 
         <PluginSlotOutlet
           slotTypes={["sidebarPanel"]}
