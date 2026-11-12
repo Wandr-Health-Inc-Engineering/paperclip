@@ -854,7 +854,17 @@ tethr's own version is **`TETHR_VERSION`** in `packages/shared/src/tethr.ts` (st
 pick). It shows as quiet mono "v1.02" at the right of the account row at the foot of the sidebar
 (`ui/src/components/tethr/TethrVersion.tsx`, mounted in core `SidebarAccountMenu.tsx`), and the
 account menu reads "tethr v1.02 · Paperclip 0.3.1" (Paperclip's engine version, from `/api/health`,
-is separate and not tethr's). Change the number only there.
+is separate and not tethr's). Change the number only there, and only when Mark says.
+
+**Refresh icon (2026-11-11, Mark: "a refresh button… that refreshes the server, icons, etc"):** beside the
+version (`components/tethr/RefreshButton.tsx`, mounted in core `SidebarAccountMenu.tsx`). A click asks a
+service worker for new files (≤1s) and reloads the page: fresh data, icons and app code, nothing running is
+touched. In the desktop app, **Option-click** restarts the server after a confirm (it stops a running chat
+turn or study): the page posts `{app: "restart"}` to `tethrApp`; `AppWindow.swift` accepts it only from
+tethr's own pages (`isAppURL`, main frame) and `main.swift restartTethr()` stops and starts tethr with no
+Slack down/up posts (`restarting`, cleared when it's running again or on an error). The launcher is
+local-only: rebuilt with `scripts/tethr-launcher/build.sh`; a running app picks it up when reopened.
+Test: `RefreshButton.test.tsx` (2).
 
 ## Startup intro (2026-11-08)
 

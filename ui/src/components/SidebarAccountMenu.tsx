@@ -21,6 +21,7 @@ import { nextThemePreference, themePreferenceLabel } from "@/components/tethr/Te
 import { TETHR_VERSION } from "@paperclipai/shared";
 import { DesktopTerminalButton } from "@/components/tethr/DesktopTerminalButton";
 import { TethrVersion } from "@/components/tethr/TethrVersion";
+import { RefreshButton } from "@/components/tethr/RefreshButton";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { cn } from "../lib/utils";
@@ -234,8 +235,9 @@ export function SidebarAccountMenu({
           </div>
         </PopoverContent>
       </Popover>
-      {/* tethr's version, then (desktop app only) its built-in terminal. */}
+      {/* tethr's version, a refresh icon, then (desktop app only) its built-in terminal. */}
       <TethrVersion />
+      <RefreshButton />
       <DesktopTerminalButton />
     </div>
   );
