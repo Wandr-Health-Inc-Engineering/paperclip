@@ -839,14 +839,18 @@ to be cleaner", "growth should be called analytics".
   audit by tethr scores it out of 100." (map.ts). The explore route stays on the server, unused by the UI.
 - **Analytics** is the Growth page's name (sidebar, palette, breadcrumb, icon ChartColumn; route still
   `/growth`); tethr's "What's switched on" says "Analytics → Edit goals".
-- **Team page** (`TethrCompany.tsx`, rewritten on `GET /team`, the drawer's roster): a line on what the
-  team is and this month's spend, tethr's row (opens the chat), then **Agents**: one row per agent
-  (`orderTeam`, sub-agents indented under their lead): icon, name (+ "lead · n"), title, status
-  (`agentStatusWords`/`agentTone`), and on wider screens "reported 7h ago · 3 skills · $0 of $15"; the row
-  opens its chat, a gear opens `AgentSettingsSheet`. **Behind the scenes**: Sage. The old setup's archived
-  specialists fold into one line with Restore. Gone: divisions, Add division, CEO banner, "System ·
-  infrastructure", reports-to/cap/heartbeat cards, the propose/add-agent dialogs and the org change log.
-  The roster now carries `skills` (names). Empty team: "Ask tethr to suggest agents".
+- **Team page** (`TethrCompany.tsx`, on `GET /team`; redone the same day after Mark called the first
+  rebuild "AI slop"). It reads like a team, not a table: tethr's header ("tethr and 5 agents", Open chat);
+  a strip of only what needs attention (working now, needs you, waiting for a connection); then a card per
+  agent led by **what it last reported** (`lastReport` on the roster: its newest report card's body,
+  `reportLead`), with a lead's sub-team inside its card (each sub-agent a row with its own latest line).
+  Status shows only when it's news (`notable`: working, needs you, waiting, paused); a card's foot says
+  when it works, when it reported and spend only once there is some. The card opens the agent's chat (a
+  stretched link); the gear opens `AgentSettingsSheet`. Sage gets a quiet line at the end (what it last
+  learned, from the growth map's `sage`), then the month's spend and the archived line. The grid is
+  `grid-cols-1` (minmax 0) so one-line text in a card can't widen a phone screen. Gone for good:
+  divisions, CEO banner, "System · infrastructure", reports-to/cap/heartbeat cards, mono section labels,
+  the propose/add-agent dialogs and the org change log.
 
 ## Version number (2026-11-11)
 

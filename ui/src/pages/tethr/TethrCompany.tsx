@@ -3,21 +3,40 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArrowRight, Settings2, Sparkles } from "lucide-react";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { Nebula } from "@/components/tethr/Nebula";
-import { AgentGlyph, StatusDot, formatRelative } from "@/components/tethr/primitives";
+import { AgentGlyph, StatusDot, formatRelative, type StatusTone } from "@/components/tethr/primitives";
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { Link, useNavigate } from "../../lib/router";
 import { cn } from "@/lib/utils";
-import { agentStatusWords, agentTone, dollars, orderTeam } from "@/lib/tethr-team";
+import { reportLead } from "@/lib/tethr-cards";
+import { skillTitle } from "@/lib/tethr-skills";
+import { dollars } from "@/lib/tethr-team";
 import { AgentSettingsSheet } from "./chat/agent-settings";
 import { TETHR_ARCHIVE_PAUSE_REASON, tethrApi, tethrKeys, type TethrTeamAgent } from "@/api/tethr";
 
-// The Team page (rebuilt 2026-11-11, Mark: "rework the teams page to be cleaner").
-// It used to draw the old org (divisions, a CEO, "system · infrastructure", cards of
-// reports-to / cap / heartbeat). Now: tethr, who leads, then one quiet row per agent
-// (a lead's sub-team under it): what it does, what it's doing, what it has spent. A row
-// opens the agent's chat; the gear opens its settings. Sage sits apart, behind the
-// scenes. The old setup's archived agents fold into one line at the bottom.
+// The Team page (redone 2026-11-11, Mark: the first rebuild read as "AI slop… we can
+// do much better"). It reads like a team, not a table: tethr up top; then what
+// needs attention, only when something does; then each agent as a person, led by
+// what it last reported rather than by labels. A lead's sub-team sits inside its card.
+// Status shows only when it's news (working, needs you, waiting, paused), money only
+// once something's been spent, and Sage gets a quiet line of its own at the end.
+
+const chatOf = (a: Pick<TethrTeamAgent, "threadId">) => `/chat?chat=${a.threadId}`;
+
+/** Status worth showing: anything but "idle, waiting for its next run". */
+function notable(a: TethrTeamAgent): { tone: StatusTone; words: string } | null {
+  if (a.waitingFor?.length) return { tone: "warn", words: `Waiting for ${a.waitingFor.join(", ")}` };
+  if (a.waitingOnYou > 0) return { tone: "warn", words: a.waitingOnYou === 1 ? "Needs you" : `${a.waitingOnYou} things need you` };
+  if (a.running) return { tone: "live", words: "Working now" };
+  if (a.paused) return { tone: "paused", words: "Paused" };
+  return null;
+}
+
+/** When it works, in a few words. */
+function cadence(a: TethrTeamAgent): string {
+  if (a.schedule) return `Runs ${a.schedule.short ?? a.schedule.words}`;
+  return `Works when ${a.leadTag ?? "tethr"} hands it a task`;
+}
 
 export function TethrCompany() {
   const { selectedCompanyId } = useCompany();
@@ -34,128 +53,176 @@ export function TethrCompany() {
     enabled: !!selectedCompanyId,
     refetchInterval: 15_000,
   });
+  // What Sage last learned (the Skills page's data, usually already loaded).
+  const { data: map } = useQuery({
+    queryKey: tethrKeys.growthMap(selectedCompanyId!),
+    queryFn: () => tethrApi.growthMap(selectedCompanyId!),
+    enabled: !!selectedCompanyId,
+  });
 
   if (!selectedCompanyId || isLoading) return <PageSkeleton />;
   if (isError || !data) return <div className="tethr-empty px-6 py-10 text-center text-[13px]">The team didn't load. It retries on its own.</div>;
 
   const team = data.agents.filter((a) => !a.sandbox);
-  const behindTheScenes = data.agents.filter((a) => a.sandbox);
+  const sage = data.agents.find((a) => a.sandbox) ?? null;
+  const leads = team.filter((a) => !a.leadTag && a.subTeam.length);
+  const solo = team
+    .filter((a) => !a.leadTag && !a.subTeam.length)
+    // Who reported most recently first; paused ones last.
+    .sort((a, b) => Number(a.paused) - Number(b.paused) || (b.lastReport?.at ?? "").localeCompare(a.lastReport?.at ?? ""));
+  const subsOf = (lead: TethrTeamAgent) => team.filter((s) => s.leadTag === lead.tag);
+  const attention = team.map((a) => ({ a, n: notable(a) })).filter((x) => x.n && x.n.tone !== "paused");
   const spent = team.reduce((n, a) => n + a.spentMonthlyCents, 0);
   const budget = team.reduce((n, a) => n + (a.paused ? 0 : a.budgetMonthlyCents), 0);
-  const working = team.filter((a) => a.running).length;
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 pb-8">
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-        <p className="max-w-[56ch] text-[13.5px] leading-relaxed text-muted-foreground">
-          {team.length
-            ? `tethr leads ${team.length === 1 ? "one agent" : `${team.length} agents`}. Each works in its own chat and reports back${working ? `; ${working} working now` : ""}.`
-            : "tethr leads the team. It adds agents when there's work that needs an owner."}
-        </p>
-        {team.length ? (
-          <p className="flex shrink-0 items-baseline gap-1.5" aria-label={`${dollars(spent)} of ${dollars(budget)} spent this month`}>
-            <span className="tethr-figure text-[22px] leading-none">{dollars(spent)}</span>
-            <span className="text-[12px] text-muted-foreground">of {dollars(budget)} this month</span>
-          </p>
-        ) : null}
+    <div className="mx-auto max-w-4xl space-y-8 pb-10">
+      <header className="flex items-center gap-4">
+        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-[14px] bg-[var(--tethr-frost)] shadow-[inset_0_0_0_1px_var(--tethr-rim)]">
+          <Nebula still className="text-[30px] text-foreground" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h1 className="text-[19px] font-medium leading-tight tracking-[-0.015em]">tethr{team.length ? ` and ${team.length === 1 ? "one agent" : `${team.length} agents`}` : ""}</h1>
+          <p className="mt-0.5 text-[13.5px] leading-snug text-muted-foreground">You talk to tethr. It hands the work out and tells you what came back.</p>
+        </div>
+        <Link to="/chat" className="tethr-btn tethr-btn-glass hidden h-9 shrink-0 px-4 text-[13px] sm:inline-flex">
+          Open chat
+        </Link>
       </header>
 
-      <Link to="/chat" className="tethr-panel group flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--tethr-frost-strong)]">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[12px] bg-[var(--tethr-frost)] shadow-[inset_0_0_0_1px_var(--tethr-rim)]">
-          <Nebula still className="text-[26px] text-foreground" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[14.5px] font-medium">tethr</span>
-          <span className="block truncate text-[12.5px] text-muted-foreground">Leads the team, talks to you, hands out the work</span>
-        </span>
-        <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-muted-foreground transition-colors group-hover:text-foreground">
-          <span className="hidden sm:inline">Open chat</span>
-          <ArrowRight className="h-3.5 w-3.5" aria-label="Open chat" />
-        </span>
-      </Link>
-
-      <section className="space-y-2" aria-label="Agents">
-        <h2 className="tethr-eyebrow px-1">Agents</h2>
-        {team.length ? (
-          <ul className="tethr-panel overflow-hidden">
-            {orderTeam(team).map(({ agent, depth }) => (
-              <AgentRow key={agent.tag} agent={agent} depth={depth} onSettings={() => setSettingsTag(agent.tag)} />
-            ))}
-          </ul>
-        ) : (
-          <EmptyTeam companyId={selectedCompanyId} />
-        )}
-      </section>
-
-      {behindTheScenes.length ? (
-        <section className="space-y-2" aria-label="Behind the scenes">
-          <h2 className="tethr-eyebrow px-1">Behind the scenes</h2>
-          <ul className="tethr-panel overflow-hidden">
-            {behindTheScenes.map((a) => (
-              <AgentRow key={a.tag} agent={a} depth={0} onSettings={() => setSettingsTag(a.tag)} />
-            ))}
-          </ul>
+      {attention.length ? (
+        <section aria-label="Needs attention" className="tethr-panel divide-y divide-[var(--tethr-rim)] overflow-hidden">
+          {attention.map(({ a, n }) => (
+            <Link key={a.tag} to={chatOf(a)} className="flex items-center gap-3 px-4 py-3 text-[13.5px] transition-colors hover:bg-[var(--tethr-frost)]">
+              <StatusDot tone={n!.tone} />
+              <span className="min-w-0 flex-1 truncate">
+                <span className="font-medium">{a.name}</span> <span className="text-muted-foreground">· {n!.words.charAt(0).toLowerCase() + n!.words.slice(1)}</span>
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 tethr-text-3" />
+            </Link>
+          ))}
         </section>
       ) : null}
 
-      <ArchivedLine companyId={selectedCompanyId} />
+      {team.length ? (
+        // grid-cols-1 = minmax(0, 1fr): one-line text inside a card can't widen the column past the screen.
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {leads.map((lead) => (
+            <AgentCard key={lead.tag} agent={lead} subs={subsOf(lead)} wide onSettings={setSettingsTag} />
+          ))}
+          {solo.map((a) => (
+            <AgentCard key={a.tag} agent={a} subs={[]} onSettings={setSettingsTag} />
+          ))}
+        </div>
+      ) : (
+        <EmptyTeam companyId={selectedCompanyId} />
+      )}
+
+      <footer className="space-y-3 border-t tethr-rule pt-5 text-[13px] text-muted-foreground">
+        {sage ? (
+          <div className="flex items-center gap-3">
+            <Link to={chatOf(sage)} className="flex min-w-0 flex-1 items-center gap-3 transition-colors hover:text-foreground">
+              <AgentGlyph icon={sage.icon} className="h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                <span className="font-medium text-foreground">Sage</span> learns skills for the team
+                {sage.paused ? " (paused)" : ""}
+                {map?.sage?.lastSkill ? `. Last learned: ${skillTitle(map.sage.lastSkill.name)}${map.sage.lastSkill.forAgent ? ` for ${map.sage.lastSkill.forAgent}` : ""}, ${formatRelative(map.sage.lastSkill.at)}.` : "."}
+              </span>
+            </Link>
+            <SettingsButton name="Sage" onClick={() => setSettingsTag(sage.tag)} />
+          </div>
+        ) : null}
+        {team.length ? (
+          <p className="tabular-nums">
+            {spent ? `${dollars(spent)} spent this month, of ${dollars(budget)} the team may spend.` : `Nothing spent this month; the team may spend up to ${dollars(budget)}.`}
+          </p>
+        ) : null}
+        <ArchivedLine companyId={selectedCompanyId} />
+      </footer>
 
       {settingsTag ? <AgentSettingsSheet companyId={selectedCompanyId} tag={settingsTag} onClose={() => setSettingsTag(null)} /> : null}
     </div>
   );
 }
 
-/** One agent: what it is, what it's doing, what it has spent. The row opens its chat. */
-function AgentRow({ agent, depth, onSettings }: { agent: TethrTeamAgent; depth: 0 | 1; onSettings: () => void }) {
-  const status = agentStatusWords(agent);
-  const tone = agentTone(agent);
-  const skills = agent.skills?.length ?? 0;
-  const meta = [
-    agent.lastReportAt ? `reported ${formatRelative(agent.lastReportAt)}` : null,
-    skills ? `${skills} ${skills === 1 ? "skill" : "skills"}` : null,
-    `${dollars(agent.spentMonthlyCents)} of ${dollars(agent.budgetMonthlyCents)}`,
-  ].filter(Boolean);
+function SettingsButton({ name, onClick, className }: { name: string; onClick: () => void; className?: string }) {
   return (
-    <li className={cn("flex items-center border-b tethr-rule last:border-b-0", agent.paused && "opacity-70")}>
-      <Link
-        to={`/chat?chat=${agent.threadId}`}
-        title={agent.mission}
-        className={cn("flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 transition-colors hover:bg-[var(--tethr-frost)]", depth === 1 && "pl-11")}
-      >
-        {depth === 1 ? <span className="-ml-4 mr-0.5 h-6 w-px shrink-0 bg-[var(--tethr-rim-strong)]" aria-hidden="true" /> : null}
-        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-[var(--tethr-frost)] shadow-[inset_0_0_0_1px_var(--tethr-rim)]">
-          <AgentGlyph icon={agent.icon} className="h-4 w-4" />
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${name}'s settings`}
+      title="Settings"
+      className={cn("tethr-btn tethr-btn-ghost tethr-touch-sized relative z-10 h-8 w-8 shrink-0 p-0 pointer-coarse:h-10 pointer-coarse:w-10", className)}
+    >
+      <Settings2 className="h-4 w-4" />
+    </button>
+  );
+}
+
+/**
+ * One agent, as a person on the team: who it is, what it last reported, when it works.
+ * The card opens its chat; a lead's sub-team sits inside, each opening its own.
+ */
+function AgentCard({ agent, subs, wide, onSettings }: { agent: TethrTeamAgent; subs: TethrTeamAgent[]; wide?: boolean; onSettings: (tag: string) => void }) {
+  const status = notable(agent);
+  const lead = reportLead(agent.lastReport?.body);
+  return (
+    <article className={cn("tethr-panel group relative flex flex-col gap-4 p-5 transition-colors hover:bg-[var(--tethr-frost-strong)]", wide && "md:col-span-2", agent.paused && "opacity-75")}>
+      <div className="flex items-start gap-3.5">
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] bg-[var(--tethr-frost)] shadow-[inset_0_0_0_1px_var(--tethr-rim)]">
+          <AgentGlyph icon={agent.icon} className="h-[18px] w-[18px]" />
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-[14px] font-medium">{agent.name}</span>
-            {agent.lead && agent.subTeam.length ? <span className="tethr-eyebrow shrink-0">lead · {agent.subTeam.length}</span> : null}
+        <div className="min-w-0 flex-1 pt-0.5">
+          {/* The whole card opens its chat (the link's box covers it); the controls inside sit above. */}
+          <Link to={chatOf(agent)} className="text-[16px] font-medium leading-tight tracking-[-0.01em] after:absolute after:inset-0 after:rounded-[inherit] after:content-['']">
+            {agent.name}
+          </Link>
+          <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{agent.title}</p>
+        </div>
+        {status ? (
+          <span className="relative z-10 mt-1 inline-flex shrink-0 items-center gap-1.5 text-[12px]">
+            <StatusDot tone={status.tone} />
+            <span className="hidden sm:inline">{status.words}</span>
           </span>
-          <span className="block truncate text-[12.5px] text-muted-foreground">{agent.title}</span>
-          {/* On a phone the status sits under the title; on a wider screen it has its own column. */}
-          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] tethr-text-3 sm:hidden">
-            <StatusDot tone={tone} />
-            <span className="truncate">{status}</span>
-          </span>
-        </span>
-        <span className="hidden w-[210px] shrink-0 flex-col items-end gap-0.5 text-right sm:flex">
-          <span className="flex max-w-full items-center gap-1.5 text-[12.5px]">
-            <StatusDot tone={tone} />
-            <span className="truncate">{status}</span>
-          </span>
-          <span className="max-w-full truncate font-mono text-[10.5px] tabular-nums tethr-text-3">{meta.join(" · ")}</span>
-        </span>
-      </Link>
-      <button
-        type="button"
-        onClick={onSettings}
-        aria-label={`${agent.name}'s settings`}
-        title="Settings"
-        className="tethr-btn tethr-btn-ghost tethr-touch-sized mr-2 h-8 w-8 shrink-0 p-0 pointer-coarse:h-10 pointer-coarse:w-10"
-      >
-        <Settings2 className="h-4 w-4" />
-      </button>
-    </li>
+        ) : null}
+        <SettingsButton name={agent.name} onClick={() => onSettings(agent.tag)} className="-mr-1.5 -mt-1 opacity-60 group-hover:opacity-100 pointer-coarse:opacity-100" />
+      </div>
+
+      {lead ? (
+        <p className="max-w-[68ch] text-[14px] leading-relaxed">{lead}</p>
+      ) : (
+        <p className="text-[13.5px] text-muted-foreground">Hasn't reported yet. {agent.leadTag ? "" : "Its first report shows here."}</p>
+      )}
+
+      {subs.length ? (
+        <ul className="relative z-10 -mx-2 space-y-0.5 border-t tethr-rule pt-3">
+          {subs.map((s) => {
+            const sStatus = notable(s);
+            const sLead = reportLead(s.lastReport?.body);
+            return (
+              <li key={s.tag}>
+                <Link to={chatOf(s)} className={cn("flex items-center gap-3 rounded-[10px] px-2 py-2 transition-colors hover:bg-[var(--tethr-frost)]", s.paused && "opacity-70")}>
+                  <AgentGlyph icon={s.icon} className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13.5px] font-medium">{s.name}</span>
+                    <span className="block truncate text-[12.5px] text-muted-foreground">{sLead || s.title}</span>
+                  </span>
+                  {sStatus ? <StatusDot tone={sStatus.tone} title={sStatus.words} /> : null}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+
+      <p className="mt-auto text-[12px] leading-relaxed tethr-text-3">
+        {[cadence(agent), agent.lastReport ? `reported ${formatRelative(agent.lastReport.at)}` : null, agent.spentMonthlyCents ? `${dollars(agent.spentMonthlyCents)} this month` : null]
+          .filter(Boolean)
+          .join(" · ")}
+        {/* On a phone the status words move down here (the top shows just the dot). */}
+        {status ? <span className="sm:hidden"> · {status.words}</span> : null}
+      </p>
+    </article>
   );
 }
 
@@ -167,8 +234,10 @@ function EmptyTeam({ companyId }: { companyId: string }) {
     onSuccess: () => navigate("/chat"),
   });
   return (
-    <div className="tethr-empty flex flex-col items-center gap-3 px-6 py-8 text-center">
-      <p className="max-w-[44ch] text-[13px] text-muted-foreground">No agents yet. tethr proposes one when there's ongoing work that needs an owner, or you can ask it for a starting team.</p>
+    <div className="tethr-empty flex flex-col items-center gap-3 px-6 py-10 text-center">
+      <p className="max-w-[44ch] text-[13.5px] text-muted-foreground">
+        No agents yet. tethr proposes one when there's ongoing work that needs an owner, or it can suggest a starting team.
+      </p>
       <button type="button" className="tethr-btn tethr-btn-glass h-9 px-4 text-[13px]" disabled={propose.isPending} onClick={() => propose.mutate()}>
         <Sparkles className="h-3.5 w-3.5" />
         {propose.isPending ? "Asking…" : "Ask tethr to suggest agents"}
@@ -197,7 +266,7 @@ function ArchivedLine({ companyId }: { companyId: string }) {
   });
   if (!archived.length) return null;
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t tethr-rule px-1 pt-4 text-[12.5px] tethr-text-3">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12.5px] tethr-text-3">
       <Archive className="h-3.5 w-3.5 shrink-0" />
       <span className="min-w-0 flex-1">
         {archived.length} archived from the old setup: {archived.map((e) => e.profile.tag).join(" ")}

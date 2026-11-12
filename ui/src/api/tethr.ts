@@ -698,6 +698,8 @@ export interface TethrTeamAgent {
   settingsSummary?: TethrSettingsSummary;
   /** Phase 28: the learned skills it's told to load. */
   skills?: string[];
+  /** Its newest report (its card in tethr's chat): the start of the body, and when. */
+  lastReport?: { runId: string; body: string; at: string } | null;
 }
 
 export interface TethrSettingsSummary {

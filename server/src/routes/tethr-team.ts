@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, count, eq, inArray, max } from "drizzle-orm";
+import { and, count, desc, eq, inArray, max } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { openQuestions } from "../tethr/assistant/questions.js";
@@ -56,6 +56,16 @@ export function tethrTeamRoutes(db: Db): Router {
         ])
       : [[], [], []];
     const by = <T extends { agentId: string | null }>(rows: T[], id: string) => rows.find((r) => r.agentId === id);
+    // Its newest report (the card in tethr's chat): the Team page leads with what it last did.
+    const latestReport = async (agentId: string) => {
+      const [r] = await db
+        .select({ runId: tethrRouteRuns.id, body: tethrRouteRuns.resultText, at: tethrRouteRuns.createdAt })
+        .from(tethrRouteRuns)
+        .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.agentId, agentId), eq(tethrRouteRuns.sourceKey, AGENT_REPORT_SOURCE)))
+        .orderBy(desc(tethrRouteRuns.createdAt))
+        .limit(1);
+      return r ? { runId: r.runId, body: (r.body ?? "").slice(0, 800), at: r.at.toISOString() } : null;
+    };
     res.json({
       settings: getIntegrations(companyId).team,
       agents: await Promise.all(
@@ -87,6 +97,7 @@ export function tethrTeamRoutes(db: Db): Router {
           // Approval cards it's waiting on, plus questions it asked that nobody has answered.
           waitingOnYou: Number(by(waiting, a.agentId)?.n ?? 0) + openQuestions(companyId, { agentTag: a.tag }).length,
           lastReportAt: by(reports, a.agentId)?.at ?? null,
+          lastReport: await latestReport(a.agentId),
           // Phase 27: connections its job needs that are missing. While any is, it doesn't run.
           waitingFor: [...new Set((await team.unmetNeeds(companyId, a)).map((n) => n.key))],
           budgetMonthlyCents: a.budgetMonthlyCents,
