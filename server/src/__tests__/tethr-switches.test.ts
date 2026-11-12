@@ -26,7 +26,7 @@ describe("what's switched on", () => {
     expect(text).toMatch(/^## What's switched on/);
     expect(text).toContain("- Monday plan: off (Setup → Rhythm and ideas)");
     expect(text).toContain("- Friday scorecard: off (Setup → Rhythm and ideas). When on, you measure every goal's number");
-    expect(text).toContain("Growth → Edit goals once setup is done");
+    expect(text).toContain("Analytics → Edit goals once setup is done");
     expect(text).toContain("off until the team saves Setup → Rhythm and ideas");
     expect(text).toContain("It isn't sent to you to read.");
     expect(text).toContain("- Daily review: off (Integrations → Team → Daily review)");

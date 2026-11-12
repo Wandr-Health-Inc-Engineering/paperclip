@@ -4,7 +4,7 @@ import {
   Brain,
   GitBranch,
   MessagesSquare,
-  TrendingUp,
+  ChartColumn,
   Sprout,
   HardDrive,
 } from "lucide-react";
@@ -82,7 +82,8 @@ export function Sidebar() {
           <TethrSetupNavItem />
           <SidebarNavItem to="/chat" label="Chat" icon={MessagesSquare} />
           <TethrNeedsYouNavItem />
-          <SidebarNavItem to="/growth" label="Growth" icon={TrendingUp} />
+          {/* "Analytics" (Mark, 2026-11-11: "growth should be called analytics"): the goals' numbers and the work. */}
+          <SidebarNavItem to="/growth" label="Analytics" icon={ChartColumn} />
           <SidebarNavItem to="/company-view" label="Team" icon={Network} liveCount={liveRunCount} />
           <SidebarNavItem to="/drive" label="Drive" icon={HardDrive} />
           <PluginSlotOutlet
@@ -95,7 +96,7 @@ export function Sidebar() {
         </div>
 
         {/* Tethr: no "Work" section (Mark, 2026-11-10: "the work tabs aren't really needed").
-            Goals, tasks (Issues) and schedules (Routines) open from the Growth page; Projects
+            Goals, tasks (Issues) and schedules (Routines) open from the Analytics page; Projects
             shows only once a company has one. See DECISIONS.md "Core changes". */}
         {showWorkspacesLink ? (
           <SidebarSection label="Work">

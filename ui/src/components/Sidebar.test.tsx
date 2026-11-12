@@ -157,11 +157,11 @@ describe("Sidebar", () => {
   });
 
   // Mark, 2026-11-11: regrouped from 23 rows; kept Skills; the growth map and Dashboard left.
-  it("leads with Chat, Growth, Team and Drive, groups what tethr knows, and folds the settings away", async () => {
+  it("leads with Chat, Analytics, Team and Drive, groups what tethr knows, and folds the settings away", async () => {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: false });
     const root = await renderSidebar();
     const links = () => [...container.querySelectorAll("nav a")].map((a) => a.textContent?.trim());
-    expect(links()).toEqual(expect.arrayContaining(["Chat", "Growth", "Team", "Drive", "Memory", "Learning", "Skills"]));
+    expect(links()).toEqual(expect.arrayContaining(["Chat", "Analytics", "Team", "Drive", "Memory", "Learning", "Skills"]));
     expect(links()).not.toContain("Dashboard");
     expect(links()).not.toContain("Growth map");
     expect(container.textContent).not.toContain("Operate");

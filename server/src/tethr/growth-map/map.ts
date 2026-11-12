@@ -262,7 +262,7 @@ function unlockOf(key: UnlockKey, f: AreaFacts): UnlockView {
     case "mapped":
       return f.last
         ? make(true, `Audited ${shortDate(f.last.at, f.timezone)}: ${f.last.score} out of 100.`)
-        : make(false, "Explore it with tethr: an audit scores it out of 100.");
+        : make(false, "An audit by tethr scores it out of 100.");
     case "equipped": {
       const on = f.data.filter((d) => d.connected);
       return on.length ? make(true, on.map((d) => d.detail).join(" ")) : make(false, f.dataFix);

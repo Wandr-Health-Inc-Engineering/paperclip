@@ -37,8 +37,9 @@ import { Link, useNavigate, useSearchParams } from "../../lib/router";
 // which is useless", and skills shown as plain names weren't helpful. Twelve
 // rows in two halves, each with its level (six steps) and how many skills tethr
 // has there; one tap opens an area: its skills (each opens to read), the one
-// next step with Explore, and a line of facts. Nothing runs from here except an
-// audit a person starts with Explore.
+// next step, and a line of facts. Nothing runs from here (Mark, 2026-11-11: the
+// "Explore with tethr" buttons were "annoying and not useful"; tethr audits areas
+// in its own reviews).
 
 type Reading = { kind: "learned" | "playbook"; name: string };
 /** Who works with each skill, keyed `learned:<name>` / `playbook:<name>` (phase 28). */
@@ -284,15 +285,7 @@ function AreaDetail({
   onRead: (reading: Reading) => void;
   onOpenFile: (panelPath: string) => void;
 }) {
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const explore = useMutation({
-    mutationFn: () => tethrApi.exploreArea(companyId, area.id),
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, res.threadId) });
-      navigate("/chat");
-    },
-  });
   const hide = useMutation({
     mutationFn: () => tethrApi.setAreaHidden(companyId, area.id, true),
     onSuccess: (map) => queryClient.setQueryData(tethrKeys.growthMap(companyId), map),
@@ -300,20 +293,6 @@ function AreaDetail({
   const learned = area.knowledge.skills;
   const facts = areaFacts(area).join(" · ");
   const audit = area.lastAudit;
-  // Explore (an audit) sits beside the next step only when an audit is that step; otherwise the
-  // step is something else (a setting, a goal number) and Explore waits in the bottom row.
-  const exploreIsNext = !area.next || area.next.key === "mapped";
-  const exploreButton = (
-    <button
-      type="button"
-      className={cn("tethr-btn h-8 shrink-0 px-3.5 text-[12.5px]", exploreIsNext ? "tethr-btn-primary" : "tethr-btn-glass")}
-      disabled={explore.isPending}
-      onClick={() => explore.mutate()}
-    >
-      {explore.isPending ? "Starting…" : audit ? "Explore again" : "Explore with tethr"}
-      <ArrowRight className="h-3.5 w-3.5" />
-    </button>
-  );
 
   return (
     <div id={id} className="space-y-4 px-4 pb-4 pt-0.5">
@@ -334,21 +313,18 @@ function AreaDetail({
           ) : null}
         </div>
       ) : (
-        <p className="text-[12.5px] text-muted-foreground">No skills here yet. Sage learns them as it studies, and Explore puts tethr to work on it.</p>
+        <p className="text-[12.5px] text-muted-foreground">No skills here yet. Sage learns them as it studies.</p>
       )}
 
-      <div className="tethr-inset flex flex-wrap items-center gap-x-3 gap-y-2.5 rounded-[12px] px-3.5 py-3">
-        <p className="min-w-0 flex-1 basis-56 text-[13px] leading-snug">
-          {area.next ? (
-            <>
-              <span className="font-medium">Next: {area.next.label}.</span> <span className="text-muted-foreground">{nextStepText(area.next.detail)}</span>
-            </>
-          ) : (
-            <span className="font-medium">All six steps are done here.</span>
-          )}
-        </p>
-        {exploreIsNext ? exploreButton : null}
-      </div>
+      <p className="text-[13px] leading-snug">
+        {area.next ? (
+          <>
+            <span className="font-medium">Next: {area.next.label}.</span> <span className="text-muted-foreground">{nextStepText(area.next.detail)}</span>
+          </>
+        ) : (
+          <span className="font-medium">All six steps are done here.</span>
+        )}
+      </p>
 
       {audit ? (
         <div className="space-y-1">
@@ -371,14 +347,17 @@ function AreaDetail({
 
       {facts ? <p className="text-[12px] leading-relaxed tethr-text-3">{facts.charAt(0).toUpperCase() + facts.slice(1)}</p> : null}
 
-      <div className="flex flex-wrap items-center gap-2">
-        {exploreIsNext ? null : exploreButton}
-        <button type="button" className="tethr-btn tethr-btn-ghost ml-auto h-8 px-2.5 text-[12px]" disabled={hide.isPending} onClick={() => hide.mutate()}>
+      <div className="flex justify-end">
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 text-[12px] tethr-text-3 transition-colors hover:text-foreground disabled:opacity-60"
+          disabled={hide.isPending}
+          onClick={() => hide.mutate()}
+        >
           <EyeOff className="h-3.5 w-3.5" />
           Doesn't apply to us
         </button>
       </div>
-      {explore.isError ? <p className="text-[12px] text-[var(--tethr-bad)]">Couldn't start it: {(explore.error as Error).message}</p> : null}
     </div>
   );
 }

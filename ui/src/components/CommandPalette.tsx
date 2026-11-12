@@ -39,7 +39,7 @@ import {
   KeyRound,
   Compass,
   Brain,
-  TrendingUp,
+  ChartColumn,
   Boxes,
   Sprout,
 } from "lucide-react";
@@ -217,8 +217,8 @@ export function CommandPalette() {
             Chat
           </CommandItem>
           <CommandItem onSelect={() => go("/growth")}>
-            <TrendingUp className="mr-2 h-4 w-4" />
-            Growth
+            <ChartColumn className="mr-2 h-4 w-4" />
+            Analytics
           </CommandItem>
           <CommandItem onSelect={() => go("/growth-map")}>
             <Boxes className="mr-2 h-4 w-4" />

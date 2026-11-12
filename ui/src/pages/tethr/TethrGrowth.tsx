@@ -146,7 +146,7 @@ export function TethrGrowth() {
   const { setBreadcrumbs } = useBreadcrumbs();
 
   useEffect(() => {
-    setBreadcrumbs([{ label: "Growth" }]);
+    setBreadcrumbs([{ label: "Analytics" }]);
   }, [setBreadcrumbs]);
 
   const { data, isLoading } = useQuery({
@@ -166,7 +166,7 @@ export function TethrGrowth() {
     <div className="space-y-8">
       <div className="space-y-3">
         {/* What used to be the sidebar's "Work" section lives here now (Mark, 2026-11-10). */}
-        <nav aria-label="Growth work" className="flex flex-wrap justify-end gap-2">
+        <nav aria-label="Goals, tasks and schedules" className="flex flex-wrap justify-end gap-2">
           {WORK_LINKS.map(({ to, label, icon: Icon }) => (
             <Link key={to} to={to} className="tethr-btn tethr-btn-glass h-8 px-3.5 text-[12.5px]">
               <Icon className="h-3.5 w-3.5" />

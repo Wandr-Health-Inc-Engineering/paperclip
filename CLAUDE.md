@@ -437,6 +437,7 @@ selection wiring only.
 
 ## Company page: System vs Organization divider (phase 14, 2026-07-15)
 
+**Replaced 2026-11-11** by the Team page (see "Team page, Analytics, no Explore"); kept here as history.
 The Company page (`ui/src/pages/tethr/TethrCompany.tsx`) now splits the roster into two
 labeled, divider-separated sections: **Organization** (the mission org — the @ceo tier-0 banner,
 its specialists like @radar, and divisions) and **System · infrastructure** (the tooling that
@@ -741,7 +742,7 @@ Mark, after a review of the sidebar (23 rows, three things called "Company", age
 can reorganize how you recommended but please keep skills tab", and the growth map is "an overwhelming
 bunch of dots and content which is useless".
 - **Order** (core `Sidebar.tsx`, logged in DECISIONS.md): Set up tethr (until done) · Chat · Needs you ·
-  Growth · Team · Drive, then Agents, **Knowledge** (Memory, Learning, Skills) and **Settings**.
+  Analytics (was Growth) · Team · Drive, then Agents, **Knowledge** (Memory, Learning, Skills) and **Settings**.
   - "Team" is the old "Company" page (`/company-view`, breadcrumb "Team") and carries the live-run
     count the Dashboard item had.
   - Dashboard left the sidebar (⌘K still opens it). Its "Pending Approvals" card now links to Needs
@@ -828,6 +829,24 @@ agent should oversee it all and even recommend other agents or whatever… to cl
   skill use, an agent told its skills + given more + Sage's digest + study refused for an unknown agent, a
   study for an agent and for_agents give the skill, Sage's fit: due when things change, fit_skills sets whole
   lists, only in a fit), UI `lib/tethr-skills.test.ts` (+1), `lib/tethr-study.test.ts` (+fit).
+
+## Team page, Analytics, no Explore (2026-11-11)
+
+Mark: "these buttons for 'explore with tethr' and such its annoying and not useful", "rework the teams page
+to be cleaner", "growth should be called analytics".
+- **No Explore buttons.** The Skills page's open area shows its next step as a line of text (tethr audits
+  areas in its own reviews); "Doesn't apply to us" is a quiet text link. The unlock's wording is now "An
+  audit by tethr scores it out of 100." (map.ts). The explore route stays on the server, unused by the UI.
+- **Analytics** is the Growth page's name (sidebar, palette, breadcrumb, icon ChartColumn; route still
+  `/growth`); tethr's "What's switched on" says "Analytics → Edit goals".
+- **Team page** (`TethrCompany.tsx`, rewritten on `GET /team`, the drawer's roster): a line on what the
+  team is and this month's spend, tethr's row (opens the chat), then **Agents**: one row per agent
+  (`orderTeam`, sub-agents indented under their lead): icon, name (+ "lead · n"), title, status
+  (`agentStatusWords`/`agentTone`), and on wider screens "reported 7h ago · 3 skills · $0 of $15"; the row
+  opens its chat, a gear opens `AgentSettingsSheet`. **Behind the scenes**: Sage. The old setup's archived
+  specialists fold into one line with Restore. Gone: divisions, Add division, CEO banner, "System ·
+  infrastructure", reports-to/cap/heartbeat cards, the propose/add-agent dialogs and the org change log.
+  The roster now carries `skills` (names). Empty team: "Ask tethr to suggest agents".
 
 ## Version number (2026-11-11)
 

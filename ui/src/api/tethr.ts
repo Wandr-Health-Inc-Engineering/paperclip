@@ -696,6 +696,8 @@ export interface TethrTeamAgent {
   spentMonthlyCents: number;
   /** What runs on its own and what needs approval (a sub-agent: its lead's settings). */
   settingsSummary?: TethrSettingsSummary;
+  /** Phase 28: the learned skills it's told to load. */
+  skills?: string[];
 }
 
 export interface TethrSettingsSummary {

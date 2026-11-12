@@ -93,6 +93,8 @@ export function tethrTeamRoutes(db: Db): Router {
           spentMonthlyCents: a.spentMonthlyCents,
           // What runs on its own and what needs approval (a sub-agent: its lead's settings).
           settingsSummary: summaryFor(a, agents),
+          // Phase 28: the learned skills it's told to load.
+          skills: a.skills.map((s) => s.name),
         })),
       ),
     });

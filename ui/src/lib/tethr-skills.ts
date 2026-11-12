@@ -74,10 +74,11 @@ export function midSentence(phrase: string): string {
   return phrase.charAt(0).toLowerCase() + phrase.slice(1);
 }
 
-/** What earns the next step, without repeating the Explore button beside it. */
+/** What earns the next step, as a sentence (older wording named an Explore button that's gone). */
 export function nextStepText(detail: string): string {
   const rest = detail.replace(/^Explore it with tethr:\s*/i, "");
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
+  // "tethr" stays lowercase, even first.
+  return /^tethr\b/.test(rest) ? rest : rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
 /** A skill's text to read: no front matter, and no first heading (the reader's header already names it). */

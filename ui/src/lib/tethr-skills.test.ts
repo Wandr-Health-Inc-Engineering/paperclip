@@ -95,6 +95,8 @@ describe("the Skills page (the growth map as a list)", () => {
 
   it("doesn't repeat the Explore button in the next step, or the title in a skill's text", () => {
     expect(nextStepText("Explore it with tethr: an audit scores it out of 100.")).toBe("An audit scores it out of 100.");
+    expect(nextStepText("An audit by tethr scores it out of 100.")).toBe("An audit by tethr scores it out of 100.");
+    expect(nextStepText("tethr needs a goal number for it.")).toBe("tethr needs a goal number for it.");
     expect(nextStepText("A goal number measures it.")).toBe("A goal number measures it.");
     expect(readableSkillBody("---\nname: x\n---\n# Paid Ads\n\nStart small.\n## Steps")).toBe("Start small.\n## Steps");
     expect(readableSkillBody("No heading here.")).toBe("No heading here.");
