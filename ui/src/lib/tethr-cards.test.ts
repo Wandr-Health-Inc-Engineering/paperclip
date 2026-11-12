@@ -75,6 +75,7 @@ describe("an agent's report, the way an assistant would bring it", () => {
     expect(reportHasMore(body)).toBe(true);
     expect(reportHasMore("Done.")).toBe(false);
     expect(reportLead("")).toBe("");
+    expect(reportLead("**Report:** Drafted the 3 remaining topics. More below.")).toBe("Drafted the 3 remaining topics.");
     const long = `${"word ".repeat(80)}end.`;
     expect(reportLead(long).length).toBeLessThanOrEqual(221);
     expect(reportLead(long).endsWith("…")).toBe(true);
