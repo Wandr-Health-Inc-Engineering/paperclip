@@ -61,6 +61,25 @@ export function reportHeadline(r: Pick<AgentReport, "agent" | "title" | "identif
   }
 }
 
+const HEADLINE_OUTCOMES: Array<[opening: string, outcome: ReportOutcome]> = [
+  ["finished ", "done"],
+  ["has an update: ", "update"],
+  ["needs your approval to finish ", "waiting"],
+  ["is waiting on a connection: ", "held"],
+  ["hit its daily limit before ", "capped"],
+  ["skipped ", "skipped"],
+  ["couldn't finish ", "failed"],
+];
+
+/** A report card's outcome and task id, read back from its headline (reportHeadline, above). */
+export function readReportHeadline(headline: string): { outcome: ReportOutcome; identifier: string | null } {
+  const rest = headline.replace(/^@\S+ /, "");
+  const found = HEADLINE_OUTCOMES.find(([opening]) => rest.startsWith(opening));
+  if (!found) return { outcome: "failed", identifier: null };
+  const identifier = found[1] === "held" ? null : (/^([A-Z][A-Z0-9]{0,9}-\d+): /.exec(rest.slice(found[0].length))?.[1] ?? null);
+  return { outcome: found[1], identifier };
+}
+
 /** The files an agent's turn wrote, as tool hops the chat shows as chips. */
 async function fileHops(db: Db, runId: string | null): Promise<TethrRouteHop[]> {
   if (!runId) return [];

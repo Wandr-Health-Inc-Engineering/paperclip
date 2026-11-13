@@ -68,7 +68,7 @@ type ExecuteFn = (ctx: AdapterExecutionContext) => Promise<AdapterExecutionResul
 const MAX_CONCURRENT = 3;
 const MAX_AGENT_CONCURRENT = 2;
 const FLUSH_MS = 250;
-const ROTATE_CONTEXT_TOKENS = 150_000;
+export const ROTATE_CONTEXT_TOKENS = 150_000;
 const MEMORY_NUDGE_EVERY = 10;
 const MEMORY_NUDGE =
   "Memory check: if the last few messages settled something durable (a decision, how something works, someone's preference), save it with the memory tool before you finish. Skip this if nothing did.";

@@ -80,6 +80,7 @@ import { budgetSetBy } from "../tethr/facts/budget.js";
 import { canOwn, connectionOwner } from "../tethr/facts/owners.js";
 import { recordIntegrationsChanges } from "../tethr/facts/settings-feed.js";
 import { tethrFactsRoutes } from "./tethr-facts.js";
+import { tethrActivityRoutes } from "./tethr-activity.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
 import { adsBackend } from "../tethr/tools/google-ads-write.js";
@@ -1227,6 +1228,7 @@ export function tethrRoutes(db: Db) {
   router.use(tethrInboxRoutes(db));
   router.use(tethrLearningRoutes(db));
   router.use(tethrFactsRoutes(db));
+  router.use(tethrActivityRoutes(db));
 
   router.put("/tethr/:companyId/integrations", async (req, res) => {
     const companyId = req.params.companyId as string;

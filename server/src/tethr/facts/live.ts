@@ -58,6 +58,11 @@ export function clearLiveCache(): void {
   waitAgainAt.clear();
 }
 
+/** The last read of an account, without reading it again (the live map never waits on an account). */
+export function peekAccount(companyId: string, connector: string): AccountRead | null {
+  return cache.get(cacheKey(companyId, connector)) ?? null;
+}
+
 /** The work's result, or an error once it has taken longer than `ms` (the work itself carries on). */
 async function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
