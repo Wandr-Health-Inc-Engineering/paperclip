@@ -12,6 +12,7 @@ import { orgService } from "./org.js";
 import { routingService } from "./routing.js";
 import { isAgentsPaused } from "./throttle.js";
 import { getIntegrations } from "./integrations.js";
+import { choiceForJob, choiceForTurn } from "./assistant/model-choice.js";
 import { getSetup } from "./setup.js";
 import { scheduleWords } from "./team-spec.js";
 
@@ -52,7 +53,7 @@ async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionRe
       signal: null,
       timedOut: false,
       provider: "claude-code",
-      model: getIntegrations(ctx.agent.companyId).assistant.model,
+      model: choiceForJob(ctx.agent.companyId, "agents").model,
       billingType: "fixed",
       usage: { inputTokens: 0, outputTokens: 0 },
       summary,
@@ -143,7 +144,7 @@ async function executeTask(ctx: AdapterExecutionContext, issueId: string): Promi
   // a turn of the chat's Claude session in the Operations chat, not through the
   // old routing engine.
   if (fromRoutine && tag === "@tethr" && getIntegrations(companyId).assistant.engine === "session") {
-    const { runTaskInOperationsChat } = await import("./rhythm.js");
+    const { operationsThreadId, runTaskInOperationsChat } = await import("./rhythm.js");
     await ctx.onLog("stdout", `[tethr] ${task.issue.identifier ?? issueId}: running in the Operations chat\n`);
     const out = await runTaskInOperationsChat(db, { companyId, issue: task.issue });
     let taskStatus = await tasks.finish({
@@ -166,7 +167,7 @@ async function executeTask(ctx: AdapterExecutionContext, issueId: string): Promi
       timedOut: false,
       ...(out.status === "failed" ? { errorMessage: out.text } : {}),
       provider: "claude-code",
-      model: getIntegrations(companyId).assistant.model,
+      model: choiceForTurn({ companyId, threadId: operationsThreadId(companyId), job: "scheduled" }).model,
       billingType: "fixed",
       usage: { inputTokens: 0, outputTokens: 0 },
       resultJson: { chatRunId: out.runId, taskIssueId: issueId, taskStatus },

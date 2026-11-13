@@ -11,6 +11,7 @@ import { adminFirstName, companyProfileService } from "../tethr/company.js";
 import { autonomyFor, getIntegrations, modeFor } from "../tethr/integrations.js";
 import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, type AgentSettings } from "../tethr/agent-settings.js";
 import { kindsForConnector } from "../tethr/assistant/policy.js";
+import { choiceForTurn, ModelChoiceError, parseChoicePatch } from "../tethr/assistant/model-choice.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { getRoster } from "../tethr/overseers.js";
 import { getSetup } from "../tethr/setup.js";
@@ -108,6 +109,8 @@ export function tethrTeamRoutes(db: Db): Router {
           settingsSummary: summaryFor(a, agents),
           // Phase 28: the learned skills it's told to load.
           skills: a.skills.map((s) => s.name),
+          // Phase 29.1: what its turns think on, and which setting decides it.
+          modelChoice: modelChoiceFor(companyId, a, agents),
         })),
       ),
     });
@@ -118,6 +121,17 @@ export function tethrTeamRoutes(db: Db): Router {
   function summaryFor(a: TeamAgent, all: TeamAgent[]) {
     const owner = settingsOwner(a, all.find((x) => x.tag === a.leadTag) ?? null);
     return settingsSummary(Object.keys(owner.settings).length ? owner.settings : undefined, a.connectors);
+  }
+
+  /** What an agent thinks on now, its own setting, and what it would follow without one. */
+  function modelChoiceFor(companyId: string, a: TeamAgent, all: TeamAgent[]) {
+    const lead = all.find((x) => x.tag === a.leadTag) ?? null;
+    const base = { companyId, threadId: a.threadId, job: "agents" as const, lead };
+    return {
+      own: { model: a.model, effort: a.effort },
+      now: choiceForTurn({ ...base, agent: a }),
+      follows: choiceForTurn({ ...base, agent: { tag: a.tag, model: null, effort: null } }),
+    };
   }
 
   router.get("/tethr/:companyId/team/:tag/settings", async (req, res) => {
@@ -159,6 +173,8 @@ export function tethrTeamRoutes(db: Db): Router {
       ),
       summary: summaryFor(agent, all),
       limits: { budgetMonthlyUsd: agent.budgetMonthlyCents / 100, maxRunsPerDay: agent.maxRunsPerDay, spentMonthlyUsd: agent.spentMonthlyCents / 100 },
+      // Its own model and effort (a sub-agent may have its own), and what it follows without them.
+      modelChoice: modelChoiceFor(companyId, agent, all),
       paused: agent.paused,
       // Whom it answers to, and who could be picked (a sub-agent answers to its lead's person).
       owner: agent.owner ? { memberId: agent.owner.memberId, name: agent.owner.name, title: agent.owner.title, chosen: agent.owner.chosen } : null,
@@ -229,6 +245,8 @@ export function tethrTeamRoutes(db: Db): Router {
       }
       // Its icon is its own, a sub-agent's too (it's not one of the settings that live on a lead).
       if (body.icon !== undefined) patch.icon = validateIcon(body.icon);
+      // So are its model and effort. A person may set anything, a typed model id included; null follows.
+      Object.assign(patch, parseChoicePatch({ model: body.model, effort: body.effort }, { byPerson: true }));
       // The person it answers to: someone on the leadership, or null for whoever fits its job.
       if (body.ownerMemberId !== undefined) {
         if (agent.leadTag) {
@@ -256,9 +274,9 @@ export function tethrTeamRoutes(db: Db): Router {
       if (changes.length) {
         await chats.addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s settings were changed by hand in tethr: ${changes.join("; ")}.`).catch(() => {});
       }
-      res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner });
+      res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner, model: updated.model, effort: updated.effort });
     } catch (err) {
-      if (err instanceof TeamInputError || err instanceof AgentSettingsError) {
+      if (err instanceof TeamInputError || err instanceof AgentSettingsError || err instanceof ModelChoiceError) {
         res.status(400).json({ error: err.message });
         return;
       }

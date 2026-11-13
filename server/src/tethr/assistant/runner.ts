@@ -3,6 +3,7 @@ import { and, count, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray, o
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import type { TethrModelChoice, TethrModelJob } from "@paperclipai/shared";
 import { getServerAdapter } from "../../adapters/registry.js";
 import { runningProcesses } from "../../adapters/utils.js";
 import { logActivity } from "../../services/activity-log.js";
@@ -45,6 +46,8 @@ import { sealedThreadTag } from "../learn/learner.js";
 import { prepareRoom } from "../learn/rooms.js";
 import { ROOM_SPECS, roomDenyRules, type SandboxRoom, type StudyDepth } from "./sandbox.js";
 import { noteLine, notesService } from "../memory/notes.js";
+import { choiceForTurn, sessionFitsChoice, turnJob } from "./model-choice.js";
+import { buildRunMeta } from "./run-meta.js";
 
 // The chat assistant runner (phase 18). Each Chat thread drives ONE Claude Code
 // session (resumed per thread) through Paperclip core's claude-local adapter
@@ -97,6 +100,9 @@ export interface SendInput {
   /** Phase 26.1: the turn came from Slack (or follows an approval asked there):
    * its answer is posted back to that Slack conversation. */
   slack?: SlackReplyTarget;
+  /** Phase 29.1: which kind of work a system turn is ("scheduled" for a rhythm run or a
+   * check-in), for its model and effort. Left out, it follows from where the turn runs. */
+  job?: TethrModelJob;
 }
 
 /** Phase 21: a one-off private turn (the watcher's idea check). The model gets
@@ -136,6 +142,8 @@ const studyTurns = new Map<string, StudyTurnInput>();
 const slackTargets = new Map<string, SlackReplyTarget>();
 /** A waiting message's new text (phase 27), until its turn starts or its save lands. */
 const queuedEdits = new Map<string, string>();
+/** The kind of work a caller named for a waiting turn (memory only, by run id). */
+const turnJobs = new Map<string, TethrModelJob>();
 
 /** How a turn uses its thread's Claude session. */
 interface TurnStyle {
@@ -232,6 +240,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     if (privatePrompt !== null) privatePrompts.set(row.id, privatePrompt);
     if (study) studyTurns.set(row.id, study);
     if (input.slack && privatePrompt === null) slackTargets.set(row.id, input.slack);
+    if (input.job) turnJobs.set(row.id, input.job);
     if (!input.threadId) {
       await db.update(tethrRouteRuns).set({ threadId }).where(eq(tethrRouteRuns.id, row.id));
     }
@@ -419,6 +428,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     let tethrTools = false;
     let memoryEmpty = false;
     let hermesMemory = false;
+    let job: TethrModelJob;
+    let choice: TethrModelChoice;
     const sandboxed = member?.sandbox === true;
     // The learner's turns run in a room: a study step's own, or the desk for a person's message.
     const study = studyTurns.get(runId) ?? null;
@@ -435,6 +446,10 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       const goals = goalsContextText(await goalsService(db).list(companyId));
       const company = companyContextText(await companyProfileService(db).get(companyId));
       const roster = await team.list(companyId);
+      // What this turn runs on. model-choice.ts decides; nothing here reads the model setting.
+      job = turnJob({ asked: turnJobs.get(runId), studyRoom: study?.room ?? null, privateTurn: privatePrompts.has(runId), agentThread: !!member });
+      turnJobs.delete(runId);
+      choice = choiceForTurn({ companyId, threadId, job, agent: member, lead: (member?.leadTag && roster.find((a) => a.tag === member.leadTag)) || null });
       const setup = getSetup(companyId);
       // The team section needs Tethr's tools (create_agent, assign_task…).
       const teamText =
@@ -535,6 +550,13 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     // without saying so. Treat it as fresh here too, so the turn carries the recap.
     const instructions = instructionsFingerprint();
     if (session?.instructions !== undefined && session.instructions !== instructions) {
+      await chats.clearSession(companyId, threadId);
+      session = null;
+      rotated = true;
+    }
+    // A session made with another model isn't resumed either: the turn starts fresh,
+    // with the recap. A change of effort never resets a session.
+    if (session && !sessionFitsChoice(companyId, session, choice)) {
       await chats.clearSession(companyId, threadId);
       session = null;
       rotated = true;
@@ -661,7 +683,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         config: {
           command: process.env.TETHR_CLAUDE_CODE_BIN || "claude",
           cwd: ws.dir,
-          model: cfg.assistant.model,
+          model: choice.model,
+          // "auto" sends no effort: the model's own default.
+          ...(choice.effort === "auto" ? {} : { effort: choice.effort }),
           instructionsFilePath: personaPath,
           promptTemplate: "{{context.tethrPrompt}}",
           dangerouslySkipPermissions: false,
@@ -738,8 +762,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       resultText: text,
       hops: turn.hops,
       error,
-      llmProvider: `claude-code:${result?.model ?? cfg.assistant.model}`,
+      llmProvider: `claude-code:${result?.model ?? choice.model}`,
       durationMs: Date.now() - started,
+      runMeta: buildRunMeta({ choice, job, turn, reported: result }),
     });
 
     // Session bookkeeping (a private turn keeps none).
@@ -755,6 +780,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           lastTurnAt: new Date().toISOString(),
           contextTokens: turn.contextTokens ?? session?.contextTokens ?? 0,
           instructions,
+          model: choice.model,
         });
       }
     }
@@ -772,7 +798,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           provider: result.provider ?? "anthropic",
           biller: result.biller ?? "anthropic",
           billingType: result.billingType ?? "unknown",
-          model: result.model ?? cfg.assistant.model,
+          model: result.model ?? choice.model,
           inputTokens: result.usage.inputTokens,
           cachedInputTokens: result.usage.cachedInputTokens ?? 0,
           outputTokens: result.usage.outputTokens,
@@ -852,6 +878,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     if (!place) return false;
     place.queue.splice(place.index, 1);
     queuedEdits.delete(runId);
+    turnJobs.delete(runId);
     slackTargets.delete(runId);
     await db.delete(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.status, "queued")));
     return true;
@@ -866,6 +893,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         state.threads.set(key, queue);
         privatePrompts.delete(runId);
         studyTurns.delete(runId);
+        turnJobs.delete(runId);
         await finish(runId, { status: "stopped", resultText: "Stopped before it started." });
         void answerInSlack(runId, key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1));
         return true;
@@ -913,4 +941,5 @@ export function resetAssistantRunnerForTests() {
   state.stopped.clear();
   state.preparing.clear();
   queuedEdits.clear();
+  turnJobs.clear();
 }

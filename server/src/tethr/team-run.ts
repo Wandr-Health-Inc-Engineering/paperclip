@@ -4,7 +4,7 @@ import { issues } from "@paperclipai/db";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { chatTaskResult, turnOutputs, waitForTurn, type ChatTaskResult } from "./assistant/turns.js";
 import { openQuestions } from "./assistant/questions.js";
-import { getIntegrations } from "./integrations.js";
+import { choiceForJob, choiceForTurn } from "./assistant/model-choice.js";
 import { deliverAgentReport, type ReportOutcome } from "./team-report.js";
 import { agentRollupText, agentTaskText, type AgentIdentity, type ChildResult } from "./team-spec.js";
 import { teamService, type TeamAgent } from "./team.js";
@@ -120,7 +120,7 @@ export async function runTaskInAgentChat(
       });
   const { getAssistantRunner } = await import("./assistant/runner.js");
   const turnStart = new Date(Date.now() - 1_000);
-  const { routeRunId } = await getAssistantRunner(db).send({ companyId, threadId: agent.threadId, text, kind: "system", task: true });
+  const { routeRunId } = await getAssistantRunner(db).send({ companyId, threadId: agent.threadId, text, kind: "system", task: true, job: "agents" });
   issueByRun.set(routeRunId, issue.id);
   const waitMs = input.waitMs ?? AGENT_TURN_MAX_MS;
   let result: ChatTaskResult;
@@ -147,8 +147,11 @@ export async function executeTeamTask(
 ): Promise<AdapterExecutionResult> {
   const { ctx, issueId, issue, tasks } = input;
   const companyId = ctx.agent.companyId;
-  const agent = await teamService(db).byAgentId(companyId, ctx.agent.id);
-  const model = getIntegrations(companyId).assistant.model;
+  const team = teamService(db);
+  const agent = await team.byAgentId(companyId, ctx.agent.id);
+  // The label on the run page: what its turn runs on (the turn itself asks model-choice.ts again).
+  const lead = agent?.leadTag ? await team.get(companyId, agent.leadTag) : null;
+  const model = agent ? choiceForTurn({ companyId, threadId: agent.threadId, job: "agents", agent, lead }).model : choiceForJob(companyId, "agents").model;
   const base = { signal: null, timedOut: false, provider: "claude-code", model, billingType: "fixed" as const, usage: { inputTokens: 0, outputTokens: 0 } };
   if (!agent) return { ...base, exitCode: 0, summary: `${input.agentTag} isn't on tethr's team any more; nothing to do.` };
   if (agent.paused) {

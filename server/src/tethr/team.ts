@@ -1,7 +1,7 @@
 import { and, asc, count, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, budgetPolicies, goals, issues, routines, routineTriggers, tethrAgentProfiles, tethrMembers, tethrRouteRuns } from "@paperclipai/db";
-import { TETHR_ADAPTER_TYPE } from "@paperclipai/shared";
+import { isTethrEffort, isTethrModelId, TETHR_ADAPTER_TYPE, TETHR_EFFORT_LABELS, tethrModelLabel, type TethrEffort } from "@paperclipai/shared";
 import { logActivity } from "../services/activity-log.js";
 import { getDefaultCompanyGoal } from "../services/goals.js";
 import { issueService } from "../services/issues.js";
@@ -33,6 +33,7 @@ import { DAY } from "./time.js";
 import { ownerFor, personWords, type AgentOwner } from "./people.js";
 import { AGENT_SKILLS_MAX, installedPlaybooks, playbooksForJob, skillsForJob, type AgentSkill } from "./growth-map/playbooks.js";
 import { inheritedSettings, settingsForTools, settingsLines, widensSettings, widensSpending, type AgentSettings } from "./agent-settings.js";
+import { ModelChoiceError, parseChoicePatch } from "./assistant/model-choice.js";
 
 // Phase 23: tethr's team. An agent on the team is a real Paperclip agent (a
 // core agents row, a Tethr profile, a hard-stop budget policy, and a core
@@ -93,6 +94,10 @@ export interface TeamAgent {
   ownerMemberId: string | null;
   /** The person it answers to, worked out (people.ts ownerFor; a sub-agent's is its lead's). */
   owner: AgentOwner | null;
+  /** Phase 29.1: its own model, or null to follow (its lead, then the "Agents" row, then the chat). A sub-agent may have its own. */
+  model: string | null;
+  /** Its own effort ("auto" = the model's default), or null to follow. */
+  effort: TethrEffort | null;
 }
 
 /** A connection an agent's job depends on. */
@@ -154,6 +159,9 @@ interface TeamConfig {
   skillsReviewedAt?: string;
   /** The person it answers to (a tethr_members id); missing or null = whoever fits its job. */
   ownerMemberId?: string | null;
+  /** Phase 29.1: its own model and effort; missing or null = it follows (assistant/model-choice.ts). */
+  model?: string | null;
+  effort?: TethrEffort | null;
 }
 
 type Actor = { userId?: string | null; agentId?: string | null };
@@ -197,6 +205,10 @@ export interface TeamPatch {
   /** With `skills`: true = the team decided this list (Sage's fit review, or tethr), so it's the whole
    * list; false = back to the automatic match by its job. */
   curated?: boolean;
+  /** Phase 29.1: its own model; null = follow. */
+  model?: string | null;
+  /** Its own effort; null = follow. */
+  effort?: TethrEffort | null;
 }
 
 /** The most learned skills that can be given to one agent: the same as an agent is ever told about, so a
@@ -247,6 +259,19 @@ export function validateTeamPatch(raw: Record<string, unknown>, companyId: strin
   return patch;
 }
 
+/** `model` and `effort` as tethr or a lead gives them (update_agent): listed names only. A person's
+ * settings sheet takes any model id. */
+export function toolChoicePatch(raw: { model?: unknown; effort?: unknown }): Pick<TeamPatch, "model" | "effort"> {
+  try {
+    return parseChoicePatch({ model: raw.model, effort: raw.effort }, { byPerson: false });
+  } catch (err) {
+    if (err instanceof ModelChoiceError) throw new TeamInputError(err.message);
+    throw err;
+  }
+}
+
+const followWords = "follows the team's setting";
+
 /** Does this change raise what the agent may spend or how often it runs? (Those always ask.) */
 export function raisesLimits(agent: TeamAgent, patch: TeamPatch): boolean {
   return (
@@ -280,6 +305,10 @@ export function describePatch(agent: TeamAgent, patch: TeamPatch, timezone?: str
   if (patch.needs !== undefined) lines.push(`Needs: ${patch.needs.join(", ") || "nothing"} (was ${agent.needs.map((n) => n.key).join(", ") || "nothing"})`);
   if (patch.icon !== undefined) lines.push(`Icon: ${agent.icon ?? "none"} → ${patch.icon}`);
   if (patch.skills !== undefined) lines.push(`Skills given: ${patch.skills.join(", ") || "none"}`);
+  if (patch.model !== undefined) lines.push(`Model: ${agent.model ? tethrModelLabel(agent.model) : followWords} → ${patch.model ? tethrModelLabel(patch.model) : followWords}`);
+  if (patch.effort !== undefined) {
+    lines.push(`Effort: ${agent.effort ? TETHR_EFFORT_LABELS[agent.effort] : followWords} → ${patch.effort ? TETHR_EFFORT_LABELS[patch.effort] : followWords}`);
+  }
   if (patch.instructions !== undefined) lines.push("", "New instructions:", patch.instructions);
   return lines;
 }
@@ -340,6 +369,8 @@ export function teamService(db: Db) {
       heldIssues: Array.isArray(config.heldIssues) ? config.heldIssues : [],
       ownerMemberId: typeof config.ownerMemberId === "string" ? config.ownerMemberId : null,
       owner: null,
+      model: isTethrModelId(config.model) ? config.model : null,
+      effort: isTethrEffort(config.effort) ? config.effort : null,
     };
   }
 
@@ -541,6 +572,8 @@ export function teamService(db: Db) {
       ...(!lead && Object.keys(spec.settings ?? {}).length ? { settings: spec.settings } : {}),
       ...(spec.needs.length ? { needs: spec.needs.map((key) => ({ key, why: null, confirmFirst: false })) } : {}),
       ...(!lead && spec.ownerMemberId ? { ownerMemberId: spec.ownerMemberId } : {}),
+      ...(spec.model ? { model: spec.model } : {}),
+      ...(spec.effort ? { effort: spec.effort } : {}),
     };
     const [row] = await db
       .insert(agents)
@@ -643,6 +676,8 @@ export function teamService(db: Db) {
     }
     if (patch.maxRunsPerDay !== undefined) config.maxRunsPerDay = patch.maxRunsPerDay;
     if (patch.ownerMemberId !== undefined) config.ownerMemberId = patch.ownerMemberId;
+    if (patch.model !== undefined) config.model = patch.model;
+    if (patch.effort !== undefined) config.effort = patch.effort;
     if (patch.skills !== undefined) config.skills = patch.skills;
     if (patch.curated) {
       config.skillsCurated = true;
@@ -894,6 +929,12 @@ export function teamService(db: Db) {
 
 export type TeamService = ReturnType<typeof teamService>;
 
+/** " Thinks on Haiku, Low effort (its own setting)." for an agent with its own model or effort; else nothing. */
+function ownChoiceWords(agent: Pick<TeamAgent, "model" | "effort">): string {
+  const parts = [agent.model ? tethrModelLabel(agent.model) : null, agent.effort ? `${TETHR_EFFORT_LABELS[agent.effort]} effort` : null].filter(Boolean);
+  return parts.length ? ` Thinks on ${parts.join(", ")} (its own setting).` : "";
+}
+
 /** The "Your team" and "Running the team" sections of the chat's CLAUDE.md
  * (company-level, the same for every thread). */
 export function teamContextText(
@@ -917,7 +958,7 @@ export function teamContextText(
     const role = a.lead ? " Lead of a sub-team." : "";
     const goal = a.goalTitle ? ` Goal: ${a.goalTitle}.` : "";
     const person = a.owner ? ` and answers to ${personWords(a.owner)}` : "";
-    return `${indent}- ${a.tag} (${a.name}): ${a.title}. ${a.mission}${goal}${role} It ${runs}, reports to ${a.leadTag ?? "you"}${person}. ${a.paused ? "Paused." : "Active."}`;
+    return `${indent}- ${a.tag} (${a.name}): ${a.title}. ${a.mission}${goal}${role} It ${runs}, reports to ${a.leadTag ?? "you"}${person}. ${a.paused ? "Paused." : "Active."}${ownChoiceWords(a)}`;
   };
   const top = agents.filter((a) => !a.leadTag);
   const roster = top.length
@@ -947,6 +988,7 @@ export function teamContextText(
     "- Check team_list first and never create a duplicate. Change, pause or resume an agent with update_agent.",
     "- When the same kind of ask comes up twice, propose an agent for it. Say what you delegated, to whom and why.",
     "- Only you and team leads create agents or hand out work; a lead does it only for its own sub-team.",
+    "- An agent thinks on the team's model and effort unless it has its own (team_list shows which). Give simple, repeated work a lighter one (update_agent model: \"haiku\", effort: \"low\"): it's the main way to make the team's limit last. A heavier model than the chat's, or effort above High, is a card for the person.",
     "- You oversee Sage, the learner, and the agents' skills. Each agent is told about the learned skills for its job (team_list shows them) and Sage studies what the agents struggle with. When an agent keeps struggling, ask Sage to study for it (study with for_agent); when a learned skill fits an agent's job, give it (update_agent skills); when a gap on the Skills page has no owner and it matters for the goals, propose the agent that closes it.",
     ...(self.length ? [`- ${self.join(" ")}`] : []),
   ].join("\n");

@@ -11,6 +11,7 @@ import { companies } from "./companies.js";
 import { agents } from "./agents.js";
 import { tethrSubagents } from "./tethr_subagents.js";
 import { heartbeatRuns } from "./heartbeat_runs.js";
+import type { TethrRunMeta } from "@paperclipai/shared";
 
 export interface TethrRouteHop {
   layer: "helm" | "agent" | "subagent" | "tool";
@@ -59,6 +60,10 @@ export const tethrRouteRuns = pgTable(
     error: text("error"),
     llmProvider: text("llm_provider"),
     durationMs: integer("duration_ms"),
+    // Phase 29.1: what a chat turn ran on (model, effort, kind of work) and what
+    // it used (all four token counts, and the cost at API rates). Null for runs
+    // from before this, and for runs that never reached a model.
+    runMeta: jsonb("run_meta").$type<TethrRunMeta>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

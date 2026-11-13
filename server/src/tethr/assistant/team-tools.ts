@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrOutputs } from "@paperclipai/db";
+import { TETHR_EFFORTS, TETHR_MODELS, tethrChoiceWhyWords, tethrChoiceWords } from "@paperclipai/shared";
 import { gatingService } from "../gating.js";
 import { goalsService } from "../goals.js";
 import { getIntegrations } from "../integrations.js";
@@ -24,7 +25,8 @@ import {
   validateTeamSpec,
   type TeamAgentSpec,
 } from "../team-spec.js";
-import { describePatch, GIVEN_SKILLS_MAX, raisesLimits, teamConnectorLabels, teamService, validateSkillNames, validateTeamPatch, widensAutonomy, type TeamAgent, type TeamPatch } from "../team.js";
+import { describePatch, GIVEN_SKILLS_MAX, raisesLimits, teamConnectorLabels, teamService, toolChoicePatch, validateSkillNames, validateTeamPatch, widensAutonomy, type TeamAgent, type TeamPatch } from "../team.js";
+import { aboveChatLimits, choiceForTurn, splitByLimits } from "./model-choice.js";
 import { AgentSettingsError, parseAgentSettings } from "../agent-settings.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
@@ -64,6 +66,21 @@ const GOAL_PROPS = {
       },
     },
     required: ["title"],
+  },
+} as const;
+
+const CHOICE_PROPS = {
+  model: {
+    type: ["string", "null"],
+    enum: [...TETHR_MODELS.map((m) => m.id), null],
+    description:
+      "The model it thinks on, lightest to heaviest: haiku, sonnet, opus, fable. null follows the team's setting. Give simple, repeated work a lighter one. At or below the chat's model it applies at once; a heavier one is a card for the person.",
+  },
+  effort: {
+    type: ["string", "null"],
+    enum: [...TETHR_EFFORTS, null],
+    description:
+      "How hard it thinks: low is quickest and lightest on the limit, auto is the model's own default, null follows the team's setting. Up to high applies at once; xhigh and max are a card for the person.",
   },
 } as const;
 
@@ -135,6 +152,7 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
           description:
             'Per tool it has, how far it goes on its own: "read" (looks only), "ask" (each change needs approval, the default) or "auto" (changes run on their own). E.g. { "Google Ads": "auto" }. Spending, reaching outside people and deleting always need approval until a person changes that in the agent\'s settings. Anything on "auto" makes this an approval card. A sub-agent uses its lead\'s settings.',
         },
+        ...CHOICE_PROPS,
         why: { type: "string", description: "Why the team needs it, in a sentence or two. Shown on the approval card." },
       },
       required: ["name", "title", "mission", "instructions"],
@@ -157,7 +175,7 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
   {
     name: "update_agent",
     description:
-      "Change an agent on the team: pause or resume it, change its icon or the skills it's given, or change its title, mission, instructions, connectors, settings (how far it goes on its own per tool), schedule (null removes it), budget, runs a day or owner. Pausing, a new icon and skills happen at once. Other changes follow the team setting; raising its budget or runs, or letting it do more on its own, always asks the person. A lead can change only its own sub-agents.",
+      "Change an agent on the team: pause or resume it, change its icon, the skills it's given or the model and effort it thinks on, or change its title, mission, instructions, connectors, settings (how far it goes on its own per tool), schedule (null removes it), budget, runs a day or owner. Pausing, a new icon, skills and a lighter model or effort happen at once. Other changes follow the team setting; raising its budget or runs, a heavier model than the chat's, or letting it do more on its own, always asks the person. A lead can change only its own sub-agents.",
     inputSchema: {
       type: "object",
       properties: {
@@ -187,6 +205,7 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
           description:
             'Per tool it has, how far it goes on its own: "read" (looks only), "ask" (each change needs approval, the default) or "auto" (changes run on their own). E.g. { "Google Ads": "auto" }. Spending, reaching outside people and deleting always need approval until a person changes that in the agent\'s settings. Anything on "auto" makes this an approval card. A sub-agent uses its lead\'s settings.',
         },
+        ...CHOICE_PROPS,
         why: { type: "string", description: "Why, in a sentence. Shown on the approval card." },
       },
       required: ["agent"],
@@ -253,10 +272,12 @@ async function teamList(ctx: Scoped, caller: Caller): Promise<TethrToolResult> {
   const describe = async (a: TeamAgent, indent: string) => {
     const [runs, open] = await Promise.all([team.runsToday(a.agentId), team.openTasks(a.agentId)]);
     const reports = `${a.leadTag ?? "tethr"} · answers to ${a.owner ? personWords(a.owner) : "the admin"}`;
+    const choice = agentChoice(ctx.companyId, a, all);
     return [
       `${indent}- ${a.tag} · ${a.name} · ${a.title}${a.lead ? " · lead" : ""} · ${a.paused ? "paused" : "active"} · ${a.schedule ? scheduleWords(a.schedule.cron, tz) : "on assignment only"}`,
       `${indent}  Mission: ${a.mission}${a.goalTitle ? ` · Goal: ${a.goalTitle}` : ""}`,
       `${indent}  Tools: ${a.connectors.join(", ") || "web search and files only"} · reports to ${reports}`,
+      `${indent}  Thinks on: ${tethrChoiceWords(choice)} (${tethrChoiceWhyWords(choice.why)})`,
       `${indent}  Skills: ${a.skills.length ? a.skills.map((s) => `${s.name}${s.given ? "" : " (its area's)"}`).join(", ") : "no learned skill for its job yet"}${a.playbooks.length ? ` · playbooks: ${a.playbooks.join(", ")}` : ""}`,
       `${indent}  Today: ${runs} of ${a.maxRunsPerDay} runs · open tasks: ${open} of ${TEAM_LIMITS.openTasksMax} · spend: ${dollars(a.spentMonthlyCents)} of ${dollars(a.budgetMonthlyCents)} this month`,
     ];
@@ -278,6 +299,11 @@ async function teamList(ctx: Scoped, caller: Caller): Promise<TethrToolResult> {
     for (const s of all.filter((x) => x.leadTag === a.tag)) lines.push(...(await describe(s, "  ")));
   }
   return { text: lines.join("\n") };
+}
+
+/** What an agent's turns run on, and which setting decides it. */
+function agentChoice(companyId: string, agent: TeamAgent, all: TeamAgent[]) {
+  return choiceForTurn({ companyId, threadId: agent.threadId, job: "agents", agent, lead: all.find((a) => a.tag === agent.leadTag) ?? null });
 }
 
 /** A card for this tag already waiting on the person? */
@@ -365,7 +391,9 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   let overLimit: string | null = null;
   // Anything on Automatic is a person's call: it comes as a card even when new agents are automatic.
   const proposesAuto = Object.values(spec.settings).some((s) => s.mode === "auto");
-  if (settings.newAgents === "auto" && !proposesAuto) {
+  // So is a heavier model than the chat's, or effort above High: it spends the shared limit faster.
+  const heavier = aboveChatLimits(ctx.companyId, { model: spec.model, effort: spec.effort });
+  if (settings.newAgents === "auto" && !proposesAuto && !heavier.length) {
     overLimit = await overTeamLimits(ctx, spec.budgetMonthlyUsd);
     if (!overLimit) {
       const router = await orgService(ctx.db).getRouterProfile(ctx.companyId);
@@ -401,7 +429,7 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     meta: { spec, why, leadTag: lead?.tag ?? null },
   });
   return {
-    text: `Sent ${spec.tag} for approval${overLimit ? ` (automatic creation is on, but ${overLimit})` : proposesAuto && settings.newAgents === "auto" ? " (it would change things on its own, which is the person's call)" : ""}: a card with its full spec${spec.goal ? " and its goal" : ""} is right under your reply, where they approve or reject it (say "the card below", not Slack or another page). It's created when they approve; don't call create_agent for it again.${waits}${lead ? "" : " Tell them in a line what it's for."}`,
+    text: `Sent ${spec.tag} for approval${overLimit ? ` (automatic creation is on, but ${overLimit})` : settings.newAgents !== "auto" ? "" : proposesAuto ? " (it would change things on its own, which is the person's call)" : heavier.length ? ` (${heavier.join(" and ")}, which is the person's call)` : ""}: a card with its full spec${spec.goal ? " and its goal" : ""} is right under your reply, where they approve or reject it (say "the card below", not Slack or another page). It's created when they approve; don't call create_agent for it again.${waits}${lead ? "" : " Tell them in a line what it's for."}`,
     meta: { tag: spec.tag, outputId: output.id, via: "card" },
   };
 }
@@ -437,7 +465,7 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     (a) => a.tag === `@${String(args.agent ?? "").trim().replace(/^@+/, "").toLowerCase()}`,
   );
   if (!agent) return { text: `update_agent: there's no agent ${String(args.agent ?? "")} you can change. Check team_list.`, isError: true };
-  const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, owner: rawOwner, ...rest } = args;
+  const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, owner: rawOwner, model: rawModel, effort: rawEffort, ...rest } = args;
   const why = typeof rawWhy === "string" ? rawWhy.trim().slice(0, 600) : "";
   // A person (or "auto") changes whom it answers to, at once; an old role key goes the usual way.
   const people = await peopleOf(ctx);
@@ -459,8 +487,10 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     if (missing.length) return { text: `update_agent: there's no learned skill called ${missing.join(", ")}. Check the names with skill_view.`, isError: true };
   }
   const icon = rawIcon !== undefined ? validateIcon(rawIcon) : undefined;
+  // Model and effort: at or below the chat's model and up to High effort apply at once; the rest is a card.
+  const thinking = splitByLimits(ctx.companyId, toolChoicePatch({ model: rawModel, effort: rawEffort }));
   const { settings: rawSettings, ...plainFields } = fields;
-  const patch: TeamPatch = validateTeamPatch(plainFields, ctx.companyId);
+  const patch: TeamPatch = { ...validateTeamPatch(plainFields, ctx.companyId), ...thinking.needsPerson };
   if (rawSettings !== undefined) {
     if (agent.leadTag) return { text: `update_agent: ${agent.tag} works under ${agent.leadTag}'s settings; change ${agent.leadTag}'s instead.`, isError: true };
     try {
@@ -497,6 +527,11 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     await team.update(ctx.companyId, agent.tag, { icon }, {});
     done.push(`${agent.tag}'s icon is now ${icon}.`);
   }
+  if (Object.keys(thinking.atOnce).length) {
+    const changed = await team.update(ctx.companyId, agent.tag, thinking.atOnce, {});
+    const choice = agentChoice(ctx.companyId, changed, await team.list(ctx.companyId));
+    done.push(`${agent.tag} now thinks on ${tethrChoiceWords(choice)} (${tethrChoiceWhyWords(choice.why)}), from its next turn.`);
+  }
   // Whom it answers to is who hears from it, not a new power: it changes at once.
   if (owner && "memberId" in owner && owner.memberId !== agent.ownerMemberId) {
     const changed = await team.update(ctx.companyId, agent.tag, { ownerMemberId: owner.memberId }, {});
@@ -507,7 +542,9 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     return done.length ? { text: done.join(" ") } : { text: "update_agent: nothing to change.", isError: true };
   }
   const settings = getIntegrations(ctx.companyId).team;
-  const raises = raisesLimits(agent, patch);
+  // A heavier model or more effort spends the shared limit faster: like a raise, it always asks.
+  const heavier = aboveChatLimits(ctx.companyId, thinking.needsPerson);
+  const raises = raisesLimits(agent, patch) || heavier.length > 0;
   // Letting it do more on its own is always a person's call.
   if (settings.newAgents === "auto" && !raises && !widensAutonomy(agent, patch)) {
     if (Object.keys(patch).length) await team.update(ctx.companyId, agent.tag, patch, {});
@@ -517,6 +554,7 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   }
   const tz = getSetup(ctx.companyId).timezone;
   const lines = [...(resume ? ["Resume it (scheduled and assigned runs start again)"] : []), ...describePatch(agent, patch, tz)];
+  if (heavier.length) lines.push(`This asks you because ${heavier.join(" and ")}: it uses up the shared limit faster.`);
   if (why) lines.push("", `Why: ${why}`);
   const output = await stageCard(ctx, caller, {
     kind: TEAM_CHANGE_KIND,

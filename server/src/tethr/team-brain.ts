@@ -137,12 +137,13 @@ export function dailyReviewBrief(): string {
   ].join("\n");
 }
 
-type SendFn = (input: { companyId: string; threadId: string; text: string; kind: "system" }) => Promise<unknown>;
+type SendFn = (input: { companyId: string; threadId: string; text: string; kind: "system"; job: "scheduled" }) => Promise<unknown>;
 
 export function brainService(db: Db, deps: { send?: SendFn } = {}) {
   async function send(companyId: string, text: string): Promise<void> {
     const fn: SendFn = deps.send ?? (async (input) => (await import("./assistant/runner.js")).getAssistantRunner(db).send(input));
-    await fn({ companyId, threadId: chats.mainThreadId(companyId), text, kind: "system" });
+    // Check-ins and the daily review are scheduled work (their own model and effort row).
+    await fn({ companyId, threadId: chats.mainThreadId(companyId), text, kind: "system", job: "scheduled" });
   }
 
   /** One company: run a check-in or the daily review if one is due. */

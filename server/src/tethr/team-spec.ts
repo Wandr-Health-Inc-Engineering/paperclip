@@ -1,9 +1,10 @@
-import { AGENT_ICON_NAMES } from "@paperclipai/shared";
+import { AGENT_ICON_NAMES, TETHR_EFFORT_LABELS, tethrModelLabel, type TethrEffort } from "@paperclipai/shared";
 import { METRIC_SOURCES, METRIC_UNITS } from "./goals.js";
 import { inferOverseerRole, OVERSEER_ROLES, type OverseerRole } from "./overseers.js";
 import { validCron } from "./setup.js";
 import { GOOGLE_ADS_WRITE_TOOLS, nativeConnectorOf } from "./native-connectors.js";
 import { AgentSettingsError, parseAgentSettings, settingsForTools, settingsLines, type AgentSettings } from "./agent-settings.js";
+import { ModelChoiceError, parseChoicePatch } from "./assistant/model-choice.js";
 
 // Phase 23-24: the spec of an agent on tethr's team, and the words around it.
 // No DB here: validation, the schedule in plain words, the approval card's
@@ -88,6 +89,9 @@ export interface TeamAgentSpec {
   icon: string;
   /** Its own settings per tool (agent-settings.ts): what runs on its own, what needs approval. Empty for a sub-agent (it uses its lead's). */
   settings: AgentSettings;
+  /** Phase 29.1: its own model and effort (a listed name); null or missing = it follows the team's. A sub-agent may have its own. */
+  model?: string | null;
+  effort?: TethrEffort | null;
 }
 
 /** The learner's icon. */
@@ -347,7 +351,19 @@ export function validateTeamSpec(raw: unknown, ctx: SpecContext): TeamAgentSpec 
     // A sub-agent works under its lead's settings. tethr proposes modes; only a person
     // puts spending, outside people or deletes on Automatic.
     settings: ctx.lead ? {} : settingsForTools(connectors, specSettings(r.settings, connectors)),
+    ...specChoice(r),
   };
+}
+
+/** A new agent's own model and effort, when the spec names them (listed names only). */
+function specChoice(r: Record<string, unknown>): Pick<TeamAgentSpec, "model" | "effort"> {
+  try {
+    const { model, effort } = parseChoicePatch({ model: r.model, effort: r.effort }, { byPerson: false });
+    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  } catch (err) {
+    if (err instanceof ModelChoiceError) throw new TeamInputError(err.message);
+    throw err;
+  }
 }
 
 function specSettings(raw: unknown, connectors: string[]): AgentSettings {
@@ -503,6 +519,7 @@ export function teamSpecText(
     `Limits: up to ${spec.maxRunsPerDay} runs a day, $${spec.budgetMonthlyUsd} a month (hard stop)`,
     `Tools: web search and its files${spec.connectors.length ? `, plus ${spec.connectors.join(", ")}` : ""}.`,
     ...(opts.leadTag ? [`Settings: ${opts.leadTag}'s (a sub-agent works under its lead's settings).`] : settingsLines(spec.settings, spec.connectors)),
+    ...(spec.model || spec.effort ? [`Thinks on: ${[spec.model ? tethrModelLabel(spec.model) : null, spec.effort ? `${TETHR_EFFORT_LABELS[spec.effort]} effort` : null].filter(Boolean).join(", ")} (its own; otherwise it follows the team's setting).`] : []),
     ...(opts.needs?.length ? [needsLine(opts.needs)] : []),
     opts.leadTag
       ? `Part of ${opts.leadTag}'s team: it reports to ${opts.leadTag}, which reports to tethr.`
