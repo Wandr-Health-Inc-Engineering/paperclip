@@ -3125,8 +3125,9 @@ deployed, or run against Slack**: MANUAL-STEPS C6j to C6l are the first real che
     **one plain sentence with counts and states only: never a path, a name, an email or anything someone
     wrote** (the address needs no sign-in).
   - `database`; `claude_cli` (the file the chat would run is looked for with core's `ensureCommandResolvable`,
-    `TETHR_CLAUDE_CODE_BIN` honoured; **never run**); `brains` (a login last seen signed out, a hold, every
-    brain out: read through phase 32's `listLogins`, `activeHolds`, `keyBudgetHold`, `allBrainsOut`); `chat`
+    `TETHR_CLAUDE_CODE_BIN` honoured; **never run**); `brains` (read through phase 32's `listLogins`, `activeHolds`,
+    `keyBudgetHold`, `allBrainsOut`: every login signed out with no key is bad; a hold warns, **even when
+    every brain is out**, since it lifts by itself and phase 32 already tells the admins); `chat`
     (`chatTurnCounts`: finished runner turns in 30 minutes; a turn a usage limit stopped or a restart cut off
     is not a failure, a card row is not a turn; bad at three or more failures that are at least half);
     `slack` (`slackSocketState()` in slack.ts: Socket Mode connected, or a signing secret set for Events);

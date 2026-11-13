@@ -16,7 +16,7 @@ import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTes
 import { gatingService } from "../tethr/gating.ts";
 import { escapeSlackText, routeInboundKickoff, safeSlackText, slackDecisionIntent, toSlackMrkdwn } from "../tethr/slack.ts";
 import { setSlackChatPosterForTests } from "../tethr/slack-chat.ts";
-import { TURN_CUT_OFF_ERROR } from "../tethr/assistant/restart.ts";
+import { TURN_CUT_OFF_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restart.ts";
 import { clearHolds, recordHold } from "../tethr/assistant/limits.ts";
 import { MAC_BRAIN } from "../tethr/assistant/logins.ts";
 import { runBackup, scheduledBackup } from "../tethr/backup.ts";
@@ -71,7 +71,7 @@ describe("each health check: ok, warn and bad", () => {
     expect(claudeCliCheck(false)).toMatchObject({ status: "bad", detail: "The Claude CLI can't be found, so no chat turn can run." });
   });
 
-  it("the brains: signed out or out of usage warns, nothing left to run on is bad", () => {
+  it("the brains: out of usage warns (it lifts by itself), signed out everywhere is bad", () => {
     const fine = { logins: 2, signedOut: 0, keySet: false, onHold: 0, allOut: false };
     expect(brainsCheck(fine)).toMatchObject({ key: "brains", status: "ok" });
     expect(brainsCheck({ ...fine, onHold: 1 })).toMatchObject({ status: "warn", detail: "1 Claude login or key is out of usage until a limit resets." });
@@ -79,7 +79,9 @@ describe("each health check: ok, warn and bad", () => {
     expect(brainsCheck({ ...fine, signedOut: 2 })).toMatchObject({ status: "bad", detail: "Claude is signed out, so no chat turn can run until someone signs in again." });
     // Every login signed out, but the company key still runs turns.
     expect(brainsCheck({ ...fine, signedOut: 2, keySet: true })).toMatchObject({ status: "warn", detail: "2 Claude logins are signed out." });
-    expect(brainsCheck({ ...fine, onHold: 2, allOut: true })).toMatchObject({ status: "bad" });
+    expect(brainsCheck({ ...fine, onHold: 2, allOut: true })).toMatchObject({ status: "warn", detail: "Every Claude login and key is out of usage, so nothing runs until a limit resets." });
+    // Signed out wins over out of usage: that one needs a person.
+    expect(brainsCheck({ ...fine, signedOut: 2, onHold: 2, allOut: true })).toMatchObject({ status: "bad" });
   });
 
   it("chat turns: failures against the total in the last 30 minutes", () => {
@@ -431,7 +433,7 @@ describePg("health on a real database", () => {
     expect(JSON.stringify(health)).not.toContain("private question");
   });
 
-  it("sees paused agents and a brain on hold: one model out warns, nothing left to run on is bad", async () => {
+  it("sees paused agents and a brain on hold as warnings, never as down", async () => {
     const later = new Date(Date.now() + 2 * HOUR).toISOString();
     await setThrottle(companyId, true, { by: "tester" });
     await recordHold(companyId, MAC_BRAIN, { kind: "model", model: "opus", resetsAt: later });
@@ -440,9 +442,11 @@ describePg("health on a real database", () => {
       expect(check(health, "agents").status).toBe("warn");
       expect(check(health, "brains")).toMatchObject({ status: "warn", detail: "1 Claude login or key is out of usage until a limit resets." });
       expect(health.ok).toBe(true);
-      // The only login out for the week: nothing can run.
+      // The only login out for the week: nothing runs until it resets, and the address still answers 200.
       await recordHold(companyId, MAC_BRAIN, { kind: "weekly", resetsAt: later });
-      expect(check(await fresh(), "brains")).toMatchObject({ status: "bad", detail: "Every Claude login and key is out of usage, so nothing runs until a limit resets." });
+      const out = await fresh();
+      expect(check(out, "brains")).toMatchObject({ status: "warn", detail: "Every Claude login and key is out of usage, so nothing runs until a limit resets." });
+      expect(out.ok).toBe(true);
     } finally {
       await setThrottle(companyId, false, { by: "tester" });
       await clearHolds(companyId, MAC_BRAIN);
@@ -661,11 +665,17 @@ describePg("health on a real database", () => {
       throw new Error("the turn never finished");
     }
 
+    let max!: typeof tethrMembers.$inferSelect;
+
     beforeAll(async () => {
-      await db.insert(tethrMembers).values([
-        { companyId, name: "Ada Admin", email: "ada@example.test", position: "founder", title: "Founder", role: "admin", slackUserId: "UADMIN001" },
-        { companyId, name: "Max Member", email: "max@example.test", position: "growth", title: "Growth", role: "member", slackUserId: "UMEMBER01" },
-      ]);
+      [, max] = await db
+        .insert(tethrMembers)
+        .values([
+          { companyId, name: "Ada Admin", email: "ada@example.test", position: "founder", title: "Founder", role: "admin", userId: "u-ada", slackUserId: "UADMIN001" },
+          { companyId, name: "Max Member", email: "max@example.test", position: "growth", title: "Growth", role: "member", userId: "u-max", slackUserId: "UMEMBER01" },
+          { companyId, name: "Sam Second", email: "sam@example.test", position: "sales", title: "Sales", role: "member", userId: "u-sam" },
+        ])
+        .returning();
     });
 
     beforeEach(() => {
@@ -725,6 +735,49 @@ describePg("health on a real database", () => {
       expect(isAgentsPaused(companyId)).toBe(true);
       await routeInboundKickoff(db, { requestText: "resume agents", channel: "D0ADMIN", threadTs: "2.4", isDM: true, userId: "UADMIN001" });
       expect(isAgentsPaused(companyId)).toBe(false);
+    });
+
+    it("\"Send again\" is the sender's or an admin's: an agent's key, a viewer and another member are refused", async () => {
+      const as = (actor: Record<string, unknown>) => {
+        const probe = express();
+        probe.use(express.json());
+        probe.use((req, _res, next) => {
+          (req as unknown as { actor: unknown }).actor = actor;
+          next();
+        });
+        probe.use("/api", tethrRoutes(db));
+        return request(probe);
+      };
+      const signedIn = (userId: string, membershipRole = "operator") => ({
+        type: "board",
+        source: "session",
+        userId,
+        companyIds: [companyId],
+        memberships: [{ companyId, membershipRole, status: "active" }],
+        isInstanceAdmin: false,
+      });
+      const [cutOff] = await db
+        .insert(tethrRouteRuns)
+        .values({ companyId, requestText: "plan the launch", invocationSource: "chat", threadId: companyId, status: "failed", error: TURN_CUT_OFF_ERROR, requestedByUserId: "u-max", requestedByMemberId: max.id })
+        .returning();
+      const resend = `/api/tethr/${companyId}/chat-turns/${cutOff!.id}/resend`;
+      const [tethr] = await db.select().from(tethrAgentProfiles).where(eq(tethrAgentProfiles.companyId, companyId));
+
+      const agent = await as({ type: "agent", agentId: tethr!.agentId, companyId }).post(resend);
+      expect(agent.status).toBe(403);
+      expect(agent.body.error).toBe("Only a person can send a message again");
+      const viewer = await as(signedIn("u-max", "viewer")).post(resend);
+      expect(viewer.status).toBe(403);
+      const other = await as(signedIn("u-sam")).post(resend);
+      expect(other.status).toBe(403);
+      expect(other.body.error).toBe("Only the person who sent this message, or an admin, can send it again.");
+      // Nothing was sent for any of them: the message is still the cut-off one.
+      expect((await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, cutOff!.id)))[0]!.error).toBe(TURN_CUT_OFF_ERROR);
+
+      const sender = await as(signedIn("u-max")).post(resend);
+      expect(sender.status).toBe(202);
+      await settled(sender.body.routeRunId);
+      expect((await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, cutOff!.id)))[0]!.error).toBe(TURN_RESENT_ERROR);
     });
   });
 

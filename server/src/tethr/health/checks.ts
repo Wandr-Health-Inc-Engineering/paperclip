@@ -59,13 +59,19 @@ export interface BrainFacts {
   allOut: boolean;
 }
 
-/** The brains: is there a signed-in way to reach Claude, and is any of them out of usage. */
+/**
+ * The brains: is there a signed-in way to reach Claude, and is any of them out of
+ * usage. Signed out everywhere is bad: it needs a person. Out of usage is a
+ * warning even when every brain is out: it lifts by itself, and the admins
+ * already hear once per limit (assistant/brains.ts), so an outside pinger
+ * shouldn't call tethr down each time a session limit is reached.
+ */
 export function brainsCheck(facts: BrainFacts): HealthCheck {
   const name = "Claude sign-in and usage";
-  if (facts.allOut) return check("brains", name, "bad", "Every Claude login and key is out of usage, so nothing runs until a limit resets.");
   if (facts.logins > 0 && facts.signedOut >= facts.logins && !facts.keySet) {
     return check("brains", name, "bad", "Claude is signed out, so no chat turn can run until someone signs in again.");
   }
+  if (facts.allOut) return check("brains", name, "warn", "Every Claude login and key is out of usage, so nothing runs until a limit resets.");
   if (facts.signedOut > 0) return check("brains", name, "warn", `${count(facts.signedOut, "Claude login")} ${facts.signedOut === 1 ? "is" : "are"} signed out.`);
   if (facts.onHold > 0) {
     return check("brains", name, "warn", `${count(facts.onHold, "Claude login or key", "Claude logins or keys")} ${facts.onHold === 1 ? "is" : "are"} out of usage until a limit resets.`);

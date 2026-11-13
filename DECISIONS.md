@@ -635,6 +635,10 @@ little as possible.
   doesn't, so a bad Slack connection or a stopped backup must reach it. The price: a pinger says "down" for
   things that are degraded, not down. Railway's and Docker's own checks stay on `/api/health`, so a
   degraded tethr never fails a deploy or restarts in a loop.
+- **34.18a Out of usage is a warning, even when every brain is out.** It is the state Finding 2 says
+  happens regularly on one subscription, it lifts by itself, and phase 32 already rings once per limit. As
+  "bad" it would turn the pinger red and raise a second alert at every session limit. Signed out with no key
+  is bad: only a person fixes that.
 - **34.19 "Bad" needs three failures that are at least half the turns.** One failed turn in a busy half
   hour is a warning. A turn a usage limit stopped is the brains check's business, and one a restart cut off
   is not the chat failing: neither counts.

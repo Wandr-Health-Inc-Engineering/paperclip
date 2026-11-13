@@ -143,7 +143,7 @@ team").
   |---|---|---|
   | Database | it doesn't answer | |
   | Claude CLI | the `claude` program can't be found | |
-  | Claude sign-in and usage | every login is signed out with no key, or every login and key is out of usage | a login is signed out, or one is out of usage |
+  | Claude sign-in and usage | every login is signed out and no key is set | a login is signed out, or one or all are out of usage (that lifts by itself and has its own notice) |
   | Chat turns | three or more turns failed in the last 30 minutes and they are at least half | any turn failed |
   | Slack | Socket Mode is switched on and its connection is down | no bot token, or nothing set to hear Slack |
   | Drive folder | a folder is set and can't be reached | |
