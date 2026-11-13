@@ -734,6 +734,13 @@ describePg("brains on real turns", () => {
     expect(folderOf(work.ctx!)).toBeNull();
     expect(blank(work.ctx!)).toBe(true);
     expect(work.meta!.brain).toEqual({ kind: "company_key", label: "The company key" });
+    // A turn tethr starts in a person's chat (an approval's follow-up) stays on the brain that chat's
+    // conversation is on, even though scheduled work now runs on the key: the conversation carries on.
+    await savedSession(thread("mark"), admin.ctx!.runtime.sessionId ?? `sess-2`);
+    const markSession = getSession(companyId, thread("mark"))!.sessionId;
+    const followUp = await turn(() => runner.send({ companyId, threadId: thread("mark"), text: "Approved: send the note", kind: "system" }));
+    expect(onKey(followUp.ctx!)).toBe(false);
+    expect(followUp.ctx!.runtime.sessionId).toBe(markSession);
     // With the key set, turns that are not on it still never see it.
     const stillOwn = await say(alec, thread("alec"), "Still on my own login?");
     expect(Object.values(envOf(stillOwn.ctx!))).not.toContain(COMPANY_KEY);

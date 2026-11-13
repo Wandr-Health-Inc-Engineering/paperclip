@@ -367,12 +367,14 @@ function unrunMeta(choice: TethrModelChoice, job: TethrModelJob): TethrRunMeta {
 }
 
 function turnOf(input: TurnBrainInput): BrainTurn {
+  const session = chats.getSession(input.companyId, input.threadId);
   return {
     job: input.job,
     personTurn: input.row.sourceKey === null,
     senderMemberId: input.row.requestedByMemberId,
     agent: input.agent,
-    sessionBrain: brainFromKey(chats.getSession(input.companyId, input.threadId)?.brain) ?? null,
+    // A session saved before brains were recorded was made on this Mac's login.
+    sessionBrain: session ? (brainFromKey(session.brain) ?? MAC_BRAIN) : null,
   };
 }
 
