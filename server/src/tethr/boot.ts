@@ -38,7 +38,9 @@ export async function restoreAndMirrorStores(db: Db): Promise<{ restored: string
   const prepared = await prepareStores(db, instanceStores());
   const { builtinMemoryRoot } = await import("./hermes/memory-layer.js");
   const { mirrorAllMemoryFiles, restoreMemoryFiles } = await import("./hermes/memory-mirror.js");
-  const memoryFilesRestored = await restoreMemoryFiles(builtinMemoryRoot());
+  const { companies } = await import("@paperclipai/db");
+  const companyIds = new Set((await db.select({ id: companies.id }).from(companies)).map((c) => c.id));
+  const memoryFilesRestored = await restoreMemoryFiles(builtinMemoryRoot(), (id) => companyIds.has(id));
   await mirrorAllMemoryFiles(builtinMemoryRoot());
   return { ...prepared, memoryFilesRestored };
 }

@@ -66,6 +66,8 @@ interface Located {
 const defined = new Map<string, StoreRef>();
 const clearedTestFiles = new Set<string>();
 const unmovable = new Set<string>();
+/** Losses whose marker couldn't be written (a folder that can't be written to): remembered for this process. */
+const unmarked = new Map<string, StoreLoss>();
 const toAnnounce: Array<Located & { loss: StoreLoss }> = [];
 let announcing: Promise<void> = Promise.resolve();
 let mirror: StoreMirror | null = null;
@@ -123,7 +125,7 @@ function readLoss(file: string): StoreLoss | null {
   try {
     text = fs.readFileSync(lossPath(file), "utf8");
   } catch {
-    return null;
+    return unmarked.get(file) ?? null;
   }
   try {
     const parsed = JSON.parse(text) as StoreLoss;
@@ -137,9 +139,17 @@ function readLoss(file: string): StoreLoss | null {
 function writeLoss(file: string, loss: StoreLoss): void {
   try {
     fs.writeFileSync(lossPath(file), JSON.stringify(loss, null, 2));
+    unmarked.delete(file);
   } catch (err) {
+    unmarked.set(file, loss);
     logFailure("recording that a store was lost", { file })(err);
   }
+}
+
+function dropLoss(file: string): void {
+  fs.rmSync(lossPath(file), { force: true });
+  unmarked.delete(file);
+  unmovable.delete(file);
 }
 
 function parseObject<T>(text: string): Record<string, T> | null {
@@ -194,7 +204,9 @@ function readOrSetAside<T>(at: Located): Record<string, T> | null {
   return parsed;
 }
 
+/** Start a restore in the background. Not for a file that couldn't even be moved aside: nothing can be written there. */
 function recoverSoon(at: Located): void {
+  if (unmovable.has(at.file)) return;
   void recover(at, {}).catch(logFailure("restoring a store from its mirror", { store: at.ref.name }));
 }
 
@@ -287,8 +299,7 @@ async function restoreUnlocked(at: Located, opts: { whenMissing?: boolean }): Pr
   // Written since the loss: kept beside the store, never deleted.
   if (!missing) keepAside(at.file, "replaced");
   await writeAtomic(at.file, JSON.stringify(saved, null, 2));
-  fs.rmSync(lossPath(at.file), { force: true });
-  unmovable.delete(at.file);
+  dropLoss(at.file);
   logger.warn({ store: at.ref.name }, "[tethr] a store was restored from its mirror");
   return "restored";
 }

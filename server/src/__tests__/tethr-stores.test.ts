@@ -156,6 +156,27 @@ describe("tethr stores: the shared reader", () => {
     expect(await checkSpend(A, c, { amount: 40 }, autonomy)).toMatchObject({ withinCap: true });
   });
 
+  it("still fails safe when the file can't even be moved aside (a folder that can't be written to)", () => {
+    const locked = path.join(dir, "locked");
+    fs.mkdirSync(locked);
+    const file = path.join(locked, "paused.json");
+    process.env.TETHR_PAUSED_FILE = file;
+    fs.writeFileSync(file, "{broken");
+    fs.chmodSync(locked, 0o555);
+    try {
+      expect(isAgentsPaused(A)).toBe(true);
+      expect(isAgentsPaused(A)).toBe(true);
+      expect(getThrottleState(A).reason).toBe(PAUSE_UNKNOWN_REASON);
+      // Nothing could be written there (root ignores the lock, so it isn't checked then): the file is as it was.
+      if (process.getuid?.() !== 0) {
+        expect(fs.readdirSync(locked)).toEqual(["paused.json"]);
+        expect(fs.readFileSync(file, "utf8")).toBe("{broken");
+      }
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+  });
+
   it("a store without a safety just starts empty, with its copy kept", async () => {
     await updateIntegrations(A, { shell: "ask" });
     const file = process.env.TETHR_INTEGRATIONS_FILE!;
@@ -512,6 +533,12 @@ describePg("tethr stores: the mirror in Postgres", () => {
     fs.writeFileSync(memoryFile, "changed by hand");
     expect(await restoreMemoryFiles(root)).toBe(0);
     expect(fs.readFileSync(memoryFile, "utf8")).toBe("changed by hand");
+    // Boot does the same, and leaves out a company that was deleted since.
+    fs.rmSync(root, { recursive: true, force: true });
+    await db.insert(tethrStoreMirror).values({ key: `file:memory/${B}/MEMORY.md`, value: { text: "a deleted company's notes" } });
+    expect((await restoreAndMirrorStores(db)).memoryFilesRestored).toBe(2);
+    expect(fs.readFileSync(skillFile, "utf8")).toBe(skillText);
+    expect(fs.existsSync(path.join(root, B))).toBe(false);
   });
 });
 

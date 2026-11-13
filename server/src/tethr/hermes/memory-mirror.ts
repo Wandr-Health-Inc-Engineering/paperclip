@@ -70,14 +70,19 @@ export async function mirrorAllMemoryFiles(root: string): Promise<void> {
   for (const companyId of companies) await mirrorMemoryFiles(root, companyId);
 }
 
-/** Boot: write back each mirrored memory file that is missing from the disk. Returns how many. */
-export async function restoreMemoryFiles(root: string): Promise<number> {
+/**
+ * Boot: write back each mirrored memory file that is missing from the disk.
+ * `stillHere` leaves out a company that was deleted since (its rows stay, its
+ * files don't come back). Returns how many files were written.
+ */
+export async function restoreMemoryFiles(root: string, stillHere: (companyId: string) => boolean = () => true): Promise<number> {
   const mirror = storeMirror();
   if (!mirror) return 0;
   let restored = 0;
   for (const key of await mirror.keys(PREFIX)) {
     const relative = key.slice(PREFIX.length);
     const file = path.resolve(root, relative);
+    if (!stillHere(relative.split("/")[0] ?? "")) continue;
     // A key is only ever written by keyOf; still, never write outside the memory root.
     if (!file.startsWith(path.resolve(root) + path.sep) || fs.existsSync(file)) continue;
     const saved = (await mirror.load(key)) as { text?: unknown } | undefined;

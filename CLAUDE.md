@@ -2778,7 +2778,7 @@ as empty and then overwritten, and a restart failed every queued and running tur
   paused, or the agents are paused, moves to its next time without running (activity
   `tethr_schedule_skipped`). A paused routine is never touched. It runs at boot only: a Mac that slept keeps
   its process, so core's own tick still fires an old miss on wake.
-- Tests: `tethr-stores.test.ts` (27: the reader and each fail-safe, the mirror, boot from a realistic set
+- Tests: `tethr-stores.test.ts` (28: the reader and each fail-safe, the mirror, boot from a realistic set
   of files with every file byte-for-byte unchanged, memory files, the archive, retention and the copy, admin
   guards, restart with a fake Claude and a fake Slack, the missed-schedule chain through core's tick),
   `tethr-chats.test.ts` (the corrupt-file case), UI `lib/tethr-backup.test.ts` (4),
