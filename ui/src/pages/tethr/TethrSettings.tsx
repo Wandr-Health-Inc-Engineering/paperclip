@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { JevDecisionsCard } from "./settings/JevDecisionsCard";
 import { LearnerCard } from "./settings/LearnerCard";
 import { BackupCard } from "./settings/BackupCard";
+import { HealthCard } from "./settings/HealthCard";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Cog, GitCommitHorizontal, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -137,6 +138,7 @@ export function TethrSettings() {
       ) : null}
       {/* Phase 32: outside the fieldset, because a member links, checks and unlinks their own Claude login here. */}
       <AccountsCard companyId={selectedCompanyId} />
+      <HealthCard />
       {/* A disabled fieldset switches off every control inside it; the server refuses the change anyway. */}
       <fieldset disabled={locked} className="m-0 min-w-0 space-y-6 border-0 p-0">
       <ThrottleCard companyId={selectedCompanyId} />

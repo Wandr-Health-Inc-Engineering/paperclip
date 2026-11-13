@@ -52,12 +52,26 @@ FROM base AS production
 ARG USER_UID=1000
 ARG USER_GID=1000
 ARG INSTALL_AGENT_CLIS=true
+# tethr's chat runs on the Claude CLI. It is pinned, so a rebuild never changes the
+# CLI under a running team; raise it on purpose (the default is the version tethr's
+# approval gate was last checked against, 2026-11-11).
+ARG CLAUDE_CODE_VERSION=2.1.252
+# tethr's documents: Chromium prints PDFs (make_document, the Drive mirror) and
+# poppler's pdftotext reads them (the Inbox). Set to false for an image without tethr.
+ARG INSTALL_TETHR_DOC_TOOLS=true
+# Chromium lives outside /paperclip: that path is a volume, which would hide it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers
 WORKDIR /app
 COPY --chown=node:node --from=build /app /app
 RUN apt-get update \
   && apt-get install -y --no-install-recommends openssh-client jq \
   && if [ "$INSTALL_AGENT_CLIS" = "true" ]; then \
-    npm install --global --omit=dev @anthropic-ai/claude-code@latest @openai/codex@latest opencode-ai; \
+    npm install --global --omit=dev "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" @openai/codex@latest opencode-ai; \
+  fi \
+  && if [ "$INSTALL_TETHR_DOC_TOOLS" = "true" ]; then \
+    apt-get install -y --no-install-recommends poppler-utils \
+    && /app/server/node_modules/.bin/playwright install --with-deps --only-shell chromium \
+    && chmod -R a+rX /opt/playwright-browsers; \
   fi \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /paperclip \

@@ -4,6 +4,7 @@ import type { Db } from "@paperclipai/db";
 import { companies, tethrStoreMirror } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { logFailure } from "./best-effort.js";
+import { raiseAlert, storeAlert } from "./health/alerts.js";
 import { notificationService } from "./notify.js";
 import {
   connectStoreMirror,
@@ -81,9 +82,15 @@ async function tellEveryCompany(db: Db, ref: StoreRef, loss: StoreLoss, outcome:
   }
 }
 
+/** A lost store: the bell in every company (once per store), and one Slack post an hour for its kind of alert. */
+async function announceLostStore(db: Db, ref: StoreRef, loss: StoreLoss, outcome: StoreRecovery): Promise<void> {
+  await tellEveryCompany(db, ref, loss, outcome);
+  await raiseAlert(db, storeAlert(ref.name, outcome === "restored" ? "restored" : "lost"));
+}
+
 /** Point the stores at this database: every write is mirrored, a lost store is restored and announced. */
 export function connectStores(db: Db): void {
-  connectStoreMirror(dbStoreMirror(db), (ref, loss, outcome) => tellEveryCompany(db, ref, loss, outcome));
+  connectStoreMirror(dbStoreMirror(db), (ref, loss, outcome) => announceLostStore(db, ref, loss, outcome));
 }
 
 export function disconnectStores(): void {

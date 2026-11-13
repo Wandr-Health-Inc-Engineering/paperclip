@@ -125,7 +125,8 @@ code (Sentry, Pulse, Google Ads, Keyword Planner) stays live and allowlisted.
   return HTML.
 - **Slack formatting:** outbound answers pass through `toSlackMrkdwn` (slack.ts) — GFM
   headers/bold/tables/links → Slack mrkdwn (tables become labeled bullets). Never post raw
-  `##`/`**`/pipes again.
+  `##`/`**`/pipes again. Since phase 34 a link is written `text (url)`, and `&`, `<`, `>` are
+  escaped (see "Health, alerts and the host").
 
 ### Phase 16 — growth operations control plane (2026-11-07, Mark as COO)
 
@@ -236,7 +237,7 @@ The specialists were barely used (in the last 100 requests @tethr handled 35, ea
 - `server/src/tethr/**` — the whole L2 engine: `routing.ts`, `worker.ts`, `gating.ts`, `drive.ts`, `org.ts`, `memory.ts`, `notify.ts`, `digest.ts`, `state.ts`, `export.ts`, `adapter.ts`, `index.ts`, plus `llm/` (mock ↔ claude), `tools/` (allowlisted registry), `seed/` (`wandr-growth.ts`).
 - `server/src/routes/tethr.ts` — the Tethr REST surface. (`routes/health.ts` = the existing `/health` + `/api/health` health endpoints — reuse, don't add another.)
 - `ui/src/pages/tethr/**` + `ui/src/components/tethr/**` — the 10 pages.
-- `packages/db/src/schema/tethr_*.ts` — 8 tables (`tethr_divisions`, `tethr_agent_profiles`, `tethr_subagents`, `tethr_route_runs`, `tethr_outputs`, `tethr_drive*`, `tethr_memories`, `tethr_notifications`; later `tethr_goal_metrics`, `tethr_members`, `tethr_ideas`, `tethr_decisions`, `tethr_inbox_items`, `tethr_lessons`, `tethr_memory_notes`, `tethr_changes`). Migrations through **0100**.
+- `packages/db/src/schema/tethr_*.ts` — 8 tables (`tethr_divisions`, `tethr_agent_profiles`, `tethr_subagents`, `tethr_route_runs`, `tethr_outputs`, `tethr_drive*`, `tethr_memories`, `tethr_notifications`; later `tethr_goal_metrics`, `tethr_members`, `tethr_ideas`, `tethr_decisions`, `tethr_inbox_items`, `tethr_lessons`, `tethr_memory_notes`, `tethr_changes`, `tethr_store_mirror`, `tethr_turn_slack_targets`). Migrations through **0104**.
 
 ## Merge-safe rule (non-negotiable)
 
@@ -310,22 +311,26 @@ node scripts/tethr-screenshots.mjs                          # 32-capture screens
 
 ## Deploy (Railway)
 
-Config-as-code: **`railway.toml`** (repo root) builds the root `Dockerfile` (multi-stage;
-`production` stage serves UI + API on :3100), healthcheck `/api/health`. One managed
-Postgres, mock LLM. Deploy = `railway up` after the one-time `railway login/init/add` (full
-runbook: `tasks/phase-1.md`; the account-linked steps are gate **A1** in `MANUAL-STEPS.md`).
+**Rewritten 2026-11-12 (phase 34): see "Health, alerts and the host", `RUNBOOK.md` ("Hosts") and
+`MIGRATION-NOTES.md`.** Never deployed; the image was not built or run by any build.
 
+Config-as-code: **`railway.toml`** (repo root) builds the root `Dockerfile` (multi-stage;
+`production` stage serves UI + API on :3100), healthcheck `/api/health`. One managed Postgres.
+Deploy = `railway up` after the one-time `railway login/init/add` (the account-linked steps are
+gates **A1** and **C6l** in `MANUAL-STEPS.md`).
+
+- **The chat is the Claude CLI in the image**, pinned by `CLAUDE_CODE_VERSION`. On a server it runs
+  on the company key (`TETHR_COMPANY_API_KEY`, phase 32); a subscription login would need an
+  interactive sign-in inside the container. `ANTHROPIC_API_KEY` is the classic engine's.
 - **Env vars live as Railway service variables** (never in git): `DATABASE_URL`
   (`${{Postgres.DATABASE_URL}}`, internal → no sslmode), `PAPERCLIP_MIGRATION_AUTO_APPLY=true`,
-  `BETTER_AUTH_SECRET`, `PAPERCLIP_PUBLIC_URL`. Live LLM (`ANTHROPIC_API_KEY`) is added only
-  in Phase 3.
+  `BETTER_AUTH_SECRET`, `PAPERCLIP_PUBLIC_URL`, `TETHR_COMPANY_API_KEY`, the Slack tokens.
 - **Railway URL:** _(set after first deploy — update here)_.
-- **Ephemeral FS caveat:** Railway wipes the container FS on redeploy. All durable data is in
-  managed Postgres and survives; only uploaded Drive file *bytes* (local_disk) are lost on
-  redeploy until the S3/R2 swap. Attach a Railway Volume at `/paperclip` to persist them now.
-- **First-run auth:** deploy defaults to `authenticated`/`private` (org not world-readable) —
-  first visit creates the admin login (better-auth, stored in Postgres). Fallback for the
-  shakedown: `PAPERCLIP_DEPLOYMENT_MODE=local_trusted`. Real multi-user logins land in Phase 9.
+- **A Volume at `/paperclip` is required.** Railway wipes the container FS on redeploy. Postgres
+  keeps the data and a copy of tethr's stores (written back at boot); the keys in `.env`, the
+  chat's files, the Claude CLI's sessions and the backups live on the Volume.
+- **First-run auth:** the image defaults to `authenticated`/`private`: the first visit creates
+  the admin sign-in. Teammates: MANUAL-STEPS C6g.
 
 ## Slack (#tethr)
 
@@ -1486,7 +1491,10 @@ Slack, it suggests an idea). Plan: `tasks/phase-21.md`.
 
 ## Security audit fixes (2026-11-11): invariants to keep
 
-Report: `tasks/security-audit-2026-11-11.md` (criticals and highs fixed; mediums and lows open).
+Report: `tasks/security-audit-2026-11-11.md` (criticals and highs fixed). Closed since: M1 (server
+secrets in the Claude process, phase 32); M6 (Slack approvals and controls), Slack escaping, request
+bodies in the log and the message size limit (phase 34, "Health, alerts and the host"). The other
+mediums and lows are open; the report's status lines say which.
 - **Tool paths are what Claude Code opens** (`policy.ts toolPath`): trimmed, a leading `~`/`~/` is the home
   folder (Claude Code expands it AFTER the hook for `path`, so `~/.paperclip/...` used to pass as inside 00
   Tethr), `~user` refused, symlinks resolved on both sides (`realish`). Settings also deny
@@ -2893,6 +2901,9 @@ corpus once via `POST /api/tethr/:companyId/seed-memory` (or `scripts/tethr-seed
 
 ## Observability & ops (Phase 9)
 
+**Widened in phase 34: "Health, alerts and the host" is the current description** (deep health
+sees the chat; server errors reach Slack, once an hour for that kind of alert, not per class).
+
 `observability.ts`: `reportServerError` → #scout, throttled 1/error-class/hour; `deepHealthCheck`
 → `GET /api/tethr/health/deep` (200/503, for an uptime pinger). `adapter.ts` reports heartbeat
 failures through it. `digest.ts` `generateWeeklySummary` posts total + per-agent spend vs cap.
@@ -3099,6 +3110,106 @@ as empty and then overwritten, and a restart failed every queued and running tur
   `tethr-chats.test.ts` (the corrupt-file case), UI `lib/tethr-backup.test.ts` (4),
   `settings/BackupCard.test.tsx` (4), `chat/send-again.test.tsx` (2).
 
+## Health, alerts and the host (phase 34, 2026-11-12)
+
+The second half of Phase 34 (`tasks/enhancement-2026-11-12.md`, Finding 5, items 4 to 6). Monitoring used to
+see the database and core's heartbeat only, server errors never reached Slack, the container image couldn't
+run today's chat, the ops docs described the first engine, and several small security items were open.
+No migration, no new store. DECISIONS "Phase 34 decisions, second half". **Nothing here was built as an image,
+deployed, or run against Slack**: MANUAL-STEPS C6j to C6l are the first real checks.
+- **Deep health sees the chat.** `GET /api/tethr/health/deep` (the same route; public, like `/api/health`)
+  answers 200, or **503 when any check is bad**, with `{ ok, status, db, lastHeartbeatAgeSec, checkedAt,
+  checks: [{ key, name, status, detail }] }`. A warning never makes a 503. The answer is kept 10 seconds.
+  - The checks are pure functions (`server/src/tethr/health/checks.ts`); `observability.ts` gathers what they
+    need (`gatherHealthFacts`, `checksFrom`, `deepHealthCheck(db, { fresh })`). Each is ok / warn / bad and
+    **one plain sentence with counts and states only: never a path, a name, an email or anything someone
+    wrote** (the address needs no sign-in).
+  - `database`; `claude_cli` (the file the chat would run is looked for with core's `ensureCommandResolvable`,
+    `TETHR_CLAUDE_CODE_BIN` honoured; **never run**); `brains` (read through phase 32's `listLogins`, `activeHolds`,
+    `keyBudgetHold`, `allBrainsOut`: every login signed out with no key is bad; a hold warns, **even when
+    every brain is out**, since it lifts by itself and phase 32 already tells the admins); `chat`
+    (`chatTurnCounts`: finished runner turns in 30 minutes; a turn a usage limit stopped or a restart cut off
+    is not a failure, a card row is not a turn; bad at three or more failures that are at least half);
+    `slack` (`slackSocketState()` in slack.ts: Socket Mode connected, or a signing secret set for Events);
+    `drive` (only when `TETHR_MIRROR_DIR` is set); `stores` (a lost store that still fails safe at any
+    company; the mirror connected); `backup` (none yet, over 90 minutes, over 3 hours, no copy off the
+    machine); `agents` (paused). What needs the database is left out while it is down.
+  - Railway's and Docker's own health checks stay on `/api/health`: deep health goes 503 for things that
+    should page a person, not fail a deploy.
+- **Alerts that reach people** (`health/alerts.ts`): one post in tethr's Slack channel and one bell in every
+  company, **at most once per kind per hour** (`shouldAlert`, in memory). Kinds: `chat_failures` (three turns
+  failing within ten minutes), `backup_failed`, `store_restored` / `store_lost`, `check_bad`, `server_error`.
+  - **An alert never carries content.** There is no free-text alert: each is made by a builder that takes a
+    count, a check's own sentence, a store's file name or an error's class (`chatFailuresAlert`,
+    `backupFailedAlert`, `storeAlert`, `checksBadAlert`, `serverErrorAlert`). An error's own words go to the
+    server log only.
+  - The watcher (`health/watch.ts startHealthWatch`, from boot, each minute, never under tests): a check must
+    be **bad three ticks in a row** before it alerts (a restart or a reconnect isn't news); an alert the
+    throttle holds back waits for the next tick, so nothing is dropped; a check that recovers can alert
+    again; the chat check has its own alert and never alerts as a bad check.
+  - Sources: the watcher; `startBackups(onFailure)` (backup.ts `scheduledBackup`); the stores' loss listener
+    (store-mirror.ts `announceLostStore`: the store's own bell as before, plus the Slack post); and
+    **server errors**: `reportServerError` (the classic heartbeat) and the last middleware on tethr's router
+    (`routes/tethr-errors.ts`: any tethr route that throws; the route's pattern, never the address; a 4xx
+    refusal is not an error). Before this, server errors were reported from the classic adapter only and
+    without the Slack flag, so they never left the bell.
+  - The bell has no recipient yet (everyone at the company sees it); phase 33 adds recipients.
+- **Slack safety** (security audit M6 and a low):
+  - `verifySlackSignature` **refuses when no signing secret is set** (it used to pass). Socket Mode never used
+    that address and needs no secret.
+  - **Only a decision word decides a card** (`slackDecisionIntent`): approve, approved, accept, accepted,
+    apply, confirm, confirmed; reject, rejected, deny, denied, decline, declined, discard, cancel; alone or
+    leading a reply of at most six words with no question mark. "ok", "yes", "sure", "do it", "lgtm" and "no"
+    are ordinary messages. `isAffirmative` ("yes") still confirms only the classic engine's wipe prompt.
+  - Pause and resume from Slack were already an admin's (phase 31); a test here proves the refusal.
+  - **Text a model or a person wrote is never Slack markup.** `postSlackMessage` runs `safeSlackText` on the
+    text and on every mrkdwn text in the blocks: every `<...>` is escaped unless it is tethr's own (a member
+    mention `<@U…>`, or a link whose address starts with `PAPERCLIP_PUBLIC_URL`). `toSlackMrkdwn` escapes
+    `&`, `<`, `>` first (`escapeSlackText`; a `>` that opens a line stays a quote; safe to run twice) and
+    writes a Markdown link as `text (url)`. A new place that posts to Slack goes through `postSlackMessage`.
+- **The request log** (`server/src/tethr/log-safety.ts`, wired by one line in core `middleware/logger.ts`:
+  `redact: REQUEST_LOG_REDACTION`): cookies, `set-cookie` and the sign-in headers are replaced; a request's
+  body and query are kept as their **shape** (field names, kinds and sizes, never values; a field named like
+  a secret isn't described); a failed query keeps its statement and drops its values. The address is still
+  logged with its query string. `log-safety.ts` imports nothing (the logger loads it first).
+- **Size limits** (`server/src/tethr/message-size.ts refuseTooLong`, one line per route, 413 with a plain
+  sentence): a chat message 40,000 characters (`POST /chats`, `/chats/:threadId/messages`, `/route`; the same
+  as the queued-message edit), an answer's comment 2,000 (it used to be cut silently), a decision's note
+  4,000. A card comment already refused at 4,000.
+- **"Send again"** (`routes/tethr-stores.ts`) asks the rights map: the `work` right, and the sender or an
+  admin (`canChangeMessage`). The backup and lost-store routes stay with the instance admin.
+- **The container** (root `Dockerfile`): the Claude CLI is pinned (`ARG CLAUDE_CODE_VERSION=2.1.252`, the
+  version the gate was last checked against; it was `@latest`); `ARG INSTALL_TETHR_DOC_TOOLS=true` adds
+  poppler (`pdftotext`) and Playwright's own headless Chromium (`documents.ts` launches it with no path, so a
+  system Chromium wouldn't be found) under `PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers`, outside the
+  `/paperclip` volume. `railway.toml`, `RUNBOOK.md` and `MIGRATION-NOTES.md` were rewritten for today's
+  system: what lives in Postgres and what in the instance folder, that a Volume at `/paperclip` is required,
+  the company key as the way to sign in on a server, what an always-on Mac needs, Tailscale or the hosted
+  address with real sign-ins.
+- **The core-changes table** (DECISIONS.md) now names all 98 upstream files the fork changed (70 were
+  missing, 45 of them wording only). The command to check it again is written there.
+- **UI:** Integrations → **Health** (`settings/HealthCard.tsx`, `lib/tethr-health.ts`), under Accounts and
+  usage, outside the admin fieldset (it is read-only and everyone may see it): one line when all is well,
+  what fails first and then what needs a look with each sentence, "Show all", "Check again", refreshed every
+  minute. A 503 with the checks is an answer, not an error (`fetchHealth`).
+- **Keep true:** a health sentence and an alert never carry a path, a name or content; a new alert is a new
+  builder in `alerts.ts`, never free text; a new background job that can fail quietly raises one; a new
+  check is a pure function in `checks.ts` plus its fact in `gatherHealthFacts`; anything posted to Slack goes
+  through `postSlackMessage`; a new route that takes a person's words calls `refuseTooLong`; a new header
+  that proves who is calling joins `SECRET_REQUEST_HEADERS`; a new core file change gets its row.
+- **Not done / not verified:** the image was never built (Playwright's `--with-deps` on Debian trixie is
+  unproven); a production build as a service on a Mac was never run; no alert was posted to a real Slack; the
+  Health card was checked in tests, not in a browser; the dependency updates the audit flags are listed in
+  MANUAL-STEPS C6m and not made; the spend cap's check-and-record race (audit M9) and the other open
+  mediums and lows are untouched.
+- Tests: `tethr-health.test.ts` (39: each check's ok, warn and bad; the route's 200 and 503 and that it names
+  no path; chat turn counting; alert wording, throttling, and that an alert never carries content; a
+  throwing route, a failing backup, a restored store; the watcher's three ticks, the held-back alert and the
+  recovery; the Events address without a secret; "ok" not approving; pause from Slack refused for a member
+  and a stranger; Slack escaping; the request log through a real pino and pino-http; the size limit on
+  five routes), `tethr-slack.test.ts` (decision words, the link form, the signature), UI
+  `lib/tethr-health.test.ts` (5), `settings/HealthCard.test.tsx` (4).
+
 ## Brand lock — "Smoked Glass" (any UI work; reskinned 2026-11-07)
 
 Frosted panels floating over warm ink: the Aina glass card + Oura's calm and big light numbers
@@ -3228,6 +3339,13 @@ At a gate: print the exact commands / dashboard steps, add them to
 | 9 | Observability, budgets, access control | **built** (error→#scout throttled, deep health route, weekly spend digest, RUNBOOK; auth = core better-auth, 3-user setup) |
 | 10 | Scale review vs $1M-no-hiring | excluded (needs steady-state data) |
 | 11 | Clean slate: one coordinator (@tethr) | **built + tested** (`seed/tethr-core.ts`, router resolution, Slack thread answers, 8 tests); old org archived not deleted; Slack app rename = manual **A2** |
+
+**Since that table (2026-11-12):** the "tethr for a team" plan, `tasks/enhancement-2026-11-12.md`, is
+built on the local `team-build` branch: phases **29.1** (model, effort, cost meter), **30** (one truth),
+**30b** (the live team map), **31** (identity and roles), **32** (the company key, personal logins,
+limits) and **34** (stores, backups, restart-safe work; health, alerts and the host) are built, and
+**33** (each person's own chat, notifications with a recipient, connections with an owner) is in
+progress. Each has its own section above. Nothing is pushed.
 
 Full run instructions: `docs/tethr-buildout/RUN-ALL-PROMPT.md`. Remaining human actions
 (the deliverable Mark cares about most): `docs/tethr-buildout/MANUAL-STEPS.md`.

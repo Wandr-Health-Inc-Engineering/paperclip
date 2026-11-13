@@ -622,6 +622,69 @@ data in the store files, so every step had to roll out onto them without changin
 - **34.16 `prepareTethr` is awaited in `server/src/index.ts`.** `maybeAutoSeed` is not awaited, so a store
   could be read as missing, or the scheduler could tick, before the restore and the sorting finished.
 
+## Phase 34 decisions, second half (health, alerts, the host)
+
+Plan: `tasks/enhancement-2026-11-12.md`, Finding 5 and Phase 34 items 4 to 6. Another lane was changing the
+chat routes, the notifier and the Integrations page at the same time, so the shared files were touched as
+little as possible.
+
+- **34.17 Health sentences are written for a public address.** The deep health route needs no sign-in (an
+  outside pinger has none), so every check says counts and states only. The Health card shows the same
+  sentences instead of a richer, signed-in version: one set of words, nothing to keep in step.
+- **34.18 Any bad check is a 503; a warning never is.** The pinger is the one alarm that works when Slack
+  doesn't, so a bad Slack connection or a stopped backup must reach it. The price: a pinger says "down" for
+  things that are degraded, not down. Railway's and Docker's own checks stay on `/api/health`, so a
+  degraded tethr never fails a deploy or restarts in a loop.
+- **34.18a Out of usage is a warning, even when every brain is out.** It is the state Finding 2 says
+  happens regularly on one subscription, it lifts by itself, and phase 32 already rings once per limit. As
+  "bad" it would turn the pinger red and raise a second alert at every session limit. Signed out with no key
+  is bad: only a person fixes that.
+- **34.19 "Bad" needs three failures that are at least half the turns.** One failed turn in a busy half
+  hour is a warning. A turn a usage limit stopped is the brains check's business, and one a restart cut off
+  is not the chat failing: neither counts.
+- **34.20 An alert can't carry content, by construction.** There is no `raiseAlert(title, body)` for
+  callers: only builders that take a number, a check, a store's name or an error's class. `reportServerError`
+  keeps its `message` parameter for the one old caller and writes it to the server log only.
+- **34.21 Throttled per kind, and a held-back check waits.** "Once per kind per hour" would drop the second
+  bad check of an hour for good if alerts fired on the change alone. So the watcher keeps what it hasn't
+  announced and sends one post listing every lasting bad check when the hour is up. Server errors do lose
+  the second one of an hour (logged, not posted): the post says so.
+- **34.22 Three minutes bad before a check alerts.** A restart leaves Slack reconnecting and the first
+  backup two minutes away; a network change drops Socket Mode for seconds. The page still shows bad at
+  once; only the alert waits.
+- **34.23 The bell rings for everyone at each company.** Notifications have no recipient in this lane (the
+  other one adds them). When they do, alerts should go to admins only.
+- **34.24 Slack text is made safe at the one place everything is posted.** Escaping at each call site would
+  mean editing a dozen files (several in the other lane) and missing the next one. `postSlackMessage`
+  escapes every `<...>` that isn't tethr's own markup, and is safe on text already escaped. A link under a
+  label is refused for model text (`text (url)`): the address always shows.
+- **34.25 Only decision words decide, and only in a short reply.** The brief asked that "ok" not approve.
+  A bare "no" doesn't reject either (it is as likely an answer to a question), and a long message that opens
+  with "approve" or "confirm" is a message: a card runs exactly what it shows, so a conditional approval
+  must not approve. A card code (the audit's suggestion) was not added: it needs the card's Slack line,
+  which is in the other lane's file.
+- **34.26 The Events address fails closed.** With no signing secret nothing can be checked, so nothing is
+  accepted. Local development never used that address (Socket Mode).
+- **34.27 The log keeps a body's shape for every route, core's too.** Redacting by field name can't know
+  that `value` holds a key or `text` holds a customer's words. Shapes keep what debugging a 400 needs (which
+  fields, what kinds, how long). Core routes lose the values in their failed-request logs: accepted. It is
+  one config line in core's logger; the rules live in tethr's file.
+- **34.28 Size limits refuse; they never cut.** An answer's comment was cut at 2,000 characters without a
+  word. The numbers are the ones already in use (40,000 for a queued edit, 4,000 for a card comment).
+- **34.29 The image carries Playwright's own Chromium.** `documents.ts` calls `chromium.launch()` with no
+  path, which finds only Playwright's download; Debian's `chromium` package would sit unused. It is installed
+  outside `/paperclip` because that path is a volume. The CLI is pinned to the version the approval gate was
+  checked against (2.1.252, confirmed to exist on the registry), not "latest": the gate's rules depend on
+  how the CLI treats paths and hooks.
+- **34.30 The backup schedule was left alone.** After a long sleep or a long time off, the backup check can
+  read bad until the next backup runs (two minutes after a start; on waking, whenever the hourly timer
+  fires, which was not measured). The three-minute rule covers a start. If a Mac that sleeps turns out to
+  alert about backups every morning, make the backup run when the last one is over an hour old instead of
+  on a fixed timer. Reworking the first half's scheduler was out of scope here.
+- **34.31 The core-changes table names every file, wording changes included.** 45 of the 98 are only
+  "Paperclip" → "tethr". They are listed by path anyway: a merge touches each, and "about 46 more" was how
+  the table went stale.
+
 ## Phase 32 decisions (brains for a team, 2026-11-12)
 
 Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29.md`, "Logins", "Limits",
@@ -686,17 +749,17 @@ Every core file touched, with reason. Everything else Tethr lives in new files.
 |------|--------|-----|
 | `packages/db/src/schema/index.ts` | + exports for `tethr_*` schema files | barrel is the only registration point |
 | `ui/src/main.tsx` | Imports `tethr-theme.css`. 2026-11-08: the service worker registers in production only; in dev it's unregistered and its cache cleared (a request that failed during a dev-server restart made it serve hours-old source modules, e.g. the old intro) | app entry is the only place both happen |
-| `packages/shared/src/constants.ts` (or new `tethr.ts` + index export) | + Tethr status constants | match core enum convention |
+| `packages/shared/src/index.ts` | + `export * from "./tethr.js"` (tethr's constants live in new `tethr*.ts` files; `constants.ts` itself was never changed, as this row once said it might be) | the package's one export point |
 | `server/src/app.ts` | + mount line for `tethrRoutes` + `initTethr(db)` (adapter registration) | route registration point |
 | `server/src/index.ts` | + 1 line `maybeAutoSeed(db)` at startup | seeding is a boot concern, not an app-construction concern (keeps API tests clean) |
-| `server/src/adapters/index.ts` | + 1 registry entry for `tethr-llm` | documented adapter seam |
+| `server/src/adapters/index.ts` | **No change today** (checked 2026-11-13: the file matches upstream). tethr registers `tethr_llm` at start by calling core's own `registerServerAdapter` from `server/src/tethr/adapter.ts` | documented adapter seam |
 | `ui/src/App.tsx` | + route entries for Tethr pages; Phase 15: `/inbox*` → redirect to `/queue` (Inbox retired — its Approve flipped the approvals row without calling `gating.decide`, so Tethr outputs never published/applied; Queue is the single approval surface) | route table |
 | `ui/src/components/Sidebar.tsx` | + "Operate" nav section; Phase 12 de-dup: dropped overlapping core nav items (Runs→Routines, Costs→Budgets, Org→Company, Activity→the Tethr trail) per Mark — routes untouched, only nav links; Phase 15: Inbox nav item removed (see App.tsx row) | nav registration point |
 | `ui/src/components/CommandPalette.tsx` | + page entries; Phase 15: Inbox entry removed | palette registration point |
 | `ui/src/components/MobileBottomNav.tsx` | Phase 15: Inbox tab → Queue tab (same reason as the App.tsx inbox row). 2026-11-08 mobile pass: the five tabs are Chat · Growth · Queue · Drive · Issues (Home, Create and Agents stay in the drawer), since the chat is tethr's main screen and was missing from the phone bar | mobile nav registration point |
 | `ui/src/components/Layout.tsx` | 2026-11-09 phone pass (Mark: "we don't need the bottom bar, the hamburger menu does just fine"): the phone bottom tabs are no longer rendered (import + render line removed) and the phone `main` bottom padding drops from 5rem (room for the tabs) to 1.5rem, both plus the safe area. The tabs' scroll-to-hide state and listener are left in place, unused, to keep the diff to three lines; `MobileBottomNav.tsx` stays as the parts bin. | phone shell |
 | `ui/src/lib/company-routes.ts` | + Tethr route roots in `BOARD_ROUTE_ROOTS` | prefix resolver allowlist |
-| `packages/db/src/migrations/meta/_journal.json` | + entries 0086–0089 | inherent to adding migrations |
+| `packages/db/src/migrations/meta/_journal.json` | + entries 0086–0104 | inherent to adding migrations |
 | `server/src/services/companies.ts` | remove(): FK-order fix + routine/budget/tethr tables | pre-existing core bug (V1 log), now fixed + tested |
 | `ui/src/components/BreadcrumbBar.tsx` | + `<TethrBell />` next to the theme toggle | global toolbar is the only bell mount point |
 | `ui/src/styles/tethr-theme.css` | + routing-flow / stagger animation section | the brand layer is designed to be extended here |
@@ -734,14 +797,37 @@ Every core file touched, with reason. Everything else Tethr lives in new files.
 | `server/src/app.ts` | 2026-11-11: every response carries `Content-Security-Policy: img-src 'self' data: blob:; frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` | audit H1 + M3: a Markdown image in model text fetched another site with data in its URL; any site could frame the app over Approve |
 | `ui/src/components/MarkdownBody.tsx` | 2026-11-11: `img` is always overridden; an image from another site renders as "Image not loaded: …" (`SafeImg`, `lib/safe-image.ts`) | audit H1, same reason (defense in depth behind the CSP) |
 | `server/src/index.ts` | 2026-11-12 (phase 34): + `await prepareTethr(db)` before `maybeAutoSeed`, and its name in the existing import from `./tethr/boot.js` | the stores must be restored from their mirror, and missed schedules sorted, before anything is served or core's scheduler ticks; `maybeAutoSeed` is not awaited. It returns at once under tests and never throws |
-| `.gitignore` | + `.tethr-data/` | local data dir |
+| `server/src/middleware/logger.ts` | 2026-11-12 (phase 34): the logger's `redact` option is `REQUEST_LOG_REDACTION` from `server/src/tethr/log-safety.ts` instead of the one path `req.headers.authorization` (one config line + its import) | security audit: a failed request logged its whole body (a refused key save kept the key) and the cookie header. The list and its rules live in tethr's file; upstream's logger keeps its shape. Upstreamable as a wider redaction list |
+| `Dockerfile` | Phase 1: `ARG INSTALL_AGENT_CLIS` around the CLI install, and a `HEALTHCHECK` on `/api/health`. 2026-11-12 (phase 34): the Claude CLI is pinned (`ARG CLAUDE_CODE_VERSION`, was `@latest`); `ARG INSTALL_TETHR_DOC_TOOLS` adds poppler and Playwright's headless Chromium under `PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers` (outside the `/paperclip` volume). Not built or run | the chat is the Claude CLI, so a rebuild must not change it; PDFs need Chromium and `pdftotext` |
+| `docker/docker-compose.yml` | 2026-05-16 ("add infra, draft 1", before the tethr build): builds `Dockerfile.local` (via `SCOUT_DOCKERFILE`), reads `../.env`, sets `PAPERCLIP_HOME`/`INSTANCE_ID`/`CONFIG` and `PAPERCLIP_MIGRATION_AUTO_APPLY`, renames the volume `scout-data`, and **gives `BETTER_AUTH_SECRET` a default (`paperclip-dev-secret`) where upstream refuses to start without one** | local compose convenience from the Scout era. The default secret makes this file unfit for anything reachable by others: set a real `BETTER_AUTH_SECRET`, or restore upstream's line at the next merge |
+| `server/package.json`, `pnpm-lock.yaml` | + four server dependencies: `marked`, `docx`, `pptxgenjs`, `playwright` (and their lockfile entries) | the document renderers (phase 13 mirror, phase 22 `make_document`): Markdown, Word, PowerPoint, and Chromium for PDFs |
+| `server/src/__tests__/board-mutation-guard.test.ts`, `server/src/__tests__/private-hostname-guard.test.ts` | 2026-11-11: + cases for the two guards' new rules (cross-site requests refused on a local install; Host and X-Forwarded-Host both checked) | tests for the audit's core changes in the rows above; they go upstream with them |
+| `ui/public/favicon.svg`, `ui/public/favicon.ico`, `ui/public/favicon-16x16.png`, `ui/public/favicon-32x32.png`, `ui/public/apple-touch-icon.png`, `ui/public/android-chrome-192x192.png`, `ui/public/android-chrome-512x512.png`, `ui/public/site.webmanifest` | the icons are tethr's nebula mark (drawn by `scripts/tethr-icon/`); the manifest says tethr, with the Night ground as its colours | the app's own mark and name |
+| `ui/src/components/Sidebar.test.tsx`, `ui/src/components/SidebarAccountMenu.test.tsx` | the tests behind the "(+ test)" notes in the Sidebar and SidebarAccountMenu rows above: the sidebar's order and groups; the theme item and the version line | they test core files this table already lists |
+| `ui/src/context/BreadcrumbContext.tsx` | the browser tab's title ends with the product name from `ui/src/lib/brand.ts` instead of the literal "Paperclip" (one line + import) | the one place the tab title is built |
+| `ui/src/pages/InviteLanding.test.tsx` | expects tethr's wording, and the mark as an inline `svg` where upstream had an `img` | follows the invite page's wording and tethr's mark |
+| `ui/src/components/ActivityCharts.tsx` | reskin (2026-05-20): `data-tethr-chart-bar` on the four chart bars | a hook for the brand layer to style the bars; no behaviour change |
+| `ui/src/components/CompanyPatternIcon.tsx` | reskin (2026-05-20): the dithered colour pattern (about 170 lines) is replaced by a monochrome placeholder; the colour prop is kept and unused | the brand is monochrome. **A real rewrite of a core component: expect a conflict here on a merge** |
+| `ui/src/components/IssueLinkQuicklook.tsx`, `ui/src/components/IssueLinkQuicklook.test.tsx`, `ui/src/components/IssuesQuicklook.tsx` | reskin (2026-05-20): the issue quicklook opens on a click, not on hover (hover only warms the cache); the first click on a link opens it, the link inside navigates | hover popovers got in the way. **A behaviour change in core components: expect a conflict here on a merge** |
+| `ui/src/adapters/codex-local/config-fields.tsx`, `ui/src/adapters/dynamic-loader.ts`, `ui/src/adapters/openclaw-gateway/config-fields.tsx`, `ui/src/components/AccountingModelCard.tsx`, `ui/src/components/CloudAccessGate.tsx`, `ui/src/components/ExecutionWorkspaceCloseDialog.tsx`, `ui/src/components/IssueChatThread.test.tsx`, `ui/src/components/IssueChatThread.tsx`, `ui/src/components/IssueChatThreadSystemNotice.test.tsx`, `ui/src/components/IssueRecoveryActionCard.tsx`, `ui/src/components/IssueRunLedger.tsx`, `ui/src/components/IssueScheduledRetryCard.tsx`, `ui/src/components/JsonSchemaForm.tsx`, `ui/src/components/OutputFeedbackButtons.tsx`, `ui/src/components/ProjectProperties.tsx`, `ui/src/components/RoutineHistoryTab.tsx`, `ui/src/components/RoutineVariablesEditor.tsx`, `ui/src/components/WorkspaceRuntimeControls.tsx`, `ui/src/components/agent-config-primitives.tsx`, `ui/src/context/BreadcrumbContext.test.tsx`, `ui/src/lib/issue-chat-messages.ts`, `ui/src/pages/AgentDetail.tsx`, `ui/src/pages/CliAuth.tsx`, `ui/src/pages/CompanyEnvironments.tsx`, `ui/src/pages/CompanyImport.tsx`, `ui/src/pages/CompanyInvites.test.tsx`, `ui/src/pages/CompanyInvites.tsx`, `ui/src/pages/CompanySettings.tsx`, `ui/src/pages/CompanySkills.tsx`, `ui/src/pages/DesignGuide.tsx`, `ui/src/pages/ExecutionWorkspaceDetail.tsx`, `ui/src/pages/InstanceGeneralSettings.tsx`, `ui/src/pages/InviteLanding.tsx`, `ui/src/pages/InviteUxLab.tsx`, `ui/src/pages/NewAgent.tsx`, `ui/src/pages/PluginManager.tsx`, `ui/src/pages/ProfileSettings.tsx`, `ui/src/pages/ProjectWorkspaceDetail.tsx`, `ui/src/pages/RoutineDetail.tsx`, `ui/src/pages/Routines.tsx`, `ui/src/pages/RunTranscriptUxLab.tsx`, `ui/src/pages/Secrets.tsx`, `ui/src/pages/SystemNoticeUxLab.tsx`, `ui/src/pages/secrets/ImportFromVaultDialog.test.tsx`, `ui/src/pages/secrets/ImportFromVaultDialog.tsx` | **wording only**: "Paperclip" → "tethr" in text people read (labels, help text, empty states, error messages) and in the tests that assert it. Nothing else differs in these 45 files (checked line by line, 2026-11-13) | the product is called tethr. Each is a small textual conflict at most on a merge; a later pass could move the name into `ui/src/lib/brand.ts` and shrink this row to nothing |
+| `.gitignore` | + `.tethr-data/`, Terraform state files, the Command Center's built app, and the nested `tethr-site/` repository | local data and build output |
 | `.env.example` | + Tethr vars (commented, blank) | 12-factor |
 | `README.md` | + a 5-line fork banner above the upstream header pointing at `TETHR-ENGINEERING.md` + `CLAUDE.md` | an engineer landing on the repo has to be told this is a fork and where the map is; upstream's README body is untouched below it |
 
-Verified with `git diff --diff-filter=M --stat 436dc2b7..HEAD`: 12 modified files,
-230 insertions / 1 deletion — everything else is new files.
+**Reconciled against upstream, 2026-11-13 (phase 34).** `git diff --diff-filter=M --name-only
+$(git merge-base upstream/master HEAD) HEAD` lists **98 files the fork changed that exist upstream**
+(merge-base `4c47eb46c`, 2026-05-15; the fork is 914 commits behind `upstream/master`). Every one of
+the 98 is named in the table above; 70 were missing before this pass (45 of them wording only). No
+upstream file is deleted or renamed. Everything else in the fork is new files. To check again, run
+that command and look for each path in this section.
 
-(Reskin-era copy edits across pages predate this build and are documented in BRANDING.md.)
+An earlier note here counted 12 modified files against `436dc2b7`, which was the fork's own reskin
+commit, not upstream, so it left out everything the reskin had already changed.
+
+Where a merge will hurt most, in order: `ui/src/components/Sidebar.tsx`, `SidebarAccountMenu.tsx`,
+`SidebarAgents.tsx`, `App.tsx` and `CommandPalette.tsx` (rewritten nav), `CompanyPatternIcon.tsx` and
+the two quicklook components (reskin rewrites), then the server files changed for the security
+audit (small, and upstreamable).
 
 ## Assumptions
 
