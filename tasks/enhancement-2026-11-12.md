@@ -30,7 +30,8 @@ Five things stand between today's tethr and a team relying on it:
 
 Plus a short list of safety fixes that are wrong even with one user (Phase 30, alongside).
 
-Order: **30 (one truth, safety fixes) → 29.1 (model, effort, cost meter) → 31 (identity, roles) →
+Order: **30 (one truth, safety fixes) → 30b (the live team map) → 29.1 (model, effort, cost meter) →
+31 (identity, roles) →
 32 (company key, personal logins, limits) → 33 (own chats, own connectors) → 34 (always on)**. A
 teammate should not get a sign-in before 31 is done.
 
@@ -311,6 +312,51 @@ not dropped), plus `set_budget`, ownership, the route guards, and the rules text
 Done when: on a throwaway with a stand-in ad account, the main chat asked "how is paid doing against
 its budget" answers with the new figure and its source, with no tool call, right after an agent
 changed it in another chat.
+
+### Phase 30b: the live team map. Medium (right after Phase 30, on its change feed)
+
+Mark, on github.com/alexeyw/lot-map: "I found this and love the UI for tethr on the team and all that
+figure out how to use it best."
+
+What it is: a Claude Code plugin (MIT) that draws a live map beside the chat: a centre, a ring of
+stations (Memory, Files, Shell, Network, Agents, Skills), a pulse out when a call starts and back when
+it ends, red for a refusal or failure, clock hands for a long call, a ring for how full the context
+is, and a feed of the last 16 events.
+
+What tethr takes from it: the idea and the reading rules, drawn in tethr's own React and brand. Its
+classifier (`hooks/classify.ts`) is plain TypeScript that sorts a tool call into a station and keeps
+names only (a file's last two path parts, a web host without its path); tethr's turns use the same
+tool names, so that logic ports with the license notice. Its drawing code targets Claude Code's
+plugin pane and doesn't.
+
+What tethr doesn't do: install the plugin into tethr's own Claude sessions. Those are headless (no
+pane to draw in), and a plugin there receives every tool call's full input. Mark can install it in
+his own Claude Code if he wants it there; that is separate from tethr.
+
+Why this isn't the galaxy again (removed Nov 11 as "an overwhelming bunch of dots"): the stations are
+the people and agents already on the Team page, nothing moves unless something is happening, and the
+feed says in words what each pulse was.
+
+1. **Team page, "Live"** (the org chart becomes the map): tethr in the centre, people above, agents
+   below, the connections that can change things at the sides (the ad account with its budget
+   against the approved one). A run starting sends a pulse from tethr (or the lead) to the agent,
+   which stays lit with its elapsed time; a change sends a pulse from the agent to the connection,
+   then one to everyone who was told (Phase 30's feed, made visible); a card sends a pulse to the
+   person it waits on, who stays amber until they answer; a failure or a limit hold is red. Under it,
+   the feed: the last 16 events in plain words with times. Tapping a node opens what the Team page
+   opens today.
+2. **In a chat**: the working pill opens the same map for that one chat, with what it touches as the
+   stations (you, memory, files, the web, each connection, the team, skills, approvals), the context
+   ring (tethr already tracks it for the 150k rotation), and the model and effort it is running on.
+3. **Data**: one `GET /tethr/:c/activity?since=` (and core's live-events socket for push) merging run
+   starts and ends, each step sorted into a station, cards made and decided, reports, the change feed
+   and holds. Labels are names only, never content. Under Phase 33 a member sees only the agents and
+   chats they may see.
+4. **Brand**: monochrome pulses; color only in the status dots tethr already uses (working, needs a
+   person, stopped). Reduced motion shows states without travel. On a phone the map folds to the feed.
+
+Tests: the classifier (ported cases plus tethr's own tools and connectors), the activity route (names
+only, per-person visibility), UI lib tests for the event-to-pulse rules.
 
 ### Phase 29.1: model, effort and a cost meter. Small
 
