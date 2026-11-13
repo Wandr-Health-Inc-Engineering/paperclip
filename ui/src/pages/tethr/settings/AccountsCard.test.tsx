@@ -13,7 +13,8 @@ const removeLogin = vi.fn(async () => ({ ok: true as const, signOut: 'CLAUDE_CON
 const updateBrainSettings = vi.fn(async () => ({ settings: {} }));
 vi.mock("@/api/tethr", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/tethr")>();
-  return { ...actual, tethrApi: { ...actual.tethrApi, usage: async () => view, addLogin, checkLogin, removeLogin, updateBrainSettings } };
+  const people = async () => ({ people: [{ id: "alec", name: "Alec Rivera", email: null, position: "coo", title: "COO", role: "member", status: "active", slackUserId: null }], positions: [] });
+  return { ...actual, tethrApi: { ...actual.tethrApi, usage: async () => view, people, addLogin, checkLogin, removeLogin, updateBrainSettings } };
 });
 
 const { AccountsCard } = await import("./AccountsCard");
@@ -113,9 +114,17 @@ describe("accounts and usage", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Alec");
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    // An admin says whose it is: their own unless they pick a person, or the company.
+    await settle();
+    const whose = host.querySelector('select[aria-label="Whose login it is"]') as HTMLSelectElement;
+    expect([...whose.options].map((o) => o.textContent)).toEqual(["Mine", "Alec Rivera", "The company's (nobody's chats run on it; company work can)"]);
+    await act(async () => {
+      whose.value = "alec";
+      whose.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await act(async () => button("Make its folder")!.click());
     await settle();
-    expect(addLogin).toHaveBeenCalledWith("c1", { label: "Alec" });
+    expect(addLogin).toHaveBeenCalledWith("c1", { label: "Alec", memberId: "alec" });
     expect(host.textContent).toContain('CLAUDE_CONFIG_DIR="/x/logins/claude-n1" claude auth login');
     expect(button("Copy")).toBeDefined();
     // The new login's own Check (this Mac's login has one too, above it).

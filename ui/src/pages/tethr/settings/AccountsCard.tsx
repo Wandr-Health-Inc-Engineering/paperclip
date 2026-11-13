@@ -214,14 +214,19 @@ export function UsageMeter({ window }: { window: TethrUsageWindow }) {
   );
 }
 
+const MINE = "mine";
+const COMPANY = "company";
+
 /** "Add a login": a name, then the command with Copy, then Check. */
 function AddLogin({ companyId, admin, hasOwn }: { companyId: string; admin: boolean; hasOwn: boolean }) {
   const refresh = useRefresh(companyId);
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState("");
-  const [forCompany, setForCompany] = useState(false);
+  // Whose it is: the admin's own (left out), a person on the team, or the company's (nobody).
+  const [whose, setWhose] = useState<string>(MINE);
+  const people = useQuery({ queryKey: tethrKeys.people(companyId), queryFn: () => tethrApi.people(companyId), enabled: admin && open });
   const add = useMutation({
-    mutationFn: () => tethrApi.addLogin(companyId, { label: label.trim(), ...(admin && forCompany ? { memberId: null } : {}) }),
+    mutationFn: () => tethrApi.addLogin(companyId, { label: label.trim(), ...(admin && whose !== MINE ? { memberId: whose === COMPANY ? null : whose } : {}) }),
     onSuccess: refresh,
   });
   const check = useMutation({ mutationFn: (loginId: string) => tethrApi.checkLogin(companyId, loginId), onSettled: refresh });
@@ -278,9 +283,20 @@ function AddLogin({ companyId, admin, hasOwn }: { companyId: string; admin: bool
         />
       </label>
       {admin ? (
-        <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-          <input type="checkbox" data-slot="toggle" checked={forCompany} onChange={(e) => setForCompany(e.target.checked)} className="h-3.5 w-3.5" />
-          It belongs to the company, not to me (company work can run on it; nobody's chats do)
+        <label className="block space-y-1 text-[12.5px]">
+          <span>Whose it is</span>
+          <select value={whose} onChange={(e) => setWhose(e.target.value)} className="tethr-inset block h-9 w-full bg-transparent px-3 text-[13px] outline-none" aria-label="Whose login it is">
+            <option value={MINE}>Mine</option>
+            {(people.data?.people ?? [])
+              .filter((p) => p.status === "active")
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            <option value={COMPANY}>The company's (nobody's chats run on it; company work can)</option>
+          </select>
+          <span className="block text-[12px] leading-snug text-muted-foreground">A person's own chats run on their login. They sign it in themselves, at the computer tethr runs on.</span>
         </label>
       ) : null}
       <div className="flex items-center gap-2">

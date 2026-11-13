@@ -877,7 +877,9 @@ MANUAL-STEPS C6h is the first real check.
   of credit or at its Console limit, and the stream's refused `rate_limit_event` (kept on the turn state,
   `events.ts limitEvents`). Reset times are read in the setup time zone (`parseResetTime`). **A busy service
   ("overloaded", "rate limit", 529) is not a limit.** `troubleFrom` → `auth` (sign-in expired: the message
-  names the login and its command) or `missing` (the CLI isn't installed). Holds (`recordHold`, `holdOn`,
+  names the login and its command) or `missing` (the CLI isn't installed). Only the end of a failed turn's
+  text is read (the last 600 characters), and a turn that didn't fail counts only when the model wrote
+  nothing and the CLI's limit sentence is all there is: an answer that talks about limits is never one. Holds (`recordHold`, `holdOn`,
   `liftExpiredHolds`): one per brain, kind and model; a one-model hold stops only that model; with no reset
   time a hold rests 1 hour (session) or 6 (week, model).
 - **What happens on a limit** (`brains.ts turnEnded`):
@@ -901,13 +903,15 @@ MANUAL-STEPS C6h is the first real check.
   login's folder, parsed with core's `parseClaudeCliUsageText`, kept five minutes, `setUsageReaderForTests`,
   never under tests otherwise); the key's month against its limit and the caller's share; and for admins where
   each kind of work runs, the brains to pick from and this week by job. **A member sees their own login and
-  the key's totals only.** `GET /usage/hold` → `{ out: { until } | null }` when every brain is out.
+  the key's totals only.** A reading takes a few seconds, so `GET /usage` answers at once with what is known
+  and `usage.pending` (`?wait=1` waits). `GET /usage/hold` → `{ out: { until } | null }` when every brain is out.
 - **Routes** (`routes/tethr-brains.ts`): `POST /logins`, `POST /logins/:id/check`, `PATCH|DELETE /logins/:id`
   (the `work` right + `mayManageLogin`; a member's `memberId` is always their own; only an admin says whose a
   login is), `PUT /brains/settings` (`integrations` right; recorded in the change feed), the retry route.
 - **UI:** Integrations opens with **Accounts and usage** (`settings/AccountsCard.tsx`, outside the admin-only
   fieldset: a member links, checks and unlinks their own login there, titled "your claude login"): each login
-  (dot, email and plan, whose, what runs on it), two meters with reset times, Add a login (name → the command
+  (dot, email and plan, whose, what runs on it), two meters with reset times (read in the background: the
+  page polls while a reading is `pending`), Add a login (a name, and for an admin whose it is → the command
   with Copy → Check), the company key (this month against its limit, the limit, chats on it, each person's
   share), "When one runs out", this week by job. "Where tethr thinks" rows gain **Runs on**
   (`settings/ThinkingCard.tsx RunsOnPicker`). The chat: `chat/limit-card.tsx` (`LimitCard`, `SignInCard`,
@@ -922,12 +926,13 @@ MANUAL-STEPS C6h is the first real check.
   stream's limit event are from the docs); a turn on the key uses the default Claude folder (a folder of its
   own would need the CLI to prove); connectors seen per login ("not seen on this login yet") isn't built; the
   optional "keep the last N% for my own chats" isn't built; `boot.ts` gained one line (`startLimitWatch`).
-- Tests: `tethr-brains.test.ts` (45: secret names and blanks; every limit wording and reset time; the rules of
+- Tests: `tethr-brains.test.ts` (46: secret names and blanks; every limit wording and reset time; the rules of
   `resolveBrain`; logins (folder, command, check through a fake, who may, forget); with real turns: unchanged
   env and arguments with nothing set up, each brain's env, the refusal, real cents and a budget stop, the
   monthly limit with its two notices, the per-person share, no resume across brains, the limit card's record
   and retry, one switch and no loop, a lighter model, sign-in and missing CLI, background work held and
   released with one notice, the Slack line, the login routes, admin-only settings, usage by role, the reset);
+  an answer about limits and another failure not taken for a limit);
   UI `lib/tethr-limits.test.ts` (11), `chat/limit-card.test.tsx` (6), `settings/AccountsCard.test.tsx` (4).
 
 ## The sidebar, regrouped; the growth map is the Skills page (2026-11-11)

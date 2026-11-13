@@ -343,7 +343,7 @@ the first time through is the real check, so do step 1 with a small limit and wa
      PostHog through them (the Friday scorecard) should stay on a login until then.
 4. **Each teammate's own login** (~5 min each, at the Mac tethr runs on). The teammate (or you, for
    them) opens Integrations → Accounts and usage → Add a login (a member sees "Link your Claude
-   login") → gives it a name → tethr shows one command:
+   login") → gives it a name (an admin also picks whose it is) → tethr shows one command:
    `CLAUDE_CONFIG_DIR="<a folder tethr made>" claude auth login`. Run it in a terminal on that Mac
    (the desktop app's terminal works), sign in as that person in the browser that opens, then press
    Check. tethr never sees the password. Their chats run on it from the next message.
