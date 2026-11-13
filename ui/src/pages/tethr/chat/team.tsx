@@ -173,7 +173,9 @@ export function AgentAbout({ agent, companyId, onOpenSettings }: { agent: TethrT
         <button
           type="button"
           onClick={() => pause.mutate(!agent.paused)}
-          disabled={pause.isPending}
+          // Its person's or an admin's call (phase 31); the server refuses anyone else.
+          disabled={pause.isPending || agent.canChange === false}
+          title={agent.canChange === false ? `Only an admin or ${agent.owner?.name ?? "the person it answers to"} can pause or resume ${agent.tag}` : undefined}
           className={cn("tethr-btn h-8 shrink-0 px-3.5 text-[12.5px]", agent.paused ? "tethr-btn-primary" : "tethr-btn-ghost")}
         >
           {agent.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}

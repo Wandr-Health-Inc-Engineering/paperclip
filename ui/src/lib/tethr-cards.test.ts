@@ -38,6 +38,14 @@ describe("what a waiting card says", () => {
     expect(decidedLine({ kind: "team_agent", status: "published" })).toEqual({ tone: "ok", label: "Approved: it's on the team" });
     expect(decidedLine({ kind: "team_change", status: "published" })).toEqual({ tone: "ok", label: "Approved" });
     expect(decidedLine({ kind: "team_agent", status: "rejected" })).toEqual({ tone: "bad", label: "Rejected" });
+    // Phase 31: someone else's decision carries their name; the person looking, and older cards, read as before.
+    const byMark = { decidedBy: { memberId: "m2", name: "Mark Karam" } };
+    expect(decidedLine({ kind: "team_agent", status: "rejected", meta: byMark }, "m1")).toEqual({ tone: "bad", label: "Rejected by Mark Karam" });
+    expect(decidedLine({ kind: "team_agent", status: "published", meta: byMark }, "m1")).toEqual({ tone: "ok", label: "Approved by Mark Karam: it's on the team" });
+    expect(decidedLine({ kind: "team_agent", status: "rejected", meta: byMark }, "m2")).toEqual({ tone: "bad", label: "Rejected" });
+    expect(decidedLine({ kind: "team_agent", status: "rejected", meta: byMark })).toEqual({ tone: "bad", label: "Rejected" });
+    expect(decidedLine({ kind: "external_action", status: "rejected", meta: { ...byMark, closedBy: { via: "comment" } } }, "m1")).toEqual({ tone: "idle", label: "Mark Karam commented" });
+    expect(decidedLine({ kind: "external_action", status: "rejected", meta: { ...byMark, closedBy: { via: "comment" } } }, "m2")).toEqual({ tone: "idle", label: "You commented" });
     // Closed by a comment, not turned down (Mark, 2026-11-11).
     expect(decidedLine({ kind: "external_action", status: "rejected", meta: { closedBy: { via: "comment" } } })).toEqual({ tone: "idle", label: "You commented" });
     expect(decidedLine({ kind: "team_agent", status: "rejected", meta: { applyError: "that tag is taken" } })).toEqual({

@@ -279,7 +279,15 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
           {!data ? (
             loadError ? null : <p className="text-[12.5px] tethr-text-3">Loading…</p>
           ) : (
-            <>
+            <fieldset disabled={data.canChange === false} className="m-0 min-w-0 space-y-6 border-0 p-0">
+              {data.canChange === false ? (
+                <p className="tethr-inset flex items-start gap-2.5 px-3 py-2.5 text-[12.5px] leading-relaxed" role="status">
+                  <StatusDot tone="idle" className="mt-[0.45em]" />
+                  <span>Only an admin or {data.owner?.name ?? "the person it answers to"} can change {data.tag}'s settings. You can read them here.</span>
+                </p>
+              ) : data.adminOnly?.length ? (
+                <p className="text-[12px] leading-snug tethr-text-3">Who it answers to and a connection's approved budget are an admin's to change.</p>
+              ) : null}
               <IconPicker current={data.icon} saving={save.isPending} onPick={(icon) => save.mutate({ icon })} />
 
               <AnswersTo data={data} saving={save.isPending} onPick={(ownerMemberId) => save.mutate({ ownerMemberId })} onOpenLead={() => setCurrent(data.ownerFrom!)} />
@@ -421,7 +429,7 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                   {data.paused ? "Resume" : "Pause"}
                 </button>
               </div>
-            </>
+            </fieldset>
           )}
         </div>
       </aside>

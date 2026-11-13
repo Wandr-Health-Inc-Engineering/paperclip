@@ -57,6 +57,7 @@ import { QueuedTray, waitingBehind } from "./chat/queue";
 import { NeedsYouPill, useNeedsYou } from "./chat/needs-you";
 import { FileThisButton, InboxCard, LessonCard, UrgencyRow } from "./chat/cards";
 import { ApprovalCard, DecidedLine, QuestionCard } from "./chat/decision-cards";
+import { useMe } from "@/components/tethr/useMe";
 import { ChecklistCard } from "./chat/checklist-card";
 import { useCardsLast } from "./chat/cards-last";
 import { STUDY_CARD_SOURCE, StudyCard } from "./chat/study-card";
@@ -959,6 +960,8 @@ function SessionTurn({
   waitsBehind?: boolean;
 }) {
   const queryClient = useQueryClient();
+  // Who is looking: their own decisions read "You", someone else's carry that person's name.
+  const viewerMemberId = useMe(companyId)?.member?.id ?? null;
   const running = ACTIVE.has(run.status);
   const isSystem = run.sourceKey === "chat-system";
   const tools = run.hops.filter((h) => h.layer === "tool");
@@ -1005,7 +1008,7 @@ function SessionTurn({
             <ChecklistCard key={l.id} checklist={l} companyId={companyId} />
           ))}
           {decided.map((o) => (
-            <DecidedLine key={o.id} output={o} />
+            <DecidedLine key={o.id} output={o} viewerMemberId={viewerMemberId} />
           ))}
           {actions.map((o) => (
             <ActionStatus key={o.id} output={o} />

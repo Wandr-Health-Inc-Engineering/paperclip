@@ -3,6 +3,8 @@
 // details say. Used by the chat, the Needs you page and the bell, so all three
 // read the same.
 
+import { deciderName } from "./tethr-rights";
+
 export interface CardOutput {
   kind: string;
   status: string;
@@ -63,15 +65,22 @@ export function closedByComment(output: Pick<CardOutput, "status" | "meta">): bo
   return output.status === "rejected" && closedBy?.via === "comment";
 }
 
-export function decidedLine(output: Pick<CardOutput, "kind" | "status" | "meta">): { tone: "ok" | "bad" | "idle"; label: string } | null {
+/**
+ * A decided card in a line. `viewerMemberId` is the person looking (phase 31): a
+ * decision someone else made names them ("Rejected by Alec Rivera"); their own,
+ * and cards from before names were kept, read as before.
+ */
+export function decidedLine(output: Pick<CardOutput, "kind" | "status" | "meta">, viewerMemberId?: string | null): { tone: "ok" | "bad" | "idle"; label: string } | null {
   if (output.status === "gated" || output.status === "changes_requested") return null;
   const applyError = typeof output.meta?.applyError === "string" ? output.meta.applyError : null;
   if (applyError) return { tone: "bad", label: `Couldn't be applied: ${applyError}` };
-  if (closedByComment(output)) return { tone: "idle", label: "You commented" };
-  if (output.status === "rejected") return { tone: "bad", label: "Rejected" };
-  if (output.kind === "team_agent") return { tone: "ok", label: "Approved: it's on the team" };
-  if (output.kind === "drive_change") return { tone: "ok", label: "Deleted: moved to the archive" };
-  return { tone: "ok", label: "Approved" };
+  const other = deciderName(output, viewerMemberId);
+  const by = other ? ` by ${other}` : "";
+  if (closedByComment(output)) return { tone: "idle", label: other ? `${other} commented` : "You commented" };
+  if (output.status === "rejected") return { tone: "bad", label: `Rejected${by}` };
+  if (output.kind === "team_agent") return { tone: "ok", label: `Approved${by}: it's on the team` };
+  if (output.kind === "drive_change") return { tone: "ok", label: `Deleted${by}: moved to the archive` };
+  return { tone: "ok", label: `Approved${by}` };
 }
 
 export interface CardDetails {

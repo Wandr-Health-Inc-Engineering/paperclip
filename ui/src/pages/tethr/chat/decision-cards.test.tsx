@@ -14,7 +14,7 @@ vi.mock("@/api/tethr", async (importOriginal) => {
   return { ...actual, tethrApi: { ...actual.tethrApi, answerQuestion, commentOnOutput } };
 });
 
-const { ApprovalCard, QuestionCard } = await import("./decision-cards");
+const { ApprovalCard, DecidedLine, QuestionCard } = await import("./decision-cards");
 
 const card = (over: Partial<TethrQuestion>): TethrQuestion => ({
   id: "q1",
@@ -115,5 +115,66 @@ describe("an approval card's comment", () => {
     expect(button("Reject")).toBeUndefined();
     act(() => root.unmount());
     host.remove();
+  });
+});
+
+// Phase 31: a card that isn't this person's to decide says who it waits on, where the buttons would be.
+describe("a card waiting on someone else", () => {
+  let root: Root | null = null;
+  let host: HTMLDivElement;
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = null;
+    host?.remove();
+  });
+  const show = (node: React.ReactNode) => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>));
+    return host.textContent ?? "";
+  };
+  const buttons = () => [...host.querySelectorAll("button")].map((b) => b.textContent?.trim());
+  const output = (over: Partial<TethrChatOutput>): TethrChatOutput => ({ id: "o1", title: "Send the partner email", status: "gated", sensitivity: "public", kind: "external_action", body: "Send the partner email\n\nTo: partners", meta: {}, createdAt: "", ...over });
+
+  it("an approval shows Waiting on <name> instead of Approve, Reject and Comment", () => {
+    const text = show(<ApprovalCard output={output({ decide: { can: false, waitingOn: "Mark Karam" } })} companyId="c1" threadId="t1" />);
+    expect(text).toContain("Waiting on Mark Karam");
+    expect(buttons()).not.toContain("Approve & run");
+    expect(buttons()).not.toContain("Reject");
+    expect(buttons()).not.toContain("Comment");
+    expect(host.querySelector("[role=status]")?.textContent).toBe("Waiting on Mark Karam");
+  });
+
+  it("an approval that is theirs keeps its buttons", () => {
+    const text = show(<ApprovalCard output={output({ decide: { can: true, waitingOn: null } })} companyId="c1" threadId="t1" />);
+    expect(text).not.toContain("Waiting on");
+    expect(buttons()).toEqual(expect.arrayContaining(["Approve & run", "Reject", "Comment"]));
+  });
+
+  it("a question shows who it was put to, with its choices switched off", () => {
+    const question: TethrQuestion = { ...card({ connection: undefined, question: "Spring or summer list?", options: [{ label: "Spring", description: null }, { label: "Summer", description: null }] }), decide: { can: false, waitingOn: "Bea Lind" } };
+    const text = show(<QuestionCard question={question} companyId="c1" />);
+    expect(text).toContain("Waiting on Bea Lind");
+    expect(buttons()).not.toContain("Comment");
+    const choices = [...host.querySelectorAll("button")].filter((b) => ["Spring", "Summer"].includes(b.textContent?.trim() ?? ""));
+    expect(choices).toHaveLength(2);
+    expect(choices.every((b) => b.disabled)).toBe(true);
+  });
+
+  it("a connection card isn't theirs to settle either", () => {
+    const text = show(<QuestionCard question={{ ...card({ access: true }), decide: { can: false, waitingOn: "Alec Rivera" } }} companyId="c1" />);
+    expect(text).toContain("Waiting on Alec Rivera");
+    expect(host.querySelector("button:not([disabled])")?.closest(".hidden")).not.toBeNull();
+  });
+
+  it("a decided card names whoever decided, and says You for the person looking", () => {
+    const decided = output({ status: "rejected", kind: "team_change", meta: { decidedBy: { memberId: "m2", name: "Mark Karam" } } });
+    expect(show(<DecidedLine output={decided} viewerMemberId="m1" />)).toContain("Rejected by Mark Karam");
+    act(() => root?.unmount());
+    host.remove();
+    const text = show(<DecidedLine output={decided} viewerMemberId="m2" />);
+    expect(text).toContain("Rejected");
+    expect(text).not.toContain("by Mark Karam");
   });
 });

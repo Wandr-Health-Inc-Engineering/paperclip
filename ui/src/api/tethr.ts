@@ -200,6 +200,12 @@ export interface TethrRouteRunDetail extends TethrRouteRun {
   }>;
 }
 
+/** Phase 31: whether the person looking may act on a card, and who it waits on when they may not. */
+export interface TethrDecide {
+  can: boolean;
+  waitingOn: string | null;
+}
+
 /** An output as the chat renders it (the full row: body + meta included). */
 export interface TethrChatOutput {
   id: string;
@@ -210,6 +216,7 @@ export interface TethrChatOutput {
   body: string;
   meta: Record<string, unknown>;
   createdAt: string;
+  decide?: TethrDecide;
 }
 
 /** One message exchange in a chat: the request, how it routed, and what came back. */
@@ -251,6 +258,7 @@ export interface TethrChecklist {
   status: "open" | "done" | "dismissed";
   createdAt: string;
   doneAt: string | null;
+  decide?: TethrDecide;
 }
 
 /** Phase 27: everything that waits on a person, as one list. */
@@ -259,7 +267,9 @@ export interface TethrNeedsYou {
   questions: Array<TethrQuestion & { from: string }>;
   connections: Array<TethrQuestion & { from: string }>;
   checklists: Array<TethrChecklist & { from: string }>;
+  /** What waits on the person looking (phase 31); `total` is everything that waits on anyone. */
   count: number;
+  total?: number;
 }
 
 /** Phase 27: a question tethr or an agent put to a person as a card. */
@@ -278,8 +288,9 @@ export interface TethrQuestion {
   /** A connection card whose connection works, but the agent isn't given it: what it needs is access. */
   access?: boolean;
   status: "open" | "answered";
-  answer: { choice: string | null; comment: string | null; by: string; at: string; via: "card" | "chat" } | null;
+  answer: { choice: string | null; comment: string | null; by: string; byMemberId?: string | null; byName?: string | null; at: string; via: "card" | "chat" } | null;
   askedAt: string;
+  decide?: TethrDecide;
 }
 
 /** Phase 26.2: one kind of Jev decision, with its record. */
@@ -548,6 +559,31 @@ export interface TethrMember {
   role: "admin" | "member";
   status: "active" | "invited";
   slackUserId: string | null;
+  /** Phase 31: a sign-in is tied to this person (the sign-in's own id stays on the server). */
+  signInLinked?: boolean;
+}
+
+/** A right from the server's map (server/src/tethr/rights.ts). */
+export type TethrRight = "people" | "slackLink" | "integrations" | "setup" | "pause" | "memory" | "learning" | "team" | "work";
+
+/** Phase 31: who the app is talking to, their role and what they may do. */
+export interface TethrMe {
+  member: { id: string; name: string; title: string; position: string; role: "admin" | "member"; email: string | null; slackLinked: boolean } | null;
+  role: "admin" | "member" | "viewer";
+  onTeam: boolean;
+  /** The single user of a local install (nobody signs in). */
+  local: boolean;
+  instanceAdmin: boolean;
+  name: string | null;
+  rights: Record<TethrRight, boolean>;
+}
+
+/** Someone who can sign in to the company and isn't tied to anyone on the team yet. */
+export interface TethrUnplacedUser {
+  userId: string;
+  name: string;
+  email: string;
+  viewer: boolean;
 }
 
 export interface TethrCompanyProfile {
@@ -743,6 +779,8 @@ export interface TethrTeamAgent {
   ownerName: string | null;
   /** The person on the leadership it answers to: picked (chosen) or whoever fits its job; a sub-agent's is its lead's. */
   owner?: TethrAgentOwner | null;
+  /** Phase 31: may the person looking change its settings or pause it (an admin, or its person)? */
+  canChange?: boolean;
   maxRunsPerDay: number;
   runsToday: number;
   openTasks: number;
@@ -798,6 +836,8 @@ export interface TethrPersonInput {
   positionTitle?: string;
   slackUserId?: string | null;
   role?: "admin" | "member";
+  /** Adding someone who already signs in: the sign-in to tie to them. */
+  userId?: string;
 }
 
 export interface TethrAgentSettings {
@@ -806,6 +846,9 @@ export interface TethrAgentSettings {
   /** Its icon (a core agent icon name); a person can change it here. */
   icon: string | null;
   settingsFrom: string | null;
+  /** Phase 31: may the person looking change it (an admin, or its person)? What only an admin may set. */
+  canChange?: boolean;
+  adminOnly?: string[];
   /** Every tool it has (tethr's own internal tools included). */
   connectors: string[];
   tools: TethrAgentTool[];
@@ -857,6 +900,7 @@ export interface TethrOutputListItem {
   publishedAt: string | null;
   createdAt: string;
   meta: Record<string, unknown>;
+  decide?: TethrDecide;
 }
 
 export interface TethrOutputDetail {
@@ -873,6 +917,7 @@ export interface TethrOutputDetail {
     publishedAt: string | null;
     createdAt: string;
     meta: Record<string, unknown>;
+    decide?: TethrDecide;
   };
   approval: {
     id: string;
@@ -1281,6 +1326,8 @@ export const tethrKeys = {
   routeRuns: (c: string) => ["tethr", c, "route-runs"] as const,
   chats: (c: string) => ["tethr", c, "chats"] as const,
   team: (c: string) => ["tethr", c, "team"] as const,
+  me: (c: string) => ["tethr", c, "me"] as const,
+  people: (c: string) => ["tethr", c, "people"] as const,
   agentSettings: (c: string, tag: string) => ["tethr", c, "team", "settings", tag] as const,
   chatModelChoice: (c: string, threadId: string) => ["tethr", c, "chats", threadId, "model-choice"] as const,
   usageCost: (c: string, days: number) => ["tethr", c, "usage", "cost", days] as const,
@@ -1525,7 +1572,11 @@ export const tethrApi = {
   setChatModelChoice: (c: string, threadId: string, pick: Partial<TethrChoicePick>) =>
     api.put<TethrChatModelChoice>(`/tethr/${c}/chats/${threadId}/model-choice`, pick),
   usageCost: (c: string, days = 7) => api.get<TethrUsageCost>(`/tethr/${c}/usage/cost?days=${days}`),
-  people: (c: string) => api.get<{ people: TethrMember[]; positions: Array<{ key: string; title: string; focus: string }> }>(`/tethr/${c}/people`),
+  me: (c: string) => api.get<TethrMe>(`/tethr/${c}/me`),
+  people: (c: string) =>
+    api.get<{ people: TethrMember[]; positions: Array<{ key: string; title: string; focus: string }>; unplaced?: TethrUnplacedUser[] }>(`/tethr/${c}/people`),
+  linkSignIn: (c: string, id: string, userId: string) => api.post<{ person: TethrMember }>(`/tethr/${c}/people/${encodeURIComponent(id)}/link`, { userId }),
+  unlinkSignIn: (c: string, id: string) => api.delete<{ person: TethrMember }>(`/tethr/${c}/people/${encodeURIComponent(id)}/link`),
   addPerson: (c: string, body: TethrPersonInput) => api.post<{ person: TethrMember }>(`/tethr/${c}/people`, body),
   updatePerson: (c: string, id: string, body: TethrPersonInput) => api.patch<{ person: TethrMember }>(`/tethr/${c}/people/${encodeURIComponent(id)}`, body),
   removePerson: (c: string, id: string) => api.delete<{ removed: string }>(`/tethr/${c}/people/${encodeURIComponent(id)}`),

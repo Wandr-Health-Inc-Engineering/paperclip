@@ -6,6 +6,7 @@ import { useCompany } from "../../context/CompanyContext";
 import { Link, useLocation, useNavigate } from "../../lib/router";
 import { tethrApi, tethrKeys } from "@/api/tethr";
 import { sessionStorageOrNull } from "@/lib/tethr-intro";
+import { useMe } from "./useMe";
 
 // Phase 20: point at the setup until it's done (sidebar item + a chat nudge).
 // 2026-11-08: a first launch lands on the setup welcome instead of the chat.
@@ -23,7 +24,9 @@ function useSetupIncomplete(): boolean {
     enabled: !!selectedCompanyId,
     staleTime: 60_000,
   });
-  return !!data && !data.state.completedAt;
+  // Setup is an admin's (phase 31): nobody else is pointed at it.
+  const mayRunSetup = useMe(selectedCompanyId)?.rights.setup === true;
+  return !!data && !data.state.completedAt && mayRunSetup;
 }
 
 export function TethrSetupNavItem() {

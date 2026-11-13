@@ -15,6 +15,8 @@ import { dollars } from "@/lib/tethr-team";
 import { LEVEL_NAMES, edgeOf, initials, orgChart, orgLine, orgStatus, ownerWords, type Edge, type OrgChart, type OrgLevel } from "@/lib/tethr-org";
 import { AgentSettingsSheet } from "./chat/agent-settings";
 import { PersonSheet } from "./team/person-sheet";
+import { UnplacedSignIns } from "./team/unplaced-sign-ins";
+import { IfRight } from "@/components/tethr/IfRight";
 import { TETHR_ARCHIVE_PAUSE_REASON, tethrApi, tethrKeys, type TethrMember, type TethrTeamAgent } from "@/api/tethr";
 
 // The Team page is an org chart (Mark, 2026-11-11: "formatted as an org structure and
@@ -88,11 +90,15 @@ export function TethrCompany() {
             {agents.some((a) => a.sandbox) ? ", with Sage learning skills for them" : ""}. Each agent answers to one person. Tap anyone to see what they do.
           </p>
         </div>
+        <IfRight right="people">
         <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">
           <UserPlus className="h-3.5 w-3.5" />
           Add someone
         </button>
+        </IfRight>
       </header>
+
+      <UnplacedSignIns companyId={selectedCompanyId} />
 
       <OrgView
         people={people}
@@ -512,12 +518,14 @@ function Detail({
           {theirs.length ? theirs.map((a) => a.name).join(", ") : "None answer to them yet"}
         </Fact>
         <Fact label="On Slack">{m.slackUserId ? <span className="font-mono text-[12.5px]">{m.slackUserId}</span> : m.role === "admin" ? "Not linked yet" : "Not linked: their agents' Slack notes go to the admin instead"}</Fact>
+        <IfRight right="people">
         <Actions>
           <button type="button" onClick={() => onEditPerson(m)} className="tethr-btn tethr-btn-glass h-9 px-4 text-[13px]">
             <Pencil className="h-3.5 w-3.5" />
             Edit
           </button>
         </Actions>
+        </IfRight>
       </DetailFrame>
     );
   }
