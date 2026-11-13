@@ -177,10 +177,10 @@ const NOT_SUBJECT = new Set(
 );
 const ID = /\b\d{8,}\b|\bids?:?\s?#?(\d{4,})\b/gi;
 /** How many subject words two notes must share to be about the same thing (an id is enough on its own). */
-export const SHARED_SUBJECT_WORDS = 2;
+const SHARED_SUBJECT_WORDS = 2;
 
 /** What a note is about: its words that aren't grammar, time or figure words (possessives and plurals folded). */
-export function subjectWords(text: string): Set<string> {
+function subjectWords(text: string): Set<string> {
   const out = new Set<string>();
   for (const raw of text.toLowerCase().match(/[a-z][a-z'’-]*/g) ?? []) {
     const bare = raw.replace(/['’]s$/, "").replace(/^[-'’]+|[-'’]+$/g, "");
@@ -192,7 +192,7 @@ export function subjectWords(text: string): Set<string> {
 }
 
 /** Campaign and account ids a note names (eight digits or more, or "id 12345"). */
-export function idsIn(text: string): Set<string> {
+function idsIn(text: string): Set<string> {
   return new Set([...text.matchAll(ID)].map((m) => m[1] ?? m[0]));
 }
 

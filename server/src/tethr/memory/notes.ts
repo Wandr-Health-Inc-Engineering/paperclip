@@ -405,18 +405,21 @@ export function notesService(db: Db) {
    * newer one is marked. Returns how many were marked.
    */
   async function sweepConflicts(companyId: string): Promise<number> {
-    let marked = 0;
+    let total = 0;
     for (const target of ["company", "people"] as const) {
       const rows = (await activeOf(companyId, target)).filter((n) => figuresIn(n.text).length).sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+      let marked = 0;
       for (const [i, older] of rows.entries()) {
         if (older.staleSince) continue;
         const newer = rows.slice(0, i).find((n) => n.updatedAt.getTime() > older.updatedAt.getTime() && conflictingFigure(older, n));
         if (!newer) continue;
         marked += (await markStale([older], { since: newer.updatedAt, reason: `${newer.savedBy} saved a newer note with a different figure`, noteId: newer.id })).length;
       }
+      // The newer notes now come in beside the loaded ones they update.
       if (marked) await curate(companyId, target);
+      total += marked;
     }
-    return marked;
+    return total;
   }
 
   /** A person says a marked note is still right: the mark goes, and the note counts as saved again today. */
@@ -461,6 +464,10 @@ export function notesService(db: Db) {
    * turn): the older is retired, never deleted, with who replaced it, when and why.
    */
   async function supersede(companyId: string, input: { olderId: string; newerId: string; by: string; why: string }): Promise<Note> {
+    const found = await get(companyId, input.olderId);
+    if (!found || found.status !== "active") throw new NoteError("The note to replace isn't there any more.");
+    // The table follows the memory file first, so "loaded" is true of the file as it is now.
+    await serialized(`${companyId}:${found.target}`, () => syncFromCore(companyId, found.target as MemoryTarget));
     const [older, newer] = await Promise.all([get(companyId, input.olderId), get(companyId, input.newerId)]);
     if (!older || older.status !== "active") throw new NoteError("The note to replace isn't there any more.");
     if (!newer || newer.status !== "active") throw new NoteError("The note that was to replace it isn't there any more.");

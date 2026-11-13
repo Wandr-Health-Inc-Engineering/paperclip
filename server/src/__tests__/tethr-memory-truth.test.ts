@@ -144,6 +144,7 @@ describe("memory that stays true: the text rules", () => {
     const persons = note({ id: "p", text: "A person's note.", savedBy: "Memory page" });
     expect(addReply(result({ needsApproval: { older: persons, why: "" } }), "made")).toMatch(/replacing a person's note "A person's note\." needs a person's yes: the card is under your reply/);
     expect(addReply(result({ needsApproval: { older: persons, why: "" } }), "unavailable")).toMatch(/was NOT replaced/);
+    expect(addReply(result({ needsApproval: { older: persons, why: "" } }), "waiting")).toMatch(/still needs a person's yes: the card for it is already waiting/);
     expect(addReply(result({ flagged: [theirs] }), null)).toMatch(/1 older note stating a different figure was marked as possibly out of date \("The older note\."\); if yours takes its place, add it again with replaces/);
   });
 
@@ -369,6 +370,10 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect(card!.body).toContain("Blog posts go out twice a week");
     expect(card!.body).toContain("The blog now publishes one post each week");
     expect((card!.meta as { change: Record<string, unknown> }).change).toMatchObject({ action: "replace", ids: [older.id], newId: newer!.id, by: agent.tag });
+    // Asking again before a person decides makes no second card, and says so.
+    const retry = await turnThatSaves(agent.threadId, "system", [{ action: "add", content: "The blog now publishes one post each week, Tuesdays only.", replaces: "twice a week" }]);
+    expect(retry.reply.text).toMatch(/already kept word for word, so nothing changed; replacing @tethr's note .* still needs a person's yes: the card for it is already waiting/);
+    expect(await pendingCards()).toHaveLength(1);
 
     await takeNotes(companyId, agent.threadId);
     await gatingService(db).decide({ companyId, outputId: card!.id, decision: "approve", reviewer: "founder" } as never);
@@ -457,6 +462,7 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     const ads = (await notes.add(companyId, { target: "company", text: "Brand search campaign 77001122 runs at $40/day on exact match terms.", area: "paid_ads", by: "@tethr" })).note;
     const seo = (await notes.add(companyId, { target: "company", text: "The agency retainer for technical audits has a budget of $40/day, campaign 77001122 excluded.", area: "seo", by: "@tethr" })).note;
     const lasting = (await notes.add(companyId, { target: "company", text: "Brand search always uses exact match terms, never broad.", area: "paid_ads", by: "@tethr" })).note;
+    await notes.pin(companyId, ads.id, true); // in every turn, whatever else memory holds by now
     const since = new Date("2026-11-11T12:00:00Z");
     const marked = await flagConflicts(db, companyId, { area: "paid_ads", reason: `${agent.tag} set the daily budget to $55/day`, figure: "$55/day", subject: "77001122", since });
     // Same area, about the same campaign, a different figure: marked. Another area, or no figure: left alone.
@@ -468,7 +474,8 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect(flagged.staleSince!.toISOString()).toBe(since.toISOString());
     // The mark shows in both places a turn reads notes.
     expect(noteLine(flagged, "America/New_York")).toMatch(/\(may be out of date since 11\/11: @paid-ads set the daily budget to \$55\/day\)$/);
-    if (flagged.inCore) expect(await block()).toContain(`(may be out of date since 11/11: ${agent.tag} set the daily budget to $55/day)`);
+    expect(flagged.inCore).toBe(true);
+    expect(await block()).toContain(`${ads.text} (${today()}, @tethr) (figure as of ${today()}; the live numbers win) (may be out of date since 11/11: ${agent.tag} set the daily budget to $55/day)`);
     // The same figure again marks nothing.
     expect(await flagConflicts(db, companyId, { area: "paid_ads", reason: "budget confirmed at $40/day", figure: "$40/day", subject: "77001122" })).toEqual([]);
 
