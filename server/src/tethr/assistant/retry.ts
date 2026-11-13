@@ -5,11 +5,11 @@ import * as chats from "../chats.js";
 import { canChangeMessage, type Who } from "../rights.js";
 import { teamService } from "../team.js";
 
-// The limit card's buttons (phase 32). A person's message that stopped on a
-// usage limit can be run again: as it is (it goes to the next brain that
-// person may use, since the one that ran out is on hold), or on a lighter model
-// when only one model's weekly limit ran out. It runs as the person who sent
-// it; only they, or an admin, may ask.
+// The limit and sign-in cards' buttons (phase 32). A person's message that
+// stopped on a usage limit or a sign-in problem can be run again: as it is (it
+// goes to the next brain that person may use, since the one that ran out is on
+// hold), or on a lighter model when only one model's weekly limit ran out. It
+// runs as the person who sent it; only they, or an admin, may ask.
 
 export class RetryError extends Error {
   constructor(
@@ -31,11 +31,12 @@ export async function retryAfterLimit(
     .where(and(eq(tethrRouteRuns.id, input.runId), eq(tethrRouteRuns.companyId, companyId)));
   if (!row) throw new RetryError("That message isn't in this company's chats.", 404);
   const limit = row.runMeta?.limit;
-  if (row.sourceKey !== null || !limit) throw new RetryError("That message didn't stop on a usage limit, so there is nothing to run again.");
+  const stoppedOnABrain = !!limit || !!row.runMeta?.signIn;
+  if (row.sourceKey !== null || !stoppedOnABrain) throw new RetryError("That message didn't stop on a usage limit or a sign-in, so there is nothing to run again.");
   if (!canChangeMessage(input.caller, { fromMemberId: row.requestedByMemberId })) throw new RetryError("Only the person who sent it, or an admin, can run it again.", 403);
   const threadId = row.threadId ?? row.id;
   if (input.lighterModel) {
-    if (!limit.lighterModel) throw new RetryError("There is no lighter model to offer for this limit.");
+    if (!limit?.lighterModel) throw new RetryError("There is no lighter model to offer for this limit.");
     const agent = await teamService(db).byThread(companyId, threadId);
     if (agent) throw new RetryError(`This is ${agent.tag}'s chat: it runs on ${agent.tag}'s own model. Change it in ${agent.tag}'s settings.`);
     await chats.setChoice(companyId, threadId, { ...(chats.getChoice(companyId, threadId) ?? {}), model: limit.lighterModel });

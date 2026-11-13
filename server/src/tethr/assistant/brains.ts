@@ -9,7 +9,6 @@ import { firstAdmin } from "../identity.js";
 import { getSetup } from "../setup.js";
 import { MINUTE } from "../time.js";
 import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "./child-env.js";
-import { newTurnState } from "./events.js";
 import {
   claimHoldNotice,
   holdOn,
@@ -48,8 +47,8 @@ import {
   type Hold,
   type Login,
 } from "./logins.js";
+import { apiCostUsd } from "../llm/pricing.js";
 import { choiceForJob } from "./model-choice.js";
-import { buildRunMeta } from "./run-meta.js";
 
 export type { Brain } from "./logins.js";
 
@@ -69,7 +68,10 @@ export type { Brain } from "./logins.js";
 //   claude.ai connectors load only under a sign-in): it stays on this Mac's login.
 //
 // With no company key and no added login, every turn runs on this Mac's login,
-// exactly as before this phase.
+// exactly as before this phase (every person's chat too).
+//
+// This module stays clear of the turn's stream reader (events.ts) and tethr's
+// tools: the learner's study and the team tools import it.
 
 /** The canned provider of a turn that didn't run because its brain was out (like the throttle's). */
 export const HOLD_PROVIDER = "hold";
@@ -126,11 +128,20 @@ export const NO_BRAIN_MESSAGE = "tethr has no Claude login or company key you ca
 
 const knownLogin = (world: BrainWorld, brain: Brain) => brain.kind === "company_key" || world.logins.some((l) => l.id === brain.loginId);
 
+/**
+ * Has anyone set tethr up for more than one brain: a company key, an added
+ * login, or this Mac's login named as one person's? Until then everyone's chat
+ * runs on this Mac's login, exactly as before.
+ */
+export function brainsSetUp(world: Pick<BrainWorld, "logins" | "keySet">): boolean {
+  return world.keySet || world.logins.some((l) => l.id !== MAC_LOGIN_ID || l.memberId !== null);
+}
+
 /** The brains a person's own chat may run on, in the order they are tried. */
 export function personBrains(world: BrainWorld, memberId: string | null): Brain[] {
   const mac = world.logins.find((l) => l.id === MAC_LOGIN_ID);
   // A person with no row on the team yet is the one running the install: this Mac's login, as before.
-  const macIsTheirs = !memberId || (mac ? loginOwner(mac, world.firstAdminId) === memberId : false);
+  const macIsTheirs = !memberId || !brainsSetUp(world) || (mac ? loginOwner(mac, world.firstAdminId) === memberId : false);
   const own = memberId ? world.logins.filter((l) => l.id !== MAC_LOGIN_ID && l.memberId === memberId) : [];
   return [
     ...own.map((l): Brain => ({ kind: "login", loginId: l.id })),
@@ -348,6 +359,13 @@ function personCapMessage(settings: BrainSettings, until: string, timeZone: stri
   return `Your chats have used this month's share of the company key ($${settings.personMonthlyCapUsd}). It starts over ${untilWords(until, timeZone, now)}; an admin can raise it in Integrations.`;
 }
 
+const NOTHING_USED = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
+
+/** The record of a turn that never ran: what it would have run on, and nothing used. */
+function unrunMeta(choice: TethrModelChoice, job: TethrModelJob): TethrRunMeta {
+  return { model: choice.model, modelId: null, effort: choice.effort, job, tokens: { ...NOTHING_USED }, apiUsd: apiCostUsd(choice.model, NOTHING_USED) };
+}
+
 function turnOf(input: TurnBrainInput): BrainTurn {
   return {
     job: input.job,
@@ -370,7 +388,7 @@ export async function pickTurnBrain(db: Db, input: TurnBrainInput): Promise<Pick
   const turn = turnOf(input);
   const world = await worldFor(db, companyId, input.choice.model, turn.senderMemberId, now);
   const resolved = resolveBrain(turn, world);
-  const base = buildRunMeta({ choice: input.choice, job: input.job, turn: newTurnState() });
+  const base = unrunMeta(input.choice, input.job);
   if (resolved.ok) {
     const label = brainLabel(companyId, resolved.brain);
     const passed = resolved.passedOver;

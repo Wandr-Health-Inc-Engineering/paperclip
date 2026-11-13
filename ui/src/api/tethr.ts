@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { TethrEffort, TethrJobChoice, TethrModelChoice, TethrModelJob, TethrRunMeta, TethrRunTokens } from "@paperclipai/shared";
+import type { TethrEffort, TethrJobChoice, TethrLimitKind, TethrModelChoice, TethrModelJob, TethrRunMeta, TethrRunTokens } from "@paperclipai/shared";
 import { api } from "./client";
 
 // Tethr add-on API surface. Self-contained (types + calls + query keys) so
@@ -188,6 +188,94 @@ export interface TethrUsageCost {
   byAgent: TethrCostBucket[];
   byJob: TethrCostBucket[];
   byModel: TethrCostBucket[];
+}
+
+// ---- Phase 32: the brains tethr runs on (Claude logins and the company key) ----
+
+/** A brain a kind of work can run on. */
+export type TethrBrain = { kind: "login"; loginId: string } | { kind: "company_key" };
+
+/** What Claude said about a login the last time it was checked. */
+export interface TethrLoginStatus {
+  checkedAt: string;
+  signedIn: boolean;
+  email: string | null;
+  organization: string | null;
+  plan: string | null;
+  error: string | null;
+}
+
+export interface TethrUsageWindow {
+  /** "Session", "Week", "Week (Opus)"… */
+  label: string;
+  usedPercent: number | null;
+  resetsAt: string | null;
+}
+
+export interface TethrLimitHold {
+  kind: TethrLimitKind;
+  model: string | null;
+  until: string;
+}
+
+export interface TethrLoginView {
+  id: string;
+  label: string;
+  /** This Mac's own login. */
+  mac: boolean;
+  status: TethrLoginStatus | null;
+  owner: { memberId: string; name: string } | null;
+  mine: boolean;
+  canManage: boolean;
+  /** What runs on it, in words. */
+  usedFor: string[];
+  holds: TethrLimitHold[];
+  usage: { windows: TethrUsageWindow[] | null; error: string | null; readAt: string | null };
+  /** The command that signs it in. */
+  command: string;
+}
+
+/** A kind of company work and the brain it runs on. */
+export type TethrCompanyJob = Exclude<TethrModelJob, "chat">;
+
+export interface TethrRunsOnRow {
+  job: TethrCompanyJob;
+  label: string;
+  brain: TethrBrain;
+  brainLabel: string;
+  /** Agents that stay on a login though this kind of work runs on the company key, and why. */
+  staying: Array<{ tag: string; why: string }>;
+}
+
+export interface TethrKeyUsage {
+  set: boolean;
+  spentUsd: number;
+  limitUsd: number;
+  resetsAt: string;
+  forChats: boolean;
+  personCapUsd: number;
+  mineUsd: number;
+}
+
+/** Accounts and usage: a member sees their own login and the key's totals; an admin everything. */
+export interface TethrUsageView {
+  logins: TethrLoginView[];
+  key: TethrKeyUsage;
+  onLimit: "ask" | "switch";
+  runsOn: TethrRunsOnRow[] | null;
+  brains: Array<{ brain: TethrBrain; label: string }> | null;
+  byJob: TethrCostBucket[] | null;
+  allOut: { until: string } | null;
+  admin: boolean;
+}
+
+export interface TethrBrainSettingsPatch {
+  onLimit?: "ask" | "switch";
+  keyForChats?: boolean;
+  keyMonthlyLimitUsd?: number;
+  personMonthlyCapUsd?: number;
+  /** null puts a kind of work back on this Mac's login. */
+  runsOn?: Partial<Record<TethrCompanyJob, TethrBrain | null>>;
 }
 
 export interface TethrRouteRunDetail extends TethrRouteRun {
@@ -1331,6 +1419,8 @@ export const tethrKeys = {
   agentSettings: (c: string, tag: string) => ["tethr", c, "team", "settings", tag] as const,
   chatModelChoice: (c: string, threadId: string) => ["tethr", c, "chats", threadId, "model-choice"] as const,
   usageCost: (c: string, days: number) => ["tethr", c, "usage", "cost", days] as const,
+  usage: (c: string) => ["tethr", c, "usage", "accounts"] as const,
+  usageHold: (c: string) => ["tethr", c, "usage", "hold"] as const,
   needsYou: (c: string) => ["tethr", c, "needs-you"] as const,
   integrations: (c: string) => ["tethr", c, "integrations"] as const,
   connectorActivity: (c: string, label: string) => ["tethr", c, "integrations", "activity", label] as const,
@@ -1572,6 +1662,17 @@ export const tethrApi = {
   setChatModelChoice: (c: string, threadId: string, pick: Partial<TethrChoicePick>) =>
     api.put<TethrChatModelChoice>(`/tethr/${c}/chats/${threadId}/model-choice`, pick),
   usageCost: (c: string, days = 7) => api.get<TethrUsageCost>(`/tethr/${c}/usage/cost?days=${days}`),
+  // Phase 32: logins, the company key, limits.
+  usage: (c: string, fresh = false) => api.get<TethrUsageView>(`/tethr/${c}/usage${fresh ? "?fresh=1" : ""}`),
+  usageHold: (c: string) => api.get<{ out: { until: string } | null }>(`/tethr/${c}/usage/hold`),
+  addLogin: (c: string, body: { label: string; memberId?: string | null }) =>
+    api.post<{ login: { id: string; label: string }; command: string }>(`/tethr/${c}/logins`, body),
+  checkLogin: (c: string, loginId: string) => api.post<{ login: { id: string; status: TethrLoginStatus | null }; command: string }>(`/tethr/${c}/logins/${loginId}/check`, {}),
+  updateLogin: (c: string, loginId: string, body: { label?: string; memberId?: string | null }) => api.patch<{ login: { id: string; label: string } }>(`/tethr/${c}/logins/${loginId}`, body),
+  removeLogin: (c: string, loginId: string) => api.delete<{ ok: true; signOut: string; folder: string }>(`/tethr/${c}/logins/${loginId}`),
+  updateBrainSettings: (c: string, patch: TethrBrainSettingsPatch) => api.put<{ settings: unknown }>(`/tethr/${c}/brains/settings`, patch),
+  /** The limit card's buttons: run a message again (on the next brain, or on a lighter model). */
+  retryTurn: (c: string, runId: string, lighterModel = false) => api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/chat-turns/${runId}/retry`, { lighterModel }),
   me: (c: string) => api.get<TethrMe>(`/tethr/${c}/me`),
   people: (c: string) =>
     api.get<{ people: TethrMember[]; positions: Array<{ key: string; title: string; focus: string }>; unplaced?: TethrUnplacedUser[] }>(`/tethr/${c}/people`),

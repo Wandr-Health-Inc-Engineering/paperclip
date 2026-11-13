@@ -11,6 +11,7 @@ import type { TethrRunMeta } from "@paperclipai/shared";
 import { initTethrAdapter } from "../tethr/adapter.ts";
 import {
   agentRunsOn,
+  brainsSetUp,
   companyBrain,
   HOLD_PROVIDER,
   keyMonth,
@@ -247,8 +248,16 @@ describe("which brain a turn runs on: the rules", () => {
     const allowed = world({ keySet: true, settings: { ...DEFAULT_BRAIN_SETTINGS, keyForChats: true } });
     expect(resolveBrain(chat("bea"), allowed)).toMatchObject({ ok: true, brain: KEY_BRAIN });
     expect(resolveBrain(chat("bea"), world({ keySet: true }))).toEqual({ ok: false, reason: "none", message: NO_BRAIN_MESSAGE });
-    expect(resolveBrain(chat("bea"), world({ settings: { ...DEFAULT_BRAIN_SETTINGS, keyForChats: true } }))).toEqual({ ok: false, reason: "none", message: NO_BRAIN_MESSAGE });
+    // Someone else has a login, she has none, and there is no key: refused too.
+    expect(resolveBrain(chat("bea"), world({ logins: [mac, login("a1", "alec")], settings: { ...DEFAULT_BRAIN_SETTINGS, keyForChats: true } }))).toEqual({ ok: false, reason: "none", message: NO_BRAIN_MESSAGE });
     expect(NO_BRAIN_MESSAGE).toMatch(/Ask an admin to set up a company key, or link your own Claude login/);
+    // Until anyone sets up a key or a login, everyone's chat runs on this Mac's login, as before.
+    expect(brainsSetUp(world())).toBe(false);
+    expect(resolveBrain(chat("bea"), world())).toMatchObject({ ok: true, brain: MAC_BRAIN });
+    expect(resolveBrain(chat("bea"), world({ settings: { ...DEFAULT_BRAIN_SETTINGS, keyForChats: true } }))).toMatchObject({ ok: true, brain: MAC_BRAIN });
+    expect(brainsSetUp(world({ keySet: true }))).toBe(true);
+    expect(brainsSetUp(world({ logins: [mac, login("a1", "alec")] }))).toBe(true);
+    expect(brainsSetUp(world({ logins: [login(MAC_LOGIN_ID, "bea")] }))).toBe(true);
   });
 
   it("passes over a brain that is out for the next one a person may use, and stops when all are out", () => {
@@ -723,14 +732,20 @@ describePg("brains on real turns", () => {
     expect(folderOf(stillOwn.ctx!)).toBe(alecLogin.configDir);
   });
 
-  it("refuses a person with nothing to run on, in a plain sentence", async () => {
-    const none = await say(bea, thread("bea-none"), "Can I use this?");
+  it("refuses a person with nothing to run on, in a plain sentence, once the team has set brains up", async () => {
+    // Nothing set up yet: a member's chat runs on this Mac's login, as it did before.
+    const asBefore = await say(bea, thread("bea-none"), "Can I use this?");
+    expect(asBefore.row.status).toBe("done");
+    expect(folderOf(asBefore.ctx!)).toBeNull();
+    expect(asBefore.meta).not.toHaveProperty("brain");
+    // The company has a key now, and chats aren't allowed on it: she has nothing of her own to run on.
+    process.env.TETHR_COMPANY_API_KEY = COMPANY_KEY;
+    const none = await say(bea, thread("bea-none"), "And now?");
     expect(none.ran).toHaveLength(0);
     expect(none.row).toMatchObject({ status: "failed", error: NO_BRAIN_MESSAGE });
     expect(none.meta!.signIn).toEqual({ reason: "no_brain" });
-    // A company key alone isn't enough: an admin has to allow chats on it.
-    process.env.TETHR_COMPANY_API_KEY = COMPANY_KEY;
-    expect((await say(bea, thread("bea-none"), "Now?")).row.status).toBe("failed");
+    // The admin, whose login this Mac's is, carries on there.
+    expect(folderOf((await say(mark, thread("mark-none"), "Still fine?")).ctx!)).toBeNull();
     await settings({ keyForChats: true });
     const allowed = await say(bea, thread("bea-none"), "And now?");
     expect(allowed.row.status).toBe("done");
@@ -987,6 +1002,12 @@ describePg("brains on real turns", () => {
     expect(expired.row).toMatchObject({ status: "failed", error: `Alec needs to sign in again. In a terminal, run: ${command}` });
     expect(expired.meta!.signIn).toEqual({ reason: "needs_sign_in", loginId: alecLogin.id, label: "Alec", command });
     expect(getLogin(companyId, alecLogin.id)!.status).toMatchObject({ signedIn: false });
+    // Signed in again: the sign-in card's "Run it again" sends the same message, as the same person.
+    plan = () => ({});
+    const again = (await api("alec").post(url(`/chat-turns/${expired.row.id}/retry`)).send({}).expect(202)).body as { routeRunId: string };
+    expect(await waitDone(again.routeRunId)).toMatchObject({ status: "done", requestText: "Hello?", requestedByMemberId: alec.id });
+    await api("bea").post(url(`/chat-turns/${expired.row.id}/retry`)).send({}).expect(403);
+    plan = () => ({ auth: true });
     // This Mac's login.
     const mac = await say(mark, thread("mark-auth"), "Hello?");
     expect(mac.row.error).toBe("This Mac's login needs to sign in again. In a terminal, run: claude auth login");
