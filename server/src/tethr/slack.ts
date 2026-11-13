@@ -103,6 +103,56 @@ export async function slackUserByEmail(email: string): Promise<{ slackUserId: st
   return data?.user?.id ? { slackUserId: data.user.id, name: slackUserLabel(data.user) } : null;
 }
 
+// ---- Slack's control characters ----------------------------------------------
+// In Slack text "<...>" is markup: "<!channel>" pings everyone, and
+// "<https://x|label>" shows any address under any label. "&" starts an entity.
+// Words a model or a person wrote must never be read as markup (security audit).
+
+/**
+ * Escape text a model or a person wrote, so Slack shows it as written. A ">"
+ * that opens a line stays (it is a quote). Safe to run twice: an entity that is
+ * already there is left alone.
+ */
+export function escapeSlackText(text: string): string {
+  return text
+    .replace(/&(?!(?:amp|lt|gt);)/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/(?<!^[ \t]*)>/gm, "&gt;");
+}
+
+/** The markup tethr's own code writes: a mention of a Slack member, or a link to tethr's own address. */
+function isOwnSlackMarkup(inner: string): boolean {
+  if (/^@[UW][A-Z0-9]{2,}$/.test(inner)) return true;
+  const base = (process.env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (!base) return false;
+  const url = inner.split("|", 1)[0] ?? "";
+  return url === base || url.startsWith(`${base}/`);
+}
+
+/**
+ * The last step before any text goes to Slack: every "<...>" that isn't tethr's
+ * own markup is escaped, so a title, a file name or an answer can't ping a
+ * channel or dress up a link, wherever it was put into the message.
+ */
+export function safeSlackText(text: string): string {
+  const own: string[] = [];
+  const shielded = text.replace(/\u0000/g, "").replace(/<([^<>\n]{1,2000})>/g, (markup, inner: string) => {
+    if (!isOwnSlackMarkup(inner)) return markup;
+    own.push(markup);
+    return `\u0000${own.length - 1}\u0000`;
+  });
+  return escapeSlackText(shielded).replace(/\u0000(\d+)\u0000/g, (_, n) => own[Number(n)] ?? "");
+}
+
+/** Block Kit carries text too: every mrkdwn text object in the blocks gets the same last step. */
+function safeSlackBlocks(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(safeSlackBlocks);
+  if (!value || typeof value !== "object") return value;
+  const block = value as Record<string, unknown>;
+  const safe = Object.fromEntries(Object.entries(block).map(([key, inner]) => [key, safeSlackBlocks(inner)]));
+  return block.type === "mrkdwn" && typeof block.text === "string" ? { ...safe, text: safeSlackText(block.text) } : safe;
+}
+
 export interface PostMessageInput {
   channel?: string;
   text?: string;
@@ -135,8 +185,8 @@ export async function postSlackMessage(
       },
       body: JSON.stringify({
         channel: input.channel ?? slackChannel(),
-        text: input.text ?? "",
-        ...(input.blocks ? { blocks: input.blocks } : {}),
+        text: safeSlackText(input.text ?? ""),
+        ...(input.blocks ? { blocks: safeSlackBlocks(input.blocks) } : {}),
         ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
         // Never let Slack fetch a link or image in tethr's text (audit H1).
         unfurl_links: false,
@@ -171,14 +221,23 @@ export interface VerifyInput {
   nowSeconds?: number;
 }
 
+let warnedNoSigningSecret = false;
+
 /**
  * Verify Slack's `v0=` HMAC-SHA256 signature over `v0:timestamp:body`.
- * Fail-OPEN only when no signing secret is configured (offline/local dev);
- * once SLACK_SIGNING_SECRET is set, a missing/invalid/stale signature fails.
+ * With no signing secret set nothing can be verified, so every request is
+ * refused (security audit M6: the check used to be skipped, and the Events
+ * address is public). Socket Mode doesn't use that address and needs no secret.
  */
 export function verifySlackSignature(input: VerifyInput): boolean {
   const secret = input.signingSecret ?? process.env.SLACK_SIGNING_SECRET?.trim();
-  if (!secret) return true; // not configured — skip (local dev)
+  if (!secret) {
+    if (!warnedNoSigningSecret) {
+      warnedNoSigningSecret = true;
+      logger.warn("tethr slack: a request came to the Events address but SLACK_SIGNING_SECRET isn't set, so it was refused (Socket Mode needs no secret)");
+    }
+    return false;
+  }
   if (!input.timestamp || !input.signature) return false;
   const ts = Number(input.timestamp);
   if (!Number.isFinite(ts)) return false;
@@ -649,8 +708,8 @@ function slackInline(s: string): string {
     return `\u0000${codes.length - 1}\u0000`;
   });
   t = t
-    // [text](url) → <url|text>
-    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, "<$2|$1>")
+    // [text](url) → text (url): the address shows, so a label can't dress up a link.
+    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, "$1 ($2)")
     // **bold** / __bold__ → *bold* (Slack has no separate strong)
     .replace(/\*\*([^*]+)\*\*/g, "*$1*")
     .replace(/__([^_]+)__/g, "*$1*");
@@ -681,7 +740,10 @@ function renderTableRow(header: string[], cells: string[]): string {
 }
 
 export function toSlackMrkdwn(md: string): string {
-  const lines = (md ?? "").replace(/\r\n/g, "\n").split("\n");
+  // The answer is a model's words: a Markdown autolink becomes its address, then
+  // Slack's control characters are escaped before anything is turned into mrkdwn.
+  const written = (md ?? "").replace(/\r\n/g, "\n").replace(/<(https?:\/\/[^\s<>|]+)>/g, "$1");
+  const lines = escapeSlackText(written).split("\n");
   const out: string[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -761,19 +823,23 @@ export function chunkSlackText(text: string, max = SLACK_CHUNK_CHARS): string[] 
 
 // ---- Approve / reject a staged item from the thread ------------------------
 
-// Decision VERBS can lead a short sentence ("approve the rename"); bare
-// affirmations count only when that's the whole reply, so "yes what's our
-// spend?" still routes as a question rather than approving something.
-const APPROVE_LEAD = /^(approve|approved|accept|accepted|apply|confirm|confirmed|go ahead|do it|ship it|lgtm)\b/i;
+// Only a decision word decides a card: the ones tethr's Slack prompts name
+// ("Reply approve or reject here") and their plain synonyms, alone or leading a
+// short reply ("approve the rename"). "ok", "yes", "sure", "do it" or "no" are
+// ordinary messages (security audit M6: a bare "ok" approved the newest card in
+// the chat, whatever it was). A longer message is a message too, even when it
+// opens with one of these words: a card runs exactly what it shows, so
+// "approve, but change the headline" must not approve it.
+const APPROVE_LEAD = /^(approve|approved|accept|accepted|apply|confirm|confirmed)\b/i;
 const REJECT_LEAD = /^(reject|rejected|deny|denied|decline|declined|discard|cancel)\b/i;
-const APPROVE_BARE = /^(yes|yep|yeah|yup|ok|okay|sure|approved)[.! ]*$/i;
-const REJECT_BARE = /^(no|nope|nah)[.! ]*$/i;
+const DECISION_MAX_WORDS = 6;
 
 /** "approve" | "reject" | null — is this reply a decision on a staged item? */
 export function slackDecisionIntent(text: string): "approve" | "reject" | null {
   const t = (text ?? "").trim();
-  if (REJECT_LEAD.test(t) || REJECT_BARE.test(t)) return "reject";
-  if (APPROVE_LEAD.test(t) || APPROVE_BARE.test(t)) return "approve";
+  if (t.includes("?") || t.split(/\s+/).length > DECISION_MAX_WORDS) return null;
+  if (REJECT_LEAD.test(t)) return "reject";
+  if (APPROVE_LEAD.test(t)) return "approve";
   return null;
 }
 

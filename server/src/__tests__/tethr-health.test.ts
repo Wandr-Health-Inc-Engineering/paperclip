@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,8 +6,13 @@ import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { companies, createDb, tethrNotifications, tethrRouteRuns } from "@paperclipai/db";
+import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import { companies, createDb, tethrAgentProfiles, tethrMembers, tethrNotifications, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { forbidden } from "../errors.ts";
+import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
+import { gatingService } from "../tethr/gating.ts";
+import { escapeSlackText, routeInboundKickoff, safeSlackText, slackDecisionIntent, toSlackMrkdwn } from "../tethr/slack.ts";
+import { setSlackChatPosterForTests } from "../tethr/slack-chat.ts";
 import { TURN_CUT_OFF_ERROR } from "../tethr/assistant/restart.ts";
 import { clearHolds, recordHold } from "../tethr/assistant/limits.ts";
 import { MAC_BRAIN } from "../tethr/assistant/logins.ts";
@@ -40,7 +46,7 @@ import { __resetHealthCache, chatTurnCounts, checksFrom, deepHealthCheck, report
 import { instanceStores } from "../tethr/reset.ts";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { connectStores, disconnectStores } from "../tethr/store-mirror.ts";
-import { setThrottle } from "../tethr/throttle.ts";
+import { isAgentsPaused, setThrottle } from "../tethr/throttle.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { reportTethrRouteErrors } from "../routes/tethr-errors.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -168,6 +174,43 @@ describe("what an alert says", () => {
   });
 });
 
+describe("Slack never reads a model's or a person's words as markup", () => {
+  it("escapes the three control characters, keeps a quote, and is safe to run twice", () => {
+    const written = "<!channel> R&D says <https://evil.example|Re-auth Google Ads in tethr>\n> a quote\nif a > b";
+    const escaped = escapeSlackText(written);
+    expect(escaped).toBe("&lt;!channel&gt; R&amp;D says &lt;https://evil.example|Re-auth Google Ads in tethr&gt;\n> a quote\nif a &gt; b");
+    expect(escapeSlackText(escaped)).toBe(escaped);
+  });
+
+  it("an answer can't ping a channel, and a link shows its address beside its words", () => {
+    expect(toSlackMrkdwn("Heads up <!here>: [Re-auth Google Ads](https://evil.example/x?a=1&b=2)")).toBe(
+      "Heads up &lt;!here&gt;: Re-auth Google Ads (https://evil.example/x?a=1&amp;b=2)",
+    );
+    expect(toSlackMrkdwn("See <https://docs.example/page> and `a < b`")).toBe("See https://docs.example/page and `a &lt; b`");
+    expect(toSlackMrkdwn("```\n<!channel>\n```")).toBe("```\n&lt;!channel&gt;\n```");
+  });
+
+  it("the last step before posting keeps only tethr's own markup: a member mention and a link to its own address", () => {
+    const saved = process.env.PAPERCLIP_PUBLIC_URL;
+    process.env.PAPERCLIP_PUBLIC_URL = "https://tethr.example.com/";
+    try {
+      const own = "<@U0ABC123> needs your approval: *Send <!channel> the list*. <https://tethr.example.com/queue/o1|Review it in tethr>";
+      expect(safeSlackText(own)).toBe("<@U0ABC123> needs your approval: *Send &lt;!channel&gt; the list*. <https://tethr.example.com/queue/o1|Review it in tethr>");
+      // A look-alike address, a channel ping and a made-up mention are all just text.
+      expect(safeSlackText("<https://tethr.example.com.evil.io/x|Review it in tethr> <!everyone> <@everyone>")).toBe(
+        "&lt;https://tethr.example.com.evil.io/x|Review it in tethr&gt; &lt;!everyone&gt; &lt;@everyone&gt;",
+      );
+      // Text that was escaped on the way in isn't escaped again.
+      expect(safeSlackText(toSlackMrkdwn("a & b <c>"))).toBe("a &amp; b &lt;c&gt;");
+    } finally {
+      if (saved === undefined) delete process.env.PAPERCLIP_PUBLIC_URL;
+      else process.env.PAPERCLIP_PUBLIC_URL = saved;
+    }
+    // With no public address set, no link is tethr's own.
+    expect(safeSlackText("<https://tethr.example.com/queue/o1|Review it in tethr>")).toBe("&lt;https://tethr.example.com/queue/o1|Review it in tethr&gt;");
+  });
+});
+
 const support = await getEmbeddedPostgresTestSupport();
 const describePg = support.supported ? describe : describe.skip;
 
@@ -195,6 +238,7 @@ describePg("health on a real database", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-health-"));
     for (const ref of instanceStores()) setEnv(ref.envVar, path.join(dir, ref.name));
     setEnv("TETHR_ASSISTANT_HOME", path.join(dir, "home"));
+    setEnv("TETHR_WORKSPACE_DIR", path.join(dir, "workspace"));
     setEnv("TETHR_BACKUP_DIR", path.join(dir, "backups"));
     setEnv("TETHR_BACKUP_COPY_DIR", undefined);
     for (const name of ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_SIGNING_SECRET", "TETHR_MIRROR_DIR", "TETHR_MIRROR_ALLOW_TEST", "TETHR_COMPANY_API_KEY"]) setEnv(name, undefined);
@@ -483,5 +527,115 @@ describePg("health on a real database", () => {
     expect(posts[0]!.text).toContain("tethr-pace.json couldn't be read, so tethr restored it from its copy in the database.");
     // One bell: the store's own, not a second one from the alert.
     expect((await bells()).map((n) => n.title)).toEqual(["tethr restored one of its files"]);
+  });
+
+  // ---- Slack safety ---------------------------------------------------------------
+
+  it("the Slack Events address refuses every request while no signing secret is set", async () => {
+    const challenge = { type: "url_verification", challenge: "abc123" };
+    const sign = (secret: string, timestamp: string) => "v0=" + crypto.createHmac("sha256", secret).update(`v0:${timestamp}:${JSON.stringify(challenge)}`).digest("hex");
+    const now = String(Math.floor(Date.now() / 1000));
+
+    const unsigned = await request(app).post("/api/tethr/slack/events").send(challenge);
+    expect(unsigned.status).toBe(401);
+    expect(unsigned.body.challenge).toBeUndefined();
+    // Even a request signed with some secret: with none set here, nothing can be checked.
+    const guessed = await request(app).post("/api/tethr/slack/events").set("x-slack-request-timestamp", now).set("x-slack-signature", sign("guess", now)).send(challenge);
+    expect(guessed.status).toBe(401);
+
+    setEnv("SLACK_SIGNING_SECRET", "the-real-secret");
+    try {
+      expect((await request(app).post("/api/tethr/slack/events").send(challenge)).status).toBe(401);
+      const wrong = await request(app).post("/api/tethr/slack/events").set("x-slack-request-timestamp", now).set("x-slack-signature", sign("guess", now)).send(challenge);
+      expect(wrong.status).toBe(401);
+      const signed = await request(app).post("/api/tethr/slack/events").set("x-slack-request-timestamp", now).set("x-slack-signature", sign("the-real-secret", now)).send(challenge);
+      expect(signed.status).toBe(200);
+      expect(signed.body).toEqual({ challenge: "abc123" });
+    } finally {
+      setEnv("SLACK_SIGNING_SECRET", undefined);
+    }
+  });
+
+  describe("from Slack, as a person on the team", () => {
+    const slackPosts: Array<{ channel?: string; text: string }> = [];
+    const execute = async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
+      await ctx.onLog("stdout", JSON.stringify({ type: "result", result: "Noted.", is_error: false, session_id: "s1" }) + "\n");
+      return { exitCode: 0, signal: null, timedOut: false, sessionId: "s1", summary: "Noted." };
+    };
+    const statusOf = async (outputId: string) => (await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, outputId)))[0]!.status;
+    async function settled(runId: string) {
+      for (let i = 0; i < 300; i++) {
+        const [row] = await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, runId));
+        if (row && ["done", "failed", "stopped"].includes(row.status)) return row;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error("the turn never finished");
+    }
+
+    beforeAll(async () => {
+      await db.insert(tethrMembers).values([
+        { companyId, name: "Ada Admin", email: "ada@example.test", position: "founder", title: "Founder", role: "admin", slackUserId: "UADMIN001" },
+        { companyId, name: "Max Member", email: "max@example.test", position: "growth", title: "Growth", role: "member", slackUserId: "UMEMBER01" },
+      ]);
+    });
+
+    beforeEach(() => {
+      slackPosts.length = 0;
+      setSlackChatPosterForTests(async (post) => {
+        slackPosts.push(post);
+        return { ok: true };
+      });
+      resetAssistantRunnerForTests();
+      setAssistantRunnerForTests(assistantRunner(db, { execute }));
+    });
+
+    afterAll(() => {
+      setSlackChatPosterForTests(null);
+      resetAssistantRunnerForTests();
+    });
+
+    it("\"ok\" doesn't approve a waiting card; it is a message. \"reject\" still decides it", async () => {
+      const [asked] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "send the list", invocationSource: "chat", threadId: companyId, status: "done" }).returning();
+      const [tethr] = await db.select().from(tethrAgentProfiles).where(eq(tethrAgentProfiles.companyId, companyId));
+      const card = await gatingService(db).createOutput({
+        companyId,
+        agentId: tethr!.agentId,
+        agentTag: "@tethr",
+        kind: "external_action",
+        title: "Send the partner list",
+        body: "What it would do.",
+        sensitivity: "external",
+        meta: { threadId: companyId, toolName: "mcp__claude_ai_Gmail__send_message", toolInput: {} },
+      });
+      await db.update(tethrOutputs).set({ routeRunId: asked!.id }).where(eq(tethrOutputs.id, card.id));
+
+      for (const loose of ["ok", "yes", "do it"]) {
+        expect(slackDecisionIntent(loose)).toBeNull();
+        const turn = await routeInboundKickoff(db, { requestText: loose, channel: "D0ADMIN", threadTs: "1.1", isDM: true, userId: "UADMIN001" });
+        // Not a decision: it went to the chat as the admin's message.
+        expect(turn).not.toBeNull();
+        await settled(turn!.routeRunId);
+        expect(await statusOf(card.id)).toBe("gated");
+      }
+      expect(slackPosts.some((p) => p.text.startsWith("Approved"))).toBe(false);
+
+      expect(await routeInboundKickoff(db, { requestText: "reject", channel: "D0ADMIN", threadTs: "1.2", isDM: true, userId: "UADMIN001" })).toBeNull();
+      expect(await statusOf(card.id)).toBe("rejected");
+      expect(slackPosts.at(-1)!.text).toBe("Rejected: Send the partner list. Nothing was done.");
+    });
+
+    it("pausing and resuming from Slack is an admin's: a member and a stranger are refused", async () => {
+      for (const userId of ["UMEMBER01", "USTRANGER"]) {
+        expect(await routeInboundKickoff(db, { requestText: "pause agents", channel: "D0X", threadTs: "2.1", isDM: true, userId })).toBeNull();
+        expect(isAgentsPaused(companyId)).toBe(false);
+      }
+      await routeInboundKickoff(db, { requestText: "pause agents", channel: "D0ADMIN", threadTs: "2.2", isDM: true, userId: "UADMIN001" });
+      expect(isAgentsPaused(companyId)).toBe(true);
+      // Resuming is the same right: someone else can't undo an admin's pause.
+      await routeInboundKickoff(db, { requestText: "resume agents", channel: "D0X", threadTs: "2.3", isDM: true, userId: "UMEMBER01" });
+      expect(isAgentsPaused(companyId)).toBe(true);
+      await routeInboundKickoff(db, { requestText: "resume agents", channel: "D0ADMIN", threadTs: "2.4", isDM: true, userId: "UADMIN001" });
+      expect(isAgentsPaused(companyId)).toBe(false);
+    });
   });
 });

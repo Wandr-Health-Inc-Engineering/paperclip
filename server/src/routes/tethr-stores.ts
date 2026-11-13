@@ -1,5 +1,7 @@
 import { Router, type Request, type Response } from "express";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { tethrRouteRuns } from "@paperclipai/db";
 import { logActivity } from "../services/activity-log.js";
 import { resendCutOffTurn } from "../tethr/assistant/restart.js";
 import { getAssistantRunner } from "../tethr/assistant/runner.js";
@@ -7,15 +9,19 @@ import { backupStatus, runBackup } from "../tethr/backup.js";
 import { logFailure } from "../tethr/best-effort.js";
 import { instanceStores } from "../tethr/reset.js";
 import { clearStoreLoss, lostFor } from "../tethr/store-file.js";
+import { canChangeMessage } from "../tethr/rights.js";
 import { lostStoreMeaning } from "../tethr/store-mirror.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { isInstanceAdmin, requirePerson } from "./tethr-people.js";
+import { isInstanceAdmin, refuse, requireRight } from "./tethr-people.js";
 
 // Phase 34: the stores' backup, the stores that were lost, and "Send again" for a
 // message a restart cut off. The backup and the lost stores are for instance
 // admins only: a backup holds every company's settings, and clearing a lost
 // store ends a safety (paused agents, chats that ask before the web, spending
-// that asks). Mounted by tethrRoutes (routes/tethr.ts).
+// that asks). Those stay with the instance admin, not the company's rights map:
+// the backup and the store files belong to the whole instance. "Send again" is
+// a person's own work: the sender or an admin. Mounted by tethrRoutes
+// (routes/tethr.ts).
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -80,15 +86,24 @@ export function tethrStoresRoutes(db: Db): Router {
     res.json({ cleared });
   });
 
-  // A message a restart cut off, sent again by a person: the same words and files,
-  // as a new turn in the same chat. Once only; an agent's key can't use it.
+  // A message a restart cut off, sent again: the same words and files, as a new
+  // turn in the same chat. Once only, by the person who sent it or an admin; an
+  // agent's key can't use it.
   router.post("/tethr/:companyId/chat-turns/:runId/resend", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "send a message again");
+    if (!caller) return;
     const runId = req.params.runId as string;
+    const [run] = UUID_RE.test(runId)
+      ? await db.select({ fromMemberId: tethrRouteRuns.requestedByMemberId }).from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)))
+      : [];
+    if (run && !canChangeMessage(caller, run)) {
+      refuse(res, "Only the person who sent this message, or an admin, can send it again.");
+      return;
+    }
     const runner = getAssistantRunner(db);
-    const sent = UUID_RE.test(runId) ? await resendCutOffTurn(db, (input) => runner.send(input), { companyId, runId, userId: getActorInfo(req).actorId }) : null;
+    const sent = run ? await resendCutOffTurn(db, (input) => runner.send(input), { companyId, runId, userId: getActorInfo(req).actorId }) : null;
     if (!sent) {
       res.status(409).json({ error: "Only a message a restart cut off can be sent again, and only once." });
       return;

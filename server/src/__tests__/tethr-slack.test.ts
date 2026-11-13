@@ -378,9 +378,10 @@ describe("toSlackMrkdwn — GitHub Markdown → Slack mrkdwn", () => {
     expect(out.split("\n")).toHaveLength(2); // one bullet per data row
   });
 
-  it("converts markdown links and list bullets", () => {
+  it("shows a markdown link as its text and its address, and converts list bullets", () => {
+    // Phase 34: never a link under a label a model chose (security audit).
     expect(toSlackMrkdwn("see [the docs](https://x.com/y)")).toBe(
-      "see <https://x.com/y|the docs>",
+      "see the docs (https://x.com/y)",
     );
     expect(toSlackMrkdwn("- first\n- second")).toBe("•  first\n•  second");
     expect(toSlackMrkdwn("* star bullet")).toBe("•  star bullet");
@@ -400,14 +401,24 @@ describe("toSlackMrkdwn — GitHub Markdown → Slack mrkdwn", () => {
 
 describe("slackDecisionIntent — approve/reject a staged item from the thread", () => {
   it("reads clear approvals", () => {
-    for (const t of ["approve", "Approve", "approved", "yes", "do it", "go ahead", "apply the rename", "ship it", "lgtm", "ok"]) {
+    for (const t of ["approve", "Approve", "approved", "accept", "confirm", "apply the rename", "approve it, thanks"]) {
       expect(slackDecisionIntent(t), t).toBe("approve");
     }
   });
   it("reads clear rejections", () => {
-    for (const t of ["reject", "no", "nope", "deny", "discard", "cancel", "decline it", "reject the change"]) {
+    for (const t of ["reject", "deny", "discard", "cancel", "decline it", "reject the change"]) {
       expect(slackDecisionIntent(t), t).toBe("reject");
     }
+  });
+  it("never takes a loose yes or no for a decision (phase 34, security audit M6)", () => {
+    for (const t of ["ok", "okay", "yes", "yep", "sure", "do it", "go ahead", "ship it", "lgtm", "no", "nope", "nah"]) {
+      expect(slackDecisionIntent(t), t).toBeNull();
+    }
+  });
+  it("takes a long message or a question as a message, even when it opens with a decision word", () => {
+    expect(slackDecisionIntent("approve, but change the headline to say travel health first")).toBeNull();
+    expect(slackDecisionIntent("confirm the call with the clinic for Tuesday at three")).toBeNull();
+    expect(slackDecisionIntent("approve?")).toBeNull();
   });
   it("does NOT treat a longer question as a decision", () => {
     expect(slackDecisionIntent("yes what's our ad spend this week?")).toBeNull();
@@ -488,13 +499,13 @@ describe("verifySlackSignature", () => {
     ).toBe(false);
   });
 
-  it("skips (returns true) when no signing secret is configured", () => {
+  it("refuses every request when no signing secret is set (phase 34: the check used to be skipped)", () => {
     const saved = process.env.SLACK_SIGNING_SECRET;
     delete process.env.SLACK_SIGNING_SECRET;
     try {
       expect(
-        verifySlackSignature({ timestamp, signature: good, rawBody }),
-      ).toBe(true);
+        verifySlackSignature({ timestamp, signature: good, rawBody, nowSeconds: Number(timestamp) + 10 }),
+      ).toBe(false);
     } finally {
       if (saved !== undefined) process.env.SLACK_SIGNING_SECRET = saved;
     }
