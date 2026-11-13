@@ -7,7 +7,8 @@ import { DecisionSettingError, kindStats, monthlyCapUsd, resolveDecision, setDec
 import { jevConfigured, jevHealth, jevHealthText } from "../tethr/jev.js";
 import { logActivity } from "../services/activity-log.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { requirePerson } from "./tethr-people.js";
+import { requireRight } from "./tethr-people.js";
+import { actedBy } from "../tethr/identity.js";
 
 // Phase 26.2: Jev decisions on the Integrations page. Each kind's mode with its
 // record (how often Jev was right, its confidence bar), the month's spend
@@ -32,7 +33,9 @@ export function tethrDecisionRoutes(db: Db): Router {
   router.put("/tethr/:companyId/decisions", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    // How much tethr decides on its own, and what it may spend on it: a setting on Integrations.
+    const caller = await requireRight(req, res, db, companyId, "integrations", "change how tethr decides");
+    if (!caller) return;
     const body = (req.body ?? {}) as { kind?: unknown; mode?: unknown; monthlyCapUsd?: unknown };
     try {
       if (typeof body.kind === "string") {
@@ -54,7 +57,7 @@ export function tethrDecisionRoutes(db: Db): Router {
       action: "tethr_decisions_changed",
       entityType: "company",
       entityId: companyId,
-      details: { kind: body.kind ?? null, mode: body.mode ?? null, monthlyCapUsd: body.monthlyCapUsd ?? null },
+      details: { kind: body.kind ?? null, mode: body.mode ?? null, monthlyCapUsd: body.monthlyCapUsd ?? null, ...actedBy(caller) },
     }).catch(() => {});
     res.json(await view(companyId));
   });
@@ -64,7 +67,7 @@ export function tethrDecisionRoutes(db: Db): Router {
   router.post("/tethr/:companyId/decisions/:id/answer", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "say what the right answer was"))) return;
     const [row] = await db
       .select()
       .from(tethrDecisions)

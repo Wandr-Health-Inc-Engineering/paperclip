@@ -36,7 +36,9 @@ import {
 } from "../tethr/hermes/memory-layer.js";
 import { getMemoryState, updateMemoryState } from "../tethr/hermes/state.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { isInstanceAdmin, requirePerson } from "./tethr-people.js";
+import { isInstanceAdmin, requirePerson, requireRight } from "./tethr-people.js";
+import { actedBy } from "../tethr/identity.js";
+import { can, refusalFor, type Right } from "../tethr/rights.js";
 import { NoteError, notesService } from "../tethr/memory/notes.js";
 
 // Phase 25: tethr's memory for the UI (Company → Settings → Memory and the
@@ -109,15 +111,16 @@ export function tethrMemoryRoutes(db: Db): Router {
     });
   });
 
-  /** A person adds, edits, pins, retires or removes a note. */
+  /** A person adds, edits or pins a note (anyone on the team), or retires or removes one (an admin). `by` is the name kept on what they saved. */
   const personNote =
-    (work: (companyId: string, id: string, body: Record<string, unknown>) => Promise<unknown>, action: string) =>
+    (right: Right, what: string, work: (companyId: string, id: string, body: Record<string, unknown>, by: string) => Promise<unknown>, action: string) =>
     async (req: import("express").Request, res: import("express").Response) => {
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
-      if (!requirePerson(req, res)) return;
+      const caller = await requireRight(req, res, db, companyId, right, what);
+      if (!caller) return;
       try {
-        const out = await work(companyId, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>);
+        const out = await work(companyId, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>, caller.name ?? "Memory page");
         await logActivity(db, {
           companyId,
           actorType: "user",
@@ -125,7 +128,7 @@ export function tethrMemoryRoutes(db: Db): Router {
           action,
           entityType: "company",
           entityId: companyId,
-          details: { note: req.params.id ?? null },
+          details: { note: req.params.id ?? null, ...actedBy(caller) },
         }).catch(() => {});
         res.json({ note: out, counts: await notesService(db).counts(companyId) });
       } catch (err) {
@@ -135,23 +138,23 @@ export function tethrMemoryRoutes(db: Db): Router {
   const targetOf = (b: Record<string, unknown>): MemoryTarget => (b.target === "people" ? "people" : "company");
   router.post(
     "/tethr/:companyId/memory/notes",
-    personNote(async (c, _id, b) => (await notesService(db).add(c, { target: targetOf(b), text: String(b.text ?? ""), by: "Memory page" })).note, "tethr_memory_note_added"),
+    personNote("work", "save a note", async (c, _id, b, by) => (await notesService(db).add(c, { target: targetOf(b), text: String(b.text ?? ""), by })).note, "tethr_memory_note_added"),
   );
   router.patch(
     "/tethr/:companyId/memory/notes/:id",
-    personNote(async (c, id, b) => {
+    personNote("work", "change a note", async (c, id, b, by) => {
       const svc = notesService(db);
       if (typeof b.pinned === "boolean") return svc.pin(c, id, b.pinned);
       // "Still right": a person clears a "may be out of date" mark without changing the note.
       if (b.current === true) return svc.confirm(c, id);
-      return svc.patch(c, { target: targetOf(b), id, text: String(b.text ?? ""), by: "Memory page" });
+      return svc.patch(c, { target: targetOf(b), id, text: String(b.text ?? ""), by });
     }, "tethr_memory_note_edited"),
   );
   // Sage tidies memory now: merges repeats, refreshes stale status notes (a person's note becomes a card).
   router.post("/tethr/:companyId/memory/tidy", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "memory", "tidy memory"))) return;
     const { startStudy, StudyError } = await import("../tethr/learn/study.js");
     try {
       res.json({ study: await startStudy(db, companyId, { trigger: "asked", kind: "tidy", by: "you" }) });
@@ -163,14 +166,14 @@ export function tethrMemoryRoutes(db: Db): Router {
       throw err;
     }
   });
-  router.post("/tethr/:companyId/memory/notes/:id/retire", personNote((c, id) => notesService(db).retire(c, id), "tethr_memory_note_retired"));
-  router.delete("/tethr/:companyId/memory/notes/:id", personNote((c, id) => notesService(db).remove(c, { target: "company", id }), "tethr_memory_note_removed"));
+  router.post("/tethr/:companyId/memory/notes/:id/retire", personNote("memory", "retire a note", (c, id) => notesService(db).retire(c, id), "tethr_memory_note_retired"));
+  router.delete("/tethr/:companyId/memory/notes/:id", personNote("memory", "remove a note", (c, id) => notesService(db).remove(c, { target: "company", id }), "tethr_memory_note_removed"));
 
   /** Dismiss notes that couldn't be moved (after re-adding them by hand, or to drop them). */
   router.post("/tethr/:companyId/memory/not-moved/dismiss", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "memory", "clear notes that weren't moved"))) return;
     const index = req.body?.index;
     await dismissNotMoved(companyId, Number.isInteger(index) ? (index as number) : "all");
     res.json({ notMoved: notMovedNotes(companyId) });
@@ -193,19 +196,26 @@ export function tethrMemoryRoutes(db: Db): Router {
   router.post("/tethr/:companyId/memory/entries", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "change memory");
+    if (!caller) return;
     const target = req.body?.target as MemoryTarget;
     if (!MEMORY_TARGETS.includes(target)) {
       res.status(400).json({ error: 'target must be "company" or "people"' });
       return;
     }
+    const by = caller.name ?? "Memory page";
     try {
       const ops = validateOps(req.body?.operations);
+      // Taking a note out is an admin's call; adding and rewording is anyone's on the team.
+      if (ops.some((op) => op.action === "remove") && !can(caller, "memory")) {
+        res.status(403).json({ error: refusalFor("memory", "remove a note") });
+        return;
+      }
       // Through the notes table: kept for good, curated into every turn (memory/notes.ts).
       const svc = notesService(db);
       for (const op of ops) {
-        if (op.action === "add") await svc.add(companyId, { target, text: op.content!, by: "Memory page" });
-        else if (op.action === "patch") await svc.patch(companyId, { target, oldText: op.old_text, text: op.content!, by: "Memory page" });
+        if (op.action === "add") await svc.add(companyId, { target, text: op.content!, by });
+        else if (op.action === "patch") await svc.patch(companyId, { target, oldText: op.old_text, text: op.content!, by });
         else await svc.remove(companyId, { target, oldText: op.old_text });
       }
       const usage = "";
@@ -216,7 +226,7 @@ export function tethrMemoryRoutes(db: Db): Router {
         action: "tethr_memory_edited",
         entityType: "company",
         entityId: companyId,
-        details: { target, changes: ops.map((o) => o.action) },
+        details: { target, changes: ops.map((o) => o.action), ...actedBy(caller) },
       }).catch(() => {});
       res.json({ usage, ...memorySnapshot(companyId) });
     } catch (err) {
@@ -259,7 +269,8 @@ export function tethrMemoryRoutes(db: Db): Router {
   router.delete("/tethr/:companyId/memory/skills/:name", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "memory", "remove a skill");
+    if (!caller) return;
     const name = String(req.params.name);
     try {
       if (!SKILL_NAME_RE.test(name)) throw new MemoryChangeError("No tethr skill with that name.");
@@ -271,7 +282,7 @@ export function tethrMemoryRoutes(db: Db): Router {
         action: "tethr_skill_removed",
         entityType: "company",
         entityId: companyId,
-        details: { skill: name },
+        details: { skill: name, ...actedBy(caller) },
       }).catch(() => {});
       res.json(memorySnapshot(companyId));
     } catch (err) {

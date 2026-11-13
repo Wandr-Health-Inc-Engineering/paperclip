@@ -92,7 +92,10 @@ import {
 import { workerService } from "../tethr/worker.js";
 import { toolsetForSubagent } from "../tethr/tools/index.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { isInstanceAdmin, requirePerson } from "./tethr-people.js";
+import { isInstanceAdmin, personHasRight, refuse, requireRight } from "./tethr-people.js";
+import { callerOf, deciderOf, meView, type Caller } from "../tethr/identity.js";
+import { canAnswer, canChangeAgent, canChangeMessage } from "../tethr/rights.js";
+import { cardRightsService, type AskedItem } from "../tethr/card-rights.js";
 import { tethrSetupRoutes } from "./tethr-setup.js";
 import { tethrTeamRoutes } from "./tethr-team.js";
 import { tethrModelRoutes } from "./tethr-model.js";
@@ -135,6 +138,45 @@ export function tethrRoutes(db: Db) {
   const memory = memoryService(db);
   const notify = notificationService(db);
   const worker = workerService(db);
+  const cardRights = cardRightsService(db);
+
+  // ---- Phase 31: who may act on a card, a question or a checklist ---------------
+  /** Approve, reject, comment on or revise a card: an admin, the asking agent's person, or (for an ordinary card) the person who asked. */
+  const mayDecide = async (caller: Caller, companyId: string, outputId: string, res: Response): Promise<boolean> => {
+    if (caller.role === "admin") return true;
+    const output = await gating.getOutput(companyId, outputId);
+    // A card that isn't there is answered by the route itself (404 or 409).
+    if (!output) return true;
+    const view = (await cardRights.decideViews(companyId, caller, [output])).get(output.id);
+    if (view?.can) return true;
+    refuse(res, `This one waits on ${view?.waitingOn ?? "an admin"}: only they or an admin can decide it.`);
+    return false;
+  };
+  /** An agent's report card: what it waits on a person for, each item marked for the person looking. */
+  const markNeedsYou = <A extends { id: string }, Q extends { id: string }, C extends { id: string }>(
+    n: { approvals: A[]; questions: Q[]; checklists: C[] },
+    mark: Awaited<ReturnType<typeof cardRights.marker>>,
+    markAccess: (q: Q) => Q & { access: boolean },
+  ) => ({ approvals: n.approvals.map(mark.card), questions: n.questions.map(markAccess).map(mark.ask), checklists: n.checklists.map(mark.ask) });
+  /** Who answered, for the record: the sign-in, and the person on the team behind it. */
+  const answererOf = (caller: Caller, by: string) => ({ by, memberId: caller.memberId, name: caller.name });
+  /** Answer a question or tick a checklist: an admin, the asking agent's person, or the person it was put to. */
+  const mayAnswer = async (caller: Caller, companyId: string, item: AskedItem, res: Response): Promise<boolean> => {
+    if (caller.role === "admin" || canAnswer(caller, await cardRights.askFactsFor(companyId, item))) return true;
+    refuse(res, item.agentTag ? `Only an admin or ${item.agentTag}'s person can answer this.` : "Only an admin or the person this was put to can answer it.");
+    return false;
+  };
+
+  // The app asks who it is talking to: the person, their role and what they may do.
+  router.get("/tethr/:companyId/me", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (getActorInfo(req).actorType !== "user") {
+      res.status(403).json({ error: "Only a person has a place on the team" });
+      return;
+    }
+    res.json(meView(await callerOf(req, db, companyId)));
+  });
 
 
   // ---- Chat approval gate (phase 18) ----------------------------------------
@@ -520,9 +562,11 @@ export function tethrRoutes(db: Db) {
     // Phase 26.1: a person (the terminal client, the bell's "ask tethr") reaches
     // the chat brain, the same tethr as the app. A new conversation is a side
     // chat, so it shows in the app too. Agents' API keys keep the classic engine.
-    if (actor.actorType === "user" && getIntegrations(companyId).assistant.engine === "session") {
-      if (threadId) await closeQuestionsAnsweredInChat(companyId, threadId, actor.actorId);
-      const ids = await getAssistantRunner(db).send({ companyId, threadId, text: requestText, requestedByUserId: actor.actorId });
+    const caller = actor.actorType === "user" ? await requireRight(req, res, db, companyId, "work", "use the chat") : null;
+    if (actor.actorType === "user" && !caller) return;
+    if (caller && getIntegrations(companyId).assistant.engine === "session") {
+      if (threadId) await closeQuestionsAnsweredInChat(companyId, threadId, answererOf(caller, actor.actorId));
+      const ids = await getAssistantRunner(db).send({ companyId, threadId, text: requestText, requestedByUserId: actor.actorId, fromMemberId: caller.memberId });
       if (!threadId) await chats.addSideChat(companyId, ids.threadId, requestText);
       res.json(ids);
       return;
@@ -603,7 +647,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats/attachments", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
     try {
       await new Promise<void>((resolve, reject) => attachmentUpload.single("file")(req, res, (err: unknown) => (err ? reject(err) : resolve())));
     } catch (err) {
@@ -639,7 +683,8 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "use the chat");
+    if (!caller) return;
     const actor = getActorInfo(req);
     const typed = String(req.body?.request ?? "").trim();
     const files = await validateAttachments(workspaceDir().dir, req.body?.attachments);
@@ -655,7 +700,7 @@ export function tethrRoutes(db: Db) {
     const requestedByUserId = actor.actorType === "user" ? actor.actorId : null;
     const ids =
       getIntegrations(companyId).assistant.engine === "session"
-        ? await getAssistantRunner(db).send({ companyId, threadId: null, text: requestText, requestedByUserId })
+        ? await getAssistantRunner(db).send({ companyId, threadId: null, text: requestText, requestedByUserId, fromMemberId: caller.memberId })
         : await new Promise<{ routeRunId: string; threadId: string }>((resolve, reject) => {
             routing
               .routeRequest({
@@ -679,7 +724,7 @@ export function tethrRoutes(db: Db) {
   router.delete("/tethr/:companyId/chats/:threadId", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "remove a chat")) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "remove a chat"))) return;
     const threadId = req.params.threadId as string;
     if (threadId === chats.mainThreadId(companyId)) {
       res.status(400).json({ error: "The main chat can't be removed" });
@@ -693,7 +738,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats/cards/:runId/dismiss", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
     const runId = req.params.runId as string;
     if (!UUID_RE.test(runId)) {
       res.status(400).json({ error: "runId must be a uuid" });
@@ -790,6 +835,14 @@ export function tethrRoutes(db: Db) {
     const accessIds = new Set((await withAccess(db, companyId, allCards)).filter((q) => q.access).map((q) => q.id));
     const markAccess = <Q extends { id: string }>(q: Q) => ({ ...q, access: accessIds.has(q.id) });
     const dismissed = chats.dismissedCards(companyId);
+    // Phase 31: every card says whether the person looking may decide it, and who it waits on if not.
+    const waiting = [...needsYouByCard.values()];
+    const mark = await cardRights.marker(
+      companyId,
+      await callerOf(req, db, companyId),
+      [...outputs, ...waiting.flatMap((n) => n.approvals)],
+      [...allCards, ...[...checklistsOfRuns.values()].flat(), ...waiting.flatMap((n) => n.checklists)],
+    );
     res.json(
       runs.map((run) => {
         // Attached files come back as their own list; the bubble shows only the words.
@@ -804,12 +857,12 @@ export function tethrRoutes(db: Db) {
           lesson: lessonRows.find((l) => l.cardRunId === run.id) ?? null,
           // The learner's study card (in its chat, and "Sage learned" in the main chat).
           study: run.sourceKey === STUDY_CARD_SOURCE ? studyCardOf(companyId, run.id) : null,
-          outputs: outputs.filter((o) => o.routeRunId === run.id),
+          outputs: outputs.filter((o) => o.routeRunId === run.id).map(mark.card),
           // Phase 27: questions this turn put to the person, as cards with buttons.
-          questions: [...(questionsOfRuns.get(run.id) ?? []), ...(waitingOnCreation.get(run.id) ?? [])].map(markAccess),
+          questions: [...(questionsOfRuns.get(run.id) ?? []), ...(waitingOnCreation.get(run.id) ?? [])].map(markAccess).map(mark.ask),
           // Step-by-step jobs this turn handed the person, ticked off on the card.
-          checklists: checklistsOfRuns.get(run.id) ?? [],
-          needsYou: needsYouByCard.has(run.id) ? { ...needsYouByCard.get(run.id)!, questions: needsYouByCard.get(run.id)!.questions.map(markAccess) } : null,
+          checklists: (checklistsOfRuns.get(run.id) ?? []).map(mark.ask),
+          needsYou: needsYouByCard.has(run.id) ? markNeedsYou(needsYouByCard.get(run.id)!, mark, markAccess) : null,
           // A card a person dismissed: the chat leaves it out (what it asked still waits in Needs you).
           dismissed: dismissed.has(run.id),
         };
@@ -823,7 +876,8 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats/:threadId/messages", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "use the chat");
+    if (!caller) return;
     const actor = getActorInfo(req);
     const typed = String(req.body?.text ?? "").trim();
     const files = await validateAttachments(workspaceDir().dir, req.body?.attachments);
@@ -848,8 +902,8 @@ export function tethrRoutes(db: Db) {
       return;
     }
     // Writing in the chat instead of tapping a card is an answer too.
-    await closeQuestionsAnsweredInChat(companyId, threadId, actor.actorId);
-    res.json(await getAssistantRunner(db).send({ companyId, threadId, text, requestedByUserId }));
+    await closeQuestionsAnsweredInChat(companyId, threadId, answererOf(caller, actor.actorId));
+    res.json(await getAssistantRunner(db).send({ companyId, threadId, text, requestedByUserId, fromMemberId: caller.memberId }));
   });
 
   // Phase 27: answer a question tethr or an agent asked as a card. The answer goes
@@ -858,7 +912,8 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/questions/:id/answer", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "answer a question");
+    if (!caller) return;
     const actor = getActorInfo(req);
     const userId = actor.actorType === "user" ? actor.actorId : null;
     let question;
@@ -867,15 +922,21 @@ export function tethrRoutes(db: Db) {
       // A connection card settles the need before it closes, so a "connected" that
       // isn't true yet leaves the card open and says what's still missing.
       const asked = getQuestion(companyId, req.params.id as string);
+      if (asked && !(await mayAnswer(caller, companyId, asked, res))) return;
       const choice = typeof req.body?.choice === "string" ? req.body.choice : "";
       if (asked?.status === "open" && asked.connection && (choice === "connected" || choice === "without" || choice === "grant" || choice === "grant_auto")) {
         // "Give it access" is for an agent's card about a connection that works.
         if ((choice === "grant" || choice === "grant_auto") && !asked.agentTag) throw new QuestionInputError("Only an agent's card can give access.");
+        // Giving a tool changes the agent's settings: its person or an admin, not merely whoever was asked.
+        if ((choice === "grant" || choice === "grant_auto") && !canChangeAgent(caller, await cardRights.askFactsFor(companyId, asked))) {
+          refuse(res, `Only an admin or ${asked.agentTag}'s person can give it access.`);
+          return;
+        }
         const missing = choice !== "without" ? stillMissing(companyId, asked.connection.key) : null;
         if (missing) throw new QuestionInputError(missing);
         ({ startedTasks } = await settleConnectionCard(db, companyId, asked, choice, { userId }));
       }
-      question = await answerQuestion(companyId, req.params.id as string, { choice: req.body?.choice, comment: req.body?.comment, by: actor.actorId });
+      question = await answerQuestion(companyId, req.params.id as string, { choice: req.body?.choice, comment: req.body?.comment, ...answererOf(caller, actor.actorId) });
     } catch (err) {
       if (err instanceof QuestionInputError || err instanceof TeamInputError) {
         res.status(409).json({ error: err.message });
@@ -893,6 +954,7 @@ export function tethrRoutes(db: Db) {
       threadId: question.threadId,
       text: answerText(question),
       requestedByUserId: userId,
+      fromMemberId: caller.memberId,
     });
     res.json({ question, ...ids });
   });
@@ -902,12 +964,15 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/checklists/:id/steps/:stepId", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "tick a checklist");
+    if (!caller) return;
     const actor = getActorInfo(req);
     if (typeof req.body?.done !== "boolean") {
       res.status(400).json({ error: "done must be true or false" });
       return;
     }
+    const list = getChecklist(companyId, req.params.id as string);
+    if (list && !(await mayAnswer(caller, companyId, list, res))) return;
     let result;
     try {
       result = await setChecklistStep(companyId, req.params.id as string, req.params.stepId as string, req.body.done);
@@ -927,6 +992,7 @@ export function tethrRoutes(db: Db) {
       threadId: result.checklist.threadId,
       text: checklistDoneText(result.checklist),
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
+      fromMemberId: caller.memberId,
     });
     res.json({ checklist: result.checklist, ...ids });
   });
@@ -935,11 +1001,14 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/checklists/:id/dismiss", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
-    if (!getChecklist(companyId, req.params.id as string)) {
+    const caller = await requireRight(req, res, db, companyId, "work", "put a checklist away");
+    if (!caller) return;
+    const list = getChecklist(companyId, req.params.id as string);
+    if (!list) {
       res.status(404).json({ error: "Checklist not found" });
       return;
     }
+    if (!(await mayAnswer(caller, companyId, list, res))) return;
     try {
       const checklist = await dismissChecklist(companyId, req.params.id as string);
       await chats.addNote(companyId, checklist.threadId, checklistDismissedNote(checklist)).catch(logFailure("noting a put-away checklist"));
@@ -958,7 +1027,8 @@ export function tethrRoutes(db: Db) {
   const waitingMessage = async (req: Request, res: Response): Promise<{ companyId: string; runId: string } | null> => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return null;
+    const caller = await requireRight(req, res, db, companyId, "work", "use the chat");
+    if (!caller) return null;
     const runId = req.params.runId as string;
     const [run] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)));
     if (!run) {
@@ -970,6 +1040,7 @@ export function tethrRoutes(db: Db) {
       res.status(409).json({ error: "Only a message you sent can be changed." });
       return null;
     }
+    if (!canChangeMessage(caller, { fromMemberId: run.requestedByMemberId })) return refuse(res, "Only the person who sent this message, or an admin, can change it.");
     return { companyId, runId };
   };
   const ALREADY_STARTED = "tethr has already started on this one.";
@@ -1007,7 +1078,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chat-turns/:runId/stop", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
     const runId = req.params.runId as string;
     const [run] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)));
     if (!run) {
@@ -1023,7 +1094,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats/:threadId/reset", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
     await chats.startOver(companyId, req.params.threadId as string);
     res.json({ reset: true });
   });
@@ -1238,6 +1309,7 @@ export function tethrRoutes(db: Db) {
       res.status(403).json({ error: "Only a person can change integrations" });
       return;
     }
+    if (!(await requireRight(req, res, db, companyId, "integrations"))) return;
     const patch = sanitizeIntegrationsPatch((req.body ?? {}) as Record<string, unknown>);
     const current = getIntegrations(companyId);
     // Each connector's patch fills in from what it has now (the default mode included), so changing only its autonomy or its owner keeps its mode.
@@ -1282,7 +1354,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chat-engine", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "integrations", "switch the chat engine"))) return;
     const engine = req.body?.engine === "routing" ? "routing" : "session";
     // Same validation as the Integrations page (model names only).
     const { assistant } = sanitizeIntegrationsPatch({ assistant: { engine, model: req.body?.model } });
@@ -1296,8 +1368,9 @@ export function tethrRoutes(db: Db) {
     assertCompanyAccess(req, companyId);
     const status = req.query.status ? String(req.query.status) : undefined;
     const outputs = await gating.listOutputs(companyId, { status });
+    const mark = await cardRights.marker(companyId, await callerOf(req, db, companyId), outputs, []);
     res.json(
-      outputs.map((o) => ({ ...o, body: undefined, preview: o.body.slice(0, 320) })),
+      outputs.map((o) => mark.card({ ...o, body: undefined, preview: o.body.slice(0, 320) })),
     );
   });
 
@@ -1354,14 +1427,17 @@ export function tethrRoutes(db: Db) {
         ),
       )
       .orderBy(tethrOutputs.revisionNumber);
-    res.json({ output, approval, subagent, revisions });
+    const mark = await cardRights.marker(companyId, await callerOf(req, db, companyId), [output], []);
+    res.json({ output: mark.card(output), approval, subagent, revisions });
   });
 
   // Send a draft back to its producing subagent for a revision.
   router.post("/tethr/:companyId/outputs/:id/revise", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "send work back for a revision")) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "send work back for a revision");
+    if (!caller) return;
+    if (!(await mayDecide(caller, companyId, req.params.id as string, res))) return;
     try {
       const result = await worker.reviseOutput({
         companyId,
@@ -1387,12 +1463,16 @@ export function tethrRoutes(db: Db) {
       res.status(403).json({ error: "Only humans decide gated output" });
       return;
     }
+    const caller = await requireRight(req, res, db, companyId, "work", "decide a card");
+    if (!caller) return;
+    if (!(await mayDecide(caller, companyId, req.params.id as string, res))) return;
     try {
       const updated = await gating.decide({
         companyId,
         outputId: req.params.id as string,
         decision: decision as "approve" | "reject" | "request_changes",
         reviewer: actor.actorId,
+        decidedBy: deciderOf(caller),
         note: req.body?.note ? String(req.body.note) : undefined,
       });
       // Auto-revise: the agent picks the note up and produces v(n+1)
@@ -1413,7 +1493,9 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/outputs/:id/comment", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "comment on a card");
+    if (!caller) return;
+    if (!(await mayDecide(caller, companyId, req.params.id as string, res))) return;
     const actor = getActorInfo(req);
     const comment = String(req.body?.comment ?? "").trim();
     if (!comment) {
@@ -1426,7 +1508,7 @@ export function tethrRoutes(db: Db) {
     }
     let closed;
     try {
-      closed = await gating.commentOnOutput({ companyId, outputId: req.params.id as string, reviewer: actor.actorId, comment });
+      closed = await gating.commentOnOutput({ companyId, outputId: req.params.id as string, reviewer: actor.actorId, decidedBy: deciderOf(caller), comment });
     } catch (err) {
       // A card that's gone or already decided, or one with no chat to send it to. Anything else is a real error.
       if (!(err instanceof CardCommentError)) throw err;
@@ -1441,6 +1523,7 @@ export function tethrRoutes(db: Db) {
         threadId: closed.threadId,
         text: cardCommentText(closed.output?.title ?? "", comment),
         requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
+        fromMemberId: caller.memberId,
       });
       res.json({ output: closed.output, ...ids });
     } catch (err) {
@@ -1501,6 +1584,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/drive/file", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const actor = getActorInfo(req);
     const { path: drivePath, content, tags, note } = req.body ?? {};
     if (typeof drivePath !== "string" || typeof content !== "string") {
@@ -1521,6 +1605,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/drive/node/:nodeId/tags", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const tags = Array.isArray(req.body?.tags) ? req.body.tags.map(String) : [];
     const updated = await drive.setTags(companyId, req.params.nodeId as string, tags);
     if (!updated) {
@@ -1535,6 +1620,7 @@ export function tethrRoutes(db: Db) {
     async (req, res) => {
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
+      if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
       const { owner, read, write } = req.body ?? {};
       if (typeof owner !== "string" || !Array.isArray(read) || !Array.isArray(write)) {
         res.status(400).json({ error: "owner, read[], write[] are required" });
@@ -1558,6 +1644,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/drive/folder", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const actor = getActorInfo(req);
     const { parentId, name } = req.body ?? {};
     if (typeof name !== "string" || !name.trim()) {
@@ -1580,6 +1667,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/drive/node/:nodeId/move", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const actor = getActorInfo(req);
     const body = req.body ?? {};
     // newParentId: omit to keep parent (rename), null to move to root.
@@ -1605,6 +1693,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/drive/node/:nodeId/archive", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const actor = getActorInfo(req);
     try {
       const node = await drive.archiveNode(
@@ -1692,6 +1781,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/agents/:agentId/run-now", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "team", "start an agent's run by hand"))) return;
     const actor = getActorInfo(req);
     const agentId = req.params.agentId as string;
     const row = await org.getProfileByAgentId(companyId, agentId);
@@ -1906,14 +1996,14 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/notifications/:id/read", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "mark notifications read")) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "mark notifications read"))) return;
     res.json(await notify.markRead(companyId, req.params.id as string));
   });
 
   router.post("/tethr/:companyId/notifications/read-all", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "mark notifications read")) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "mark notifications read"))) return;
     await notify.markAllRead(companyId);
     res.json({ ok: true });
   });
@@ -1932,7 +2022,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/seed-memory", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "seed memory")) return;
+    if (!(await requireRight(req, res, db, companyId, "memory", "seed memory"))) return;
     const { parsePublishedCorpus, recordPublished } = await import(
       "../tethr/published-memory.js"
     );
@@ -1976,6 +2066,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/digest", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "ask for a digest"))) return;
     const { digestService } = await import("../tethr/digest.js");
     res.json(await digestService(db).generateDigest(companyId));
   });
@@ -1984,7 +2075,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/divisions", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "add a division")) return;
+    if (!(await requireRight(req, res, db, companyId, "team", "add a division"))) return;
     const name = String(req.body?.name ?? "").trim();
     if (!name) {
       res.status(400).json({ error: "name is required" });
@@ -2026,7 +2117,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/agents", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "add an agent")) return;
+    if (!(await requireRight(req, res, db, companyId, "team", "add an agent"))) return;
     const actor = getActorInfo(req);
     const codename = String(req.body?.codename ?? "").trim();
     const title = String(req.body?.title ?? "").trim();
@@ -2156,7 +2247,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/org-changes/:id/revert", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "revert a change to the org")) return;
+    if (!(await requireRight(req, res, db, companyId, "team", "revert a change to the org"))) return;
     const { tethrOrgChanges } = await import("@paperclipai/db");
     const [change] = await db
       .select()
@@ -2214,6 +2305,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/agents/propose", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "team", "propose a new agent"))) return;
     try {
       const { output, spec } = await proposeAgent(db, companyId, {
         brief: typeof req.body?.brief === "string" ? req.body.brief : undefined,
@@ -2246,7 +2338,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/import", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "import a company")) return;
+    if (!(await requireRight(req, res, db, companyId, "team", "import a company"))) return;
     const bundle = req.body;
     if (!bundle || bundle.version !== 1 || !Array.isArray(bundle.driveFiles)) {
       res.status(400).json({ error: "Expected a v1 tethr export bundle" });
@@ -2354,7 +2446,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/fsdrive/reveal", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "open a file"))) return;
     if (process.platform !== "darwin") return void res.status(501).json({ error: "Show in Finder works on a Mac only." });
     const root = await resolveFsRoot(companyId, req.body?.mount);
     if (!root) return void res.status(404).json({ error: "That drive isn't connected." });
@@ -2372,6 +2464,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/fsdrive/folder", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const root = await resolveFsRoot(companyId, req.body?.mount);
     if (!root) return void res.status(404).json({ error: "That drive isn't connected." });
     try {
@@ -2386,6 +2479,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/fsdrive/move", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const root = await resolveFsRoot(companyId, req.body?.mount);
     if (!root) return void res.status(404).json({ error: "That drive isn't connected." });
     try {
@@ -2405,6 +2499,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/fsdrive/archive", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "work", "change the Drive"))) return;
     const root = await resolveFsRoot(companyId, req.body?.mount);
     if (!root) return void res.status(404).json({ error: "That drive isn't connected." });
     try {
@@ -2428,7 +2523,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/fsdrive/mounts", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "add or remove Drive folders")) return;
+    if (!(await requireRight(req, res, db, companyId, "setup", "add or remove Drive folders"))) return;
     const { addMount } = await import("../tethr/fsdrive.js");
     const result = await addMount(companyId, { label: req.body?.label, path: String(req.body?.path ?? "") });
     if (!result.ok) return void res.status(400).json({ error: result.error });
@@ -2438,7 +2533,7 @@ export function tethrRoutes(db: Db) {
   router.delete("/tethr/:companyId/fsdrive/mounts/:id", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "add or remove Drive folders")) return;
+    if (!(await requireRight(req, res, db, companyId, "setup", "add or remove Drive folders"))) return;
     const { removeMount } = await import("../tethr/fsdrive.js");
     const removed = await removeMount(companyId, req.params.id as string);
     res.json({ removed });
@@ -2450,6 +2545,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/mirror/backfill", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await personHasRight(req, res, db, companyId, "setup", "fill the shared Drive folder"))) return;
     const mirror = await import("../tethr/mirror.js");
     if (!mirror.mirrorConfigured()) {
       res.status(400).json({
@@ -2466,7 +2562,7 @@ export function tethrRoutes(db: Db) {
   router.patch("/tethr/:companyId/agents/:agentId/profile", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "change an agent's approvals or overseer")) return;
+    if (!(await requireRight(req, res, db, companyId, "team", "change an agent's approvals or overseer"))) return;
     const agentId = req.params.agentId as string;
     const { tethrAgentProfiles } = await import("@paperclipai/db");
     const { normalizeOverseerRole } = await import("../tethr/overseers.js");
@@ -2493,7 +2589,7 @@ export function tethrRoutes(db: Db) {
   router.put("/tethr/:companyId/overseers", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "change the overseers")) return;
+    if (!(await requireRight(req, res, db, companyId, "team", "change the overseers"))) return;
     const { setRoster } = await import("../tethr/overseers.js");
     res.json({ roster: await setRoster(companyId, req.body?.roster ?? {}) });
   });
@@ -2509,7 +2605,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/throttle", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "pause or resume the agents")) return;
+    if (!(await requireRight(req, res, db, companyId, "pause", "pause or resume the agents"))) return;
     const actor = getActorInfo(req);
     const { setThrottle } = await import("../tethr/throttle.js");
     const paused = Boolean(req.body?.paused);
@@ -2521,7 +2617,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/llm-mode", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "switch the engine")) return;
+    if (!(await requireRight(req, res, db, companyId, "integrations", "switch the engine"))) return;
     const mode = req.body?.mode;
     if (mode !== "live" && mode !== "mock") {
       res.status(400).json({ error: "mode must be 'live' or 'mock'" });
@@ -2626,6 +2722,7 @@ export function tethrRoutes(db: Db) {
       res.status(403).json({ error: "Only humans archive or restore agents" });
       return;
     }
+    if (!(await requireRight(req, res, db, companyId, "team", "archive or restore agents"))) return;
     const { archiveSpecialists } = await import("../tethr/seed/fresh-start.js");
     const result = await archiveSpecialists(db, companyId, { by: actor.actorId });
     await logActivity(db, {
@@ -2648,6 +2745,7 @@ export function tethrRoutes(db: Db) {
       res.status(403).json({ error: "Only humans archive or restore agents" });
       return;
     }
+    if (!(await requireRight(req, res, db, companyId, "team", "archive or restore agents"))) return;
     const { restoreSpecialists } = await import("../tethr/seed/fresh-start.js");
     const result = await restoreSpecialists(db, companyId, { by: actor.actorId });
     if (!result.hadArchive) {

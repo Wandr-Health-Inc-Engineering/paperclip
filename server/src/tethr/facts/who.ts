@@ -1,11 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrMembers } from "@paperclipai/db";
+import { LOCAL_USER_ID } from "../identity.js";
 
 // Who made a change, for the change feed: an agent by its tag, tethr itself, or
-// a person by name. A person's login isn't tied to their profile yet (that
-// comes with identity and roles), so a person is named from their linked login
-// when there is one, else as the only admin, else as "a person on the team".
+// a person by name. A person is named from the sign-in tied to them (phase 31,
+// identity.ts); the single user of a local install is the first admin; a
+// sign-in tied to nobody is the only admin, else "a person on the team".
 
 export type ChangeActorKind = "agent" | "person" | "tethr";
 
@@ -35,11 +36,13 @@ export async function personName(db: Db, companyId: string, userId: string | nul
   const people = await db
     .select({ name: tethrMembers.name, role: tethrMembers.role, userId: tethrMembers.userId })
     .from(tethrMembers)
-    .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.status, "active")));
+    .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.status, "active")))
+    .orderBy(asc(tethrMembers.createdAt));
   const linked = userId ? people.find((p) => p.userId === userId) : undefined;
   if (linked) return linked.name;
   if (people.length === 1) return people[0]!.name;
   const admins = people.filter((p) => p.role === "admin");
+  if (userId === LOCAL_USER_ID && admins.length) return admins[0]!.name;
   return admins.length === 1 ? admins[0]!.name : UNNAMED_PERSON;
 }
 

@@ -11,8 +11,11 @@ import { workspaceDir } from "./assistant/workspace.js";
 import { mirrorDir } from "./mirror.js";
 import { logFailure } from "./best-effort.js";
 import * as chats from "./chats.js";
+import { cardRightsService } from "./card-rights.js";
 import { companyProfileService } from "./company.js";
+import { linkSlackByEmail, memberForSlackId, type MemberRow } from "./identity.js";
 import { getIntegrations } from "./integrations.js";
+import type { Who } from "./rights.js";
 import {
   chunkSlackText,
   isSlackFileUrl,
@@ -22,6 +25,7 @@ import {
   slackBotToken,
   slackDecisionIntent,
   slackSourceKey,
+  slackUserEmail,
   slackUserName,
   toSlackMrkdwn,
 } from "./slack.js";
@@ -29,14 +33,15 @@ import { updateSetup } from "./setup.js";
 import { HOUR, SECOND } from "./time.js";
 
 // Phase 26.1: one brain behind every door. A message to tethr in Slack from a
-// company admin reaches the same tethr as the app's chat (memory, recall,
-// connectors, goals, team), not the old classic engine:
+// person on the team whose Slack account is linked (phase 31; it was admins only)
+// reaches the same tethr as the app's chat (memory, recall, connectors, goals,
+// team), not the old classic engine, and runs as that person:
 // - a DM with the bot is the main chat, the same ongoing conversation as the app;
 // - a channel thread gets its own side chat ("Slack: …"), the same one for every
 //   reply in that thread.
-// The answer is posted back where it was asked. Everyone else in Slack still
-// reaches the classic engine: the chat brain uses the admin's own connectors
-// (reading Gmail or Drive needs no approval), so only an admin may drive it.
+// The answer is posted back where it was asked. Nobody else in Slack reaches it:
+// the chat brain uses the company's connectors, so tethr has to know who is asking.
+// What a person may approve from Slack follows the same rights as in the app.
 //
 // A channel thread can be read by others there, so an answer from a chat that
 // has read connector data goes to the asker privately, with a note in the thread.
@@ -64,21 +69,51 @@ export function slackReplyTargetOf(raw: unknown): SlackReplyTarget | undefined {
   };
 }
 
-/** The admin driving tethr from Slack, when this sender is one and the chat
- * brain is the company's engine. Anyone else gets the classic engine. */
-export async function chatBrainAsker(db: Db, companyId: string, slackUserId: string | undefined): Promise<{ slackId: string; name: string } | null> {
+/** Slack's own email for an account (swappable in tests). */
+export type SlackEmailLookup = (slackUserId: string) => Promise<string | null>;
+let emailLookup: SlackEmailLookup = (id) => slackUserEmail(id);
+export function setSlackEmailLookupForTests(lookup: SlackEmailLookup | null): void {
+  emailLookup = lookup ?? ((id) => slackUserEmail(id));
+}
+
+/**
+ * Who a Slack sender is on the team: the active person with that Slack account.
+ * An account nobody has yet is tied to the one person whose email Slack says is
+ * that account's (never an admin's seat: that stays a person's tap in setup).
+ */
+export async function slackMember(db: Db, companyId: string, slackUserId: string | undefined): Promise<MemberRow | null> {
+  if (!slackUserId) return null;
+  const known = await memberForSlackId(db, companyId, slackUserId);
+  if (known) return known;
+  const email = await emailLookup(slackUserId).catch(() => null);
+  return linkSlackByEmail(db, companyId, slackUserId, email);
+}
+
+export interface SlackAsker {
+  slackId: string;
+  name: string;
+  /** Their row on the team (always set by chatBrainAsker). */
+  member?: MemberRow;
+}
+
+/** The person driving tethr from Slack, when the sender is on the team and the chat
+ * brain is the company's engine. Anyone else is told tethr doesn't know them. */
+export async function chatBrainAsker(db: Db, companyId: string, slackUserId: string | undefined): Promise<SlackAsker | null> {
   if (!slackUserId) return null;
   if (getIntegrations(companyId).assistant.engine !== "session") return null;
-  const admins = await companyProfileService(db).adminSlackIds(companyId);
-  return admins.find((a) => a.slackId === slackUserId) ?? null;
+  const member = await slackMember(db, companyId, slackUserId);
+  return member ? { slackId: slackUserId, name: member.name, member } : null;
 }
+
+/** A person on the team as rights.ts sees them. */
+export const whoIs = (member: MemberRow): Who => ({ role: member.role === "admin" ? "admin" : "member", memberId: member.id });
 
 // ---- a sender tethr doesn't know ----------------------------------------------------
 
 const UNKNOWN_BELL_EVERY = HOUR;
 const lastUnknownBell = new Map<string, number>();
 
-/** What tethr says in Slack to someone it can't act for. */
+/** What tethr says in Slack to someone it can't act for. `adminNames`: the people whose Slack accounts are linked. */
 export function unknownSenderText(input: { slackUserId?: string; adminNames: string[] }): string {
   if (input.adminNames.length) {
     const who = input.adminNames.map((n) => n.split(/\s+/)[0]).join(" or ");
@@ -103,9 +138,11 @@ export async function answerUnknownSlackSender(
   from: { channel?: string; threadTs?: string; userId?: string },
   now = Date.now(),
 ): Promise<void> {
-  const admins = await companyProfileService(db).adminSlackIds(companyId);
-  await poster({ channel: from.channel, threadTs: from.threadTs, text: unknownSenderText({ slackUserId: from.userId, adminNames: admins.map((a) => a.name) }) });
-  if (admins.length || !from.userId) return;
+  const profile = await companyProfileService(db).get(companyId);
+  const linked = (profile?.members ?? []).filter((m) => m.status === "active" && m.slackUserId);
+  await poster({ channel: from.channel, threadTs: from.threadTs, text: unknownSenderText({ slackUserId: from.userId, adminNames: linked.map((m) => m.name) }) });
+  // The "That's me" claim is for a company where no admin is linked yet.
+  if (linked.some((m) => m.role === "admin") || !from.userId) return;
 
   const slackUserId = from.userId;
   const name = await slackUserName(slackUserId).catch(() => null);
@@ -210,9 +247,10 @@ export async function startSlackChatTurn(
   db: Db,
   companyId: string,
   req: SlackChatRequest,
-  asker: { slackId: string; name: string },
+  asker: SlackAsker,
   deps: { download?: SlackDownloader } = {},
 ): Promise<{ routeRunId: string; threadId: string } | null> {
+  const member = asker.member ?? (await memberForSlackId(db, companyId, asker.slackId));
   const sourceKey = slackSourceKey(req);
   const reply = (text: string) => poster({ channel: req.channel, threadTs: req.threadTs, text });
   // A DM is the main chat; a channel thread is its own side chat.
@@ -223,9 +261,21 @@ export async function startSlackChatTurn(
   if (decision && threadId && !req.files?.length) {
     const card = await pendingCardInThread(db, companyId, threadId);
     if (card) {
+      // The same rights as in the app: an admin, the asking agent's person, or (an ordinary card) whoever asked.
+      const view = member ? (await cardRightsService(db).decideViews(companyId, whoIs(member), [card])).get(card.id) : null;
+      if (view && !view.can) {
+        await reply(`"${card.title}" waits on ${view.waitingOn ?? "an admin"}: only they or an admin can ${decision} it.`);
+        return null;
+      }
       const { gatingService } = await import("./gating.js");
       try {
-        await gatingService(db).decide({ companyId, outputId: card.id, decision, reviewer: `${asker.name} (Slack)` });
+        await gatingService(db).decide({
+          companyId,
+          outputId: card.id,
+          decision,
+          reviewer: `${asker.name} (Slack)`,
+          decidedBy: member ? { memberId: member.id, name: member.name } : null,
+        });
         await reply(
           decision === "approve"
             ? card.kind === "external_action"
@@ -268,8 +318,17 @@ export async function startSlackChatTurn(
   const { getAssistantRunner } = await import("./assistant/runner.js");
   const target: SlackReplyTarget = { channel: req.channel, ...(req.threadTs ? { threadTs: req.threadTs } : {}), dm: req.isDM === true, askedBy: req.userId };
   // A message in Slack is an answer to what was open in that chat, like one typed in the app.
-  if (threadId) await closeQuestionsAnsweredInChat(companyId, threadId, `${asker.name} (Slack)`);
-  const ids = await getAssistantRunner(db).send({ companyId, threadId, text, kind: "user", slack: target });
+  if (threadId) await closeQuestionsAnsweredInChat(companyId, threadId, { by: `${asker.name} (Slack)`, memberId: member?.id ?? null, name: member?.name ?? null });
+  // The turn runs as the person who wrote it: their name opens the message, and the run records them.
+  const ids = await getAssistantRunner(db).send({
+    companyId,
+    threadId,
+    text,
+    kind: "user",
+    slack: target,
+    requestedByUserId: member?.userId ?? null,
+    ...(member ? { fromMemberId: member.id } : {}),
+  });
   if (!threadId && sourceKey) {
     await chats.linkSlackThread(companyId, sourceKey, ids.threadId);
     await chats.addSideChat(companyId, ids.threadId, `Slack: ${chats.chatTitle(req.requestText || "files")}`);

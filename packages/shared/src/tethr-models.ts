@@ -100,6 +100,8 @@ export interface TethrRunMeta {
   tokens: TethrRunTokens;
   /** What the run would cost at API rates, in dollars. Null when the model's price isn't known. */
   apiUsd: number | null;
+  /** The person on the team the turn was from (phase 31); absent for turns tethr started. */
+  from?: { memberId: string; name: string } | null;
 }
 
 export interface TethrRunTokens {

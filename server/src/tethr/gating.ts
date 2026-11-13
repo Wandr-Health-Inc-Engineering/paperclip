@@ -12,6 +12,7 @@ import { logActivity } from "../services/activity-log.js";
 import { logger } from "../middleware/logger.js";
 import { driveService } from "./drive.js";
 import { instantiateAgentFromSpec } from "./factory.js";
+import type { Decider } from "./identity.js";
 import { notificationService } from "./notify.js";
 import { trackerService, type TrackerName } from "./state.js";
 
@@ -381,11 +382,21 @@ export function gatingService(db: Db) {
     outputId: string;
     decision: "approve" | "reject" | "request_changes";
     reviewer: string;
+    /** Phase 31: the person on the team who decided, kept on the card (meta.decidedBy) and in the activity log. */
+    decidedBy?: Decider | null;
     note?: string;
     /** A person's comment closed the card (commentOnOutput): nothing runs, and the
      * comment, not a "rejected" note, is what the chat hears. */
     via?: "comment";
   };
+
+  /** Write who decided onto the card before anything is applied, so every later write of its meta carries it. */
+  async function stampDecider(output: typeof tethrOutputs.$inferSelect, decidedBy: Decider | null | undefined) {
+    if (!decidedBy) return output;
+    const meta = { ...((output.meta ?? {}) as Record<string, unknown>), decidedBy: { ...decidedBy, at: new Date().toISOString() } };
+    await db.update(tethrOutputs).set({ meta }).where(eq(tethrOutputs.id, output.id));
+    return { ...output, meta };
+  }
 
   /**
    * Decide a gated output, then (phase 16a) move the Paperclip task it belongs
@@ -442,25 +453,26 @@ export function gatingService(db: Db) {
    * that asked is told so; the caller then sends the comment into that chat as
    * the person's message. Throws CardCommentError for a card with no chat.
    */
-  async function commentOnOutput(input: { companyId: string; outputId: string; reviewer: string; comment: string }) {
+  async function commentOnOutput(input: { companyId: string; outputId: string; reviewer: string; decidedBy?: Decider | null; comment: string }) {
     const output = await getOutput(input.companyId, input.outputId);
     if (!output) throw new CardCommentError("That card isn't there anymore.");
     if (!output.approvalId || !["gated", "changes_requested"].includes(output.status)) throw new CardCommentError("That card was already decided.");
     const threadId = await threadOfCard(output);
     if (!threadId) throw new CardCommentError("This card has no chat to comment in. Approve or reject it.");
-    const decided = await decide({ companyId: input.companyId, outputId: input.outputId, decision: "reject", reviewer: input.reviewer, note: input.comment, via: "comment" });
+    const decided = await decide({ companyId: input.companyId, outputId: input.outputId, decision: "reject", reviewer: input.reviewer, decidedBy: input.decidedBy, note: input.comment, via: "comment" });
     const chats = await import("./chats.js");
     await chats.addNote(input.companyId, threadId, cardClosedByCommentNote(output.title)).catch(() => {});
     return { output: decided, threadId };
   }
 
   async function decideOutput(input: DecideInput) {
-    const output = await getOutput(input.companyId, input.outputId);
-    if (!output) throw new Error("Output not found");
-    if (!output.approvalId) throw new Error("Output is not gated");
-    if (!["gated", "changes_requested"].includes(output.status)) {
-      throw new Error(`Output is ${output.status}; only gated output can be decided`);
+    const found = await getOutput(input.companyId, input.outputId);
+    if (!found) throw new Error("Output not found");
+    if (!found.approvalId) throw new Error("Output is not gated");
+    if (!["gated", "changes_requested"].includes(found.status)) {
+      throw new Error(`Output is ${found.status}; only gated output can be decided`);
     }
+    const output = await stampDecider(found, input.decidedBy);
 
     const approvalStatus =
       input.decision === "approve"
@@ -478,7 +490,7 @@ export function gatingService(db: Db) {
         decidedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(approvals.id, output.approvalId));
+      .where(eq(approvals.id, found.approvalId));
 
     await logActivity(db, {
       companyId: input.companyId,
@@ -493,6 +505,7 @@ export function gatingService(db: Db) {
         title: output.title,
         sensitivity: output.sensitivity,
         reviewer: input.reviewer,
+        ...(input.decidedBy ? { byMemberId: input.decidedBy.memberId, byName: input.decidedBy.name } : {}),
         note: input.note ?? null,
         ...(input.via ? { via: input.via } : {}),
       },
@@ -645,7 +658,7 @@ export function gatingService(db: Db) {
     const ownTool = typeof meta.toolName === "string" && meta.toolName.startsWith("mcp__tethr__");
     const title = output.kind === "external_action" && !ownTool ? outsideSummary(String(meta.connector ?? "A connector"), output.title) : output.title;
     await recordChangeSafely(db, input.companyId, {
-      by: await reviewerBy(db, input.companyId, input.reviewer),
+      by: input.decidedBy ? { kind: "person", name: input.decidedBy.name } : await reviewerBy(db, input.companyId, input.reviewer),
       kind: "approval",
       summary: `${input.decision === "approve" ? "approved" : "rejected"} ${asker ?? "tethr"}'s request: ${title}`,
       how: "by_hand",

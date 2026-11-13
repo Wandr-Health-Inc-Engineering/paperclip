@@ -496,7 +496,7 @@ describePg("one truth: the budget incident, end to end", () => {
 
   it("ranks its sources: Right now, Recent changes, settings, and memory only as history", async () => {
     const md = (await runnerTurn(mainThread(), "What should we do next?")).claudeMd;
-    expect(md).toMatch(/^<!-- tethr:generated v10\./);
+    expect(md).toMatch(/^<!-- tethr:generated v11\./);
     expect(md).toContain("go by these in order: 1. Right now (live, read this turn). 2. Recent changes (what changed, who changed it, when). 3. The settings in this file (Connections, Goals, Your team). 4. Memory, and anything said earlier in a chat, as history only");
     expect(md).toContain("Never quote a budget, a spend figure or a campaign's state from memory, or from your own earlier messages, when Right now has it.");
     expect(md).toContain("Every figure in a reply or a report names its source and its time");

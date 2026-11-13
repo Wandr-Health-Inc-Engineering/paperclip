@@ -1,0 +1,153 @@
+import { and, eq, inArray } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import { tethrMembers, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { canAnswer, canDecideCard, cardDeciders, type AskFacts, type CardFacts, type Who } from "./rights.js";
+import { teamService, type TeamAgent } from "./team.js";
+
+// Who may decide a card, answer a question or tick a checklist (phase 31): the
+// facts rights.ts needs, gathered from tethr's records. A card belongs to the
+// agent that asked (its person may decide it) and to the person whose message
+// it came from; a money card also says whether its amount sat inside the
+// connection's approved budget when the gate held it.
+
+type OutputRow = typeof tethrOutputs.$inferSelect;
+
+/** What the app is told about a card for the person looking at it. */
+export interface DecideView {
+  /** May this person approve, reject or comment on it? */
+  can: boolean;
+  /** Who it waits on, by name, when it isn't them ("Waiting on …"). */
+  waitingOn: string | null;
+}
+
+const MINE: DecideView = { can: true, waitingOn: null };
+const NOT_MINE: DecideView = { can: false, waitingOn: "an admin" };
+
+interface People {
+  nameOf: (memberId: string | null) => string | null;
+  firstAdmin: string | null;
+}
+
+async function loadPeople(db: Db, companyId: string): Promise<People> {
+  const rows = await db
+    .select({ id: tethrMembers.id, name: tethrMembers.name, role: tethrMembers.role, status: tethrMembers.status, createdAt: tethrMembers.createdAt })
+    .from(tethrMembers)
+    .where(eq(tethrMembers.companyId, companyId));
+  const active = rows.filter((r) => r.status === "active").sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  return {
+    nameOf: (memberId) => (memberId ? (active.find((r) => r.id === memberId)?.name ?? null) : null),
+    firstAdmin: active.find((r) => r.role === "admin")?.name ?? null,
+  };
+}
+
+/** The person each turn was from, by run id. */
+async function sendersOf(db: Db, companyId: string, runIds: Array<string | null>): Promise<Map<string, string>> {
+  const ids = [...new Set(runIds.filter((id): id is string => !!id))];
+  if (!ids.length) return new Map();
+  const rows = await db
+    .select({ id: tethrRouteRuns.id, memberId: tethrRouteRuns.requestedByMemberId })
+    .from(tethrRouteRuns)
+    .where(and(eq(tethrRouteRuns.companyId, companyId), inArray(tethrRouteRuns.id, ids)));
+  return new Map(rows.filter((r) => r.memberId).map((r) => [r.id, r.memberId!]));
+}
+
+/** A money card says, when the gate made it, whether the amount was read and inside the approved budget. */
+function withinBudgetOf(output: OutputRow): boolean | null {
+  const spend = (output.meta as { spend?: { withinBudget?: unknown } } | null)?.spend;
+  return typeof spend?.withinBudget === "boolean" ? spend.withinBudget : null;
+}
+
+function factsOfOutput(output: OutputRow, roster: TeamAgent[], senders: Map<string, string>): CardFacts {
+  const agent = roster.find((a) => a.agentId === output.agentId) ?? null;
+  return {
+    kind: output.kind,
+    sensitivity: output.sensitivity,
+    ownerMemberId: agent?.owner?.memberId ?? null,
+    askedByMemberId: output.routeRunId ? (senders.get(output.routeRunId) ?? null) : null,
+    withinBudget: withinBudgetOf(output),
+  };
+}
+
+/** Whose turn it is on a card, by name: the agent's person, else the one who asked, else an admin. */
+function waitingOnFor(facts: CardFacts, people: People): string {
+  const deciders = cardDeciders(facts);
+  const owner = deciders === "admin" ? null : people.nameOf(facts.ownerMemberId);
+  const asker = deciders === "owner_or_asker" ? people.nameOf(facts.askedByMemberId) : null;
+  return owner ?? asker ?? people.firstAdmin ?? "an admin";
+}
+
+function askWaitingOn(facts: AskFacts, people: People): string {
+  return people.nameOf(facts.ownerMemberId) ?? people.nameOf(facts.askedByMemberId) ?? people.firstAdmin ?? "an admin";
+}
+
+/** A question or a checklist: which agent asked, in which turn. */
+export interface AskedItem {
+  agentTag: string | null;
+  runId: string | null;
+}
+
+export function cardRightsService(db: Db) {
+  const team = teamService(db);
+
+  async function context(companyId: string, runIds: Array<string | null>) {
+    const [roster, people, senders] = await Promise.all([team.list(companyId), loadPeople(db, companyId), sendersOf(db, companyId, runIds)]);
+    return { roster, people, senders };
+  }
+
+  function askFacts(item: AskedItem, roster: TeamAgent[], senders: Map<string, string>): AskFacts {
+    const agent = item.agentTag ? (roster.find((a) => a.tag === item.agentTag) ?? null) : null;
+    return { ownerMemberId: agent?.owner?.memberId ?? null, askedByMemberId: item.runId ? (senders.get(item.runId) ?? null) : null };
+  }
+
+  /** May this person decide each card, and if not, who is it waiting on? */
+  async function decideViews(companyId: string, who: Who, outputs: OutputRow[]): Promise<Map<string, DecideView>> {
+    if (!outputs.length) return new Map();
+    // An admin decides everything: nothing to look up.
+    if (who.role === "admin") return new Map(outputs.map((o) => [o.id, MINE]));
+    const { roster, people, senders } = await context(companyId, outputs.map((o) => o.routeRunId));
+    return new Map(
+      outputs.map((output) => {
+        const facts = factsOfOutput(output, roster, senders);
+        const allowed = canDecideCard(who, facts);
+        return [output.id, { can: allowed, waitingOn: allowed ? null : waitingOnFor(facts, people) }];
+      }),
+    );
+  }
+
+  /** The same for questions and checklists, by their id. */
+  async function answerViews(companyId: string, who: Who, items: Array<AskedItem & { id: string }>): Promise<Map<string, DecideView>> {
+    if (!items.length) return new Map();
+    if (who.role === "admin") return new Map(items.map((i) => [i.id, MINE]));
+    const { roster, people, senders } = await context(companyId, items.map((i) => i.runId));
+    return new Map(
+      items.map((item) => {
+        const facts = askFacts(item, roster, senders);
+        const allowed = canAnswer(who, facts);
+        return [item.id, { can: allowed, waitingOn: allowed ? null : askWaitingOn(facts, people) }];
+      }),
+    );
+  }
+
+  return {
+    decideViews,
+    answerViews,
+
+    /** The facts that decide who may answer one question or tick one checklist. */
+    async askFactsFor(companyId: string, item: AskedItem): Promise<AskFacts> {
+      const { roster, senders } = await context(companyId, [item.runId]);
+      return askFacts(item, roster, senders);
+    },
+
+    /**
+     * Mark what the app shows with what the person looking may do: `card` adds
+     * `decide` to an approval card, `ask` to a question or a checklist.
+     */
+    async marker(companyId: string, who: Who, outputs: OutputRow[], asks: Array<AskedItem & { id: string }>) {
+      const [decide, answer] = await Promise.all([decideViews(companyId, who, outputs), answerViews(companyId, who, asks)]);
+      return {
+        card: <T extends { id: string }>(output: T): T & { decide: DecideView } => ({ ...output, decide: decide.get(output.id) ?? NOT_MINE }),
+        ask: <T extends { id: string }>(item: T): T & { decide: DecideView } => ({ ...item, decide: answer.get(item.id) ?? NOT_MINE }),
+      };
+    },
+  };
+}

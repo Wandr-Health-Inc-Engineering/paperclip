@@ -166,13 +166,14 @@ export function companyProfileService(db: Db) {
 
     /** Link the admin's Slack member ID by itself (Setup → Connections). With it, a
      * Slack message from that person reaches the same tethr as the app. */
-    async setAdminSlackId(companyId: string, raw: unknown): Promise<CompanyProfile> {
+    async setAdminSlackId(companyId: string, raw: unknown, adminId: string | null = null): Promise<CompanyProfile> {
       const slackUserId = oneLine(raw, 24).toUpperCase();
       if (!SLACK_ID.test(slackUserId)) throw new CompanyInputError(SLACK_ID_HELP);
+      // The admin who is linking their own account; with nobody named, the first admin.
       const [admin] = await db
         .select({ id: tethrMembers.id })
         .from(tethrMembers)
-        .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.role, "admin")))
+        .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.role, "admin"), ...(adminId ? [eq(tethrMembers.id, adminId)] : [])))
         .orderBy(asc(tethrMembers.createdAt))
         .limit(1);
       if (!admin) throw new CompanyInputError("Add yourself in Setup → Your company first.");
@@ -230,10 +231,15 @@ export function companyProfileService(db: Db) {
   };
 }
 
+/** A person's first name, for a brief that speaks about them. */
+export function firstNameOf(name: string | null | undefined): string | null {
+  const trimmed = name?.trim();
+  return trimmed ? trimmed.split(/\s+/)[0]! : null;
+}
+
 /** The first name the chat and the approval cards use for the admin. */
 export function adminFirstName(profile: CompanyProfile | null): string | null {
-  const name = profile?.admin?.name?.trim();
-  return name ? name.split(/\s+/)[0] : null;
+  return firstNameOf(profile?.admin?.name);
 }
 
 /** "## The company" and "## Your team" for the chat's CLAUDE.md, every turn. */
@@ -257,9 +263,7 @@ export function companyContextText(profile: CompanyProfile | null): string {
     const focus = positionOf(m.position).focus;
     lines.push(`- ${oneLine(m.name, 80)}: ${oneLine(m.title, 60)}${m.role === "admin" ? " (admin)" : ""}. Help them through ${focus}.`);
   }
-  const first = adminFirstName(profile);
-  lines.push(
-    `You're talking with ${first} in this chat unless a message says otherwise. Help each person through their position's focus, and keep the team small: do the work, don't add busywork.`,
-  );
+  // Who each message is from is said by the message itself (identity.ts fromLine; explained in "Talking with the team").
+  lines.push("Help each person through their position's focus, and keep the team small: do the work, don't add busywork.");
   return lines.join("\n");
 }

@@ -216,6 +216,8 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
       hash,
       note: spend?.spendNote ?? null,
       held,
+      // Read here, where the account was just checked: an amount tethr couldn't read is never "inside the budget".
+      spend: spend ? { amountUsd: spend.amount, withinBudget: spend.withinCap && spend.amount !== null && !held } : null,
       ...(member ? { actor: { agentId: member.agentId, tag: member.tag } } : {}),
     });
     return preDecision(

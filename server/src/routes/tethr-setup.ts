@@ -6,7 +6,9 @@ import { logActivity } from "../services/activity-log.js";
 import { getAssistantRunner } from "../tethr/assistant/runner.js";
 import { logFailure } from "../tethr/best-effort.js";
 import * as chats from "../tethr/chats.js";
-import { adminFirstName, CompanyInputError, companyProfileService } from "../tethr/company.js";
+import { adminFirstName, CompanyInputError, companyProfileService, firstNameOf } from "../tethr/company.js";
+import { actedBy, callerOf, IdentityInputError, placeUser, unlinkUser, unplacedUsers, type Caller } from "../tethr/identity.js";
+import type { Right } from "../tethr/rights.js";
 import { GROWTH_PACES, PACE_LABEL, PACE_UPLIFT, type GrowthPace } from "../tethr/goal-pace.js";
 import { GoalInputError, goalsService } from "../tethr/goals.js";
 import { connectionChecks } from "../tethr/connections.js";
@@ -30,50 +32,65 @@ import {
 } from "../tethr/setup.js";
 import { slackUserByEmail } from "../tethr/slack.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { requirePerson } from "./tethr-people.js";
+import { requirePerson, requireRight } from "./tethr-people.js";
 
 // Goals with numbers, tethr's setup (onboarding) and the ideas it offers on its
-// own (phases 20-21). Mounted by tethrRoutes (routes/tethr.ts). People only for
-// anything that changes something; agents get 403.
+// own (phases 20-21). Mounted by tethrRoutes (routes/tethr.ts). People only; and
+// since phase 31 each change asks for a right (tethr/rights.ts): goals and ideas
+// are any member's, the people, the Slack links and the setup are an admin's.
 
 export function tethrSetupRoutes(db: Db): Router {
   const router = Router();
 
   // ---- Goals with numbers (phase 20) ------------------------------------------
+  const answerInputErrors = async (res: Response, run: () => Promise<void>) => {
+    try {
+      await run();
+    } catch (err) {
+      if (err instanceof GoalInputError || err instanceof CompanyInputError || err instanceof IdentityInputError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  };
+  /** A read: any person. */
   const goalRoute =
     (fn: (req: Request, res: Response, companyId: string) => Promise<void>) => async (req: Request, res: Response) => {
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
       if (!requirePerson(req, res)) return;
-      try {
-        await fn(req, res, companyId);
-      } catch (err) {
-        if (err instanceof GoalInputError || err instanceof CompanyInputError) {
-          res.status(400).json({ error: err.message });
-          return;
-        }
-        throw err;
-      }
+      await answerInputErrors(res, () => fn(req, res, companyId));
+    };
+  /** A change: a person who holds the right. */
+  const changeRoute =
+    (right: Right, what: string, fn: (req: Request, res: Response, companyId: string, caller: Caller) => Promise<void>) => async (req: Request, res: Response) => {
+      const companyId = req.params.companyId as string;
+      assertCompanyAccess(req, companyId);
+      const caller = await requireRight(req, res, db, companyId, right, what);
+      if (!caller) return;
+      await answerInputErrors(res, () => fn(req, res, companyId, caller));
     };
 
   router.get("/tethr/:companyId/goals", goalRoute(async (_req, res, companyId) => {
     res.json(await goalsService(db).list(companyId));
   }));
-  router.post("/tethr/:companyId/goals", goalRoute(async (req, res, companyId) => {
+  router.post("/tethr/:companyId/goals", changeRoute("work", "change the goals", async (req, res, companyId) => {
     res.json(await goalsService(db).saveGoal(companyId, (req.body ?? {}) as Record<string, unknown>));
   }));
-  router.post("/tethr/:companyId/goals/metrics", goalRoute(async (req, res, companyId) => {
+  router.post("/tethr/:companyId/goals/metrics", changeRoute("work", "change the goals", async (req, res, companyId, caller) => {
     // A target a person moves by hand goes into the change feed under their name.
     const { personBy } = await import("../tethr/facts/who.js");
-    const who = { by: await personBy(db, companyId, getActorInfo(req).actorId), how: "by_hand" as const };
+    const by = caller.name ? { kind: "person" as const, name: caller.name } : await personBy(db, companyId, getActorInfo(req).actorId);
+    const who = { by, how: "by_hand" as const };
     res.json(await goalsService(db).saveMetric(companyId, (req.body ?? {}) as Record<string, unknown>, who));
   }));
-  router.post("/tethr/:companyId/goals/metrics/:metricId/measurements", goalRoute(async (req, res, companyId) => {
+  router.post("/tethr/:companyId/goals/metrics/:metricId/measurements", changeRoute("work", "record a measurement", async (req, res, companyId) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const { recordMeasurementAndReviewTarget } = await import("../tethr/goal-pace.js");
     res.json(await recordMeasurementAndReviewTarget(db, companyId, req.params.metricId as string, { value: body.value, at: body.at, note: body.note }));
   }));
-  router.delete("/tethr/:companyId/goals/metrics/:metricId", goalRoute(async (req, res, companyId) => {
+  router.delete("/tethr/:companyId/goals/metrics/:metricId", changeRoute("work", "change the goals", async (req, res, companyId) => {
     await goalsService(db).deleteMetric(companyId, req.params.metricId as string);
     res.json({ ok: true });
   }));
@@ -115,9 +132,10 @@ export function tethrSetupRoutes(db: Db): Router {
 
   // Phase 27: link the admin's Slack member ID by itself (Connections → "That's me"),
   // so Slack reaches the same tethr as the app. Clears the claim it answers.
-  router.put("/tethr/:companyId/setup/admin-slack", goalRoute(async (req, res, companyId) => {
+  router.put("/tethr/:companyId/setup/admin-slack", changeRoute("slackLink", "link the admin's Slack account", async (req, res, companyId, caller) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const profile = await companyProfileService(db).setAdminSlackId(companyId, body.slackUserId);
+    // "That's me" links the admin who taps it; on a single-user install that's the first admin.
+    const profile = await companyProfileService(db).setAdminSlackId(companyId, body.slackUserId, caller.member?.role === "admin" ? caller.member.id : null);
     const state = await updateSetup(companyId, (s) => ({ ...s, slackClaim: null }));
     await logActivity(db, {
       companyId,
@@ -126,15 +144,15 @@ export function tethrSetupRoutes(db: Db): Router {
       action: "tethr_admin_slack_linked",
       entityType: "company",
       entityId: companyId,
-      details: { slackUserId: profile.admin?.slackUserId ?? null },
+      details: { slackUserId: body.slackUserId ?? null, ...actedBy(caller) },
     }).catch(logFailure("activity log"));
     res.json({ state, profile });
   }));
 
   // "Find me in Slack": look the admin up by the email they gave in step 1. Only on
   // a person's click, and only inside the company's own Slack workspace.
-  router.post("/tethr/:companyId/setup/slack-lookup", goalRoute(async (_req, res, companyId) => {
-    const email = (await companyProfileService(db).get(companyId))?.admin?.email ?? null;
+  router.post("/tethr/:companyId/setup/slack-lookup", changeRoute("slackLink", "look an admin up in Slack", async (_req, res, companyId, caller) => {
+    const email = caller.member?.email ?? (await companyProfileService(db).get(companyId))?.admin?.email ?? null;
     if (!email) {
       res.json({ found: null, reason: "Add your email in Setup → Your company first." });
       return;
@@ -145,7 +163,9 @@ export function tethrSetupRoutes(db: Db): Router {
 
   // The leadership (the Team page's level 1, 2026-11-11): the people tethr answers to and
   // its agents answer to. Adding, changing and removing them; there's always one admin.
-  const peopleChanged = (req: Request, companyId: string, action: string, person: { id: string; name: string; role: string }) =>
+  // Phase 31: only an admin changes who is on the team, their role, their Slack account or
+  // which sign-in is theirs, so nobody can raise their own role.
+  const peopleChanged = (req: Request, companyId: string, caller: Caller, action: string, person: { id: string; name: string; role: string }) =>
     logActivity(db, {
       companyId,
       actorType: "user",
@@ -153,31 +173,64 @@ export function tethrSetupRoutes(db: Db): Router {
       action,
       entityType: "company",
       entityId: companyId,
-      details: { personId: person.id, name: person.name, role: person.role },
+      details: { personId: person.id, name: person.name, role: person.role, ...actedBy(caller) },
     }).catch(logFailure("activity log"));
-  router.get("/tethr/:companyId/people", goalRoute(async (_req, res, companyId) => {
+  /** A person as the app sees them: whether a sign-in is tied to them, never the sign-in's id. */
+  const personView = ({ userId, ...person }: Awaited<ReturnType<ReturnType<typeof companyProfileService>["addPerson"]>>) => ({ ...person, signInLinked: !!userId });
+  router.get("/tethr/:companyId/people", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res)) return;
+    const caller = await callerOf(req, db, companyId);
     const profile = await companyProfileService(db).get(companyId);
-    res.json({ people: profile?.members ?? [], positions: POSITIONS });
+    res.json({
+      people: (profile?.members ?? []).map(personView),
+      positions: POSITIONS,
+      // Sign-ins that can open this company and aren't anyone on the team yet: an admin places them.
+      unplaced: caller.role === "admin" && !caller.local ? await unplacedUsers(db, companyId) : [],
+    });
+  });
+  router.post("/tethr/:companyId/people", changeRoute("people", "add people", async (req, res, companyId, caller) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const svc = companyProfileService(db);
+    let person = await svc.addPerson(companyId, body);
+    // Placing a sign-in that isn't on the team yet: the new person is tied to it at once.
+    if (typeof body.userId === "string" && body.userId) {
+      try {
+        person = await placeUser(db, companyId, person.id, body.userId);
+      } catch (err) {
+        await svc.removePerson(companyId, person.id);
+        throw err;
+      }
+    }
+    await peopleChanged(req, companyId, caller, "tethr_person_added", person);
+    res.json({ person: personView(person) });
   }));
-  router.post("/tethr/:companyId/people", goalRoute(async (req, res, companyId) => {
-    const person = await companyProfileService(db).addPerson(companyId, (req.body ?? {}) as Record<string, unknown>);
-    await peopleChanged(req, companyId, "tethr_person_added", person);
-    res.json({ person });
-  }));
-  router.patch("/tethr/:companyId/people/:id", goalRoute(async (req, res, companyId) => {
+  router.patch("/tethr/:companyId/people/:id", changeRoute("people", "change people", async (req, res, companyId, caller) => {
     const person = await companyProfileService(db).updatePerson(companyId, req.params.id as string, (req.body ?? {}) as Record<string, unknown>);
-    await peopleChanged(req, companyId, "tethr_person_changed", person);
-    res.json({ person });
+    await peopleChanged(req, companyId, caller, "tethr_person_changed", person);
+    res.json({ person: personView(person) });
   }));
-  router.delete("/tethr/:companyId/people/:id", goalRoute(async (req, res, companyId) => {
+  router.delete("/tethr/:companyId/people/:id", changeRoute("people", "remove people", async (req, res, companyId, caller) => {
     const person = await companyProfileService(db).removePerson(companyId, req.params.id as string);
-    await peopleChanged(req, companyId, "tethr_person_removed", person);
+    await peopleChanged(req, companyId, caller, "tethr_person_removed", person);
     res.json({ removed: person.id });
+  }));
+  // Tie a sign-in to a person on the team, or take it off them.
+  router.post("/tethr/:companyId/people/:id/link", changeRoute("people", "link a sign-in to a person", async (req, res, companyId, caller) => {
+    const person = await placeUser(db, companyId, req.params.id as string, req.body?.userId);
+    await peopleChanged(req, companyId, caller, "tethr_person_sign_in_linked", person);
+    res.json({ person: personView(person) });
+  }));
+  router.delete("/tethr/:companyId/people/:id/link", changeRoute("people", "unlink a sign-in", async (req, res, companyId, caller) => {
+    const person = await unlinkUser(db, companyId, req.params.id as string);
+    await peopleChanged(req, companyId, caller, "tethr_person_sign_in_unlinked", person);
+    res.json({ person: personView(person) });
   }));
 
   // Step 1 (phase 21): the company and you, its admin. The mission is built
   // in; the root goal follows the company's name.
-  router.put("/tethr/:companyId/setup/company", goalRoute(async (req, res, companyId) => {
+  router.put("/tethr/:companyId/setup/company", changeRoute("setup", "change the company profile", async (req, res, companyId) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const profile = await companyProfileService(db).saveCompanyStep(companyId, body);
     const timezone = validTimezone(body.timezone) ? body.timezone : getSetup(companyId).timezone;
@@ -199,7 +252,7 @@ export function tethrSetupRoutes(db: Db): Router {
   }));
 
   // Step 2: what to work on first, and how hard the goals push.
-  router.put("/tethr/:companyId/setup/focus", goalRoute(async (req, res, companyId) => {
+  router.put("/tethr/:companyId/setup/focus", changeRoute("setup", "change what tethr works on first", async (req, res, companyId) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const areas = (Array.isArray(body.areas) ? body.areas : [])
       .map((a) => String(a ?? "").replace(/\s+/g, " ").trim().slice(0, 80))
@@ -219,7 +272,7 @@ export function tethrSetupRoutes(db: Db): Router {
   router.post("/tethr/:companyId/setup/steps/:step", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "setup"))) return;
     const step = req.params.step as SetupStep;
     if (!SETUP_STEPS.includes(step)) {
       res.status(400).json({ error: "Unknown step" });
@@ -239,7 +292,8 @@ export function tethrSetupRoutes(db: Db): Router {
   router.post("/tethr/:companyId/setup/interview", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "setup");
+    if (!caller) return;
     // The interview runs in the main chat, the one ongoing conversation (an
     // older side-chat interview is folded into it while the main chat is empty).
     await foldInterviewIntoMainChat(db, companyId);
@@ -253,7 +307,7 @@ export function tethrSetupRoutes(db: Db): Router {
     const ids = await getAssistantRunner(db).send({
       companyId,
       threadId: chats.mainThreadId(companyId),
-      text: interviewBrief(state.areas, { person: adminFirstName(profile), company: profile?.name ?? null, pace: state.growthPace }),
+      text: interviewBrief(state.areas, { person: firstNameOf(caller.member?.name) ?? adminFirstName(profile), company: profile?.name ?? null, pace: state.growthPace }),
       kind: "system",
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
     });
@@ -269,7 +323,8 @@ export function tethrSetupRoutes(db: Db): Router {
   router.put("/tethr/:companyId/setup/autonomy", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "setup");
+    if (!caller) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const review = (body.dailyReview && typeof body.dailyReview === "object" ? body.dailyReview : {}) as Record<string, unknown>;
     const patch = sanitizeIntegrationsPatch({
@@ -305,7 +360,7 @@ export function tethrSetupRoutes(db: Db): Router {
       action: "tethr_setup_autonomy_saved",
       entityType: "company",
       entityId: companyId,
-      details: { newAgents: patch.team?.newAgents ?? null, learner: typeof body.learner === "boolean" ? body.learner : null },
+      details: { newAgents: patch.team?.newAgents ?? null, learner: typeof body.learner === "boolean" ? body.learner : null, ...actedBy(caller) },
     }).catch(logFailure("activity log"));
     res.json(await updateSetup(companyId, (s) => ({ ...s, steps: { ...s.steps, autonomy: new Date().toISOString() } })));
   });
@@ -313,7 +368,7 @@ export function tethrSetupRoutes(db: Db): Router {
   router.put("/tethr/:companyId/setup/rhythm", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "setup"))) return;
     const body = (req.body ?? {}) as { timezone?: unknown; rhythm?: Record<string, Record<string, unknown>>; ideas?: Record<string, unknown> };
     const current = getSetup(companyId);
     const timezone = body.timezone === undefined ? current.timezone : body.timezone;
@@ -346,7 +401,7 @@ export function tethrSetupRoutes(db: Db): Router {
   router.post("/tethr/:companyId/setup/rhythm/:key/run", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "setup"))) return;
     const key = req.params.key as RhythmKey;
     if (!RHYTHM_KEYS.includes(key)) {
       res.status(400).json({ error: "Unknown rhythm item" });
@@ -359,7 +414,7 @@ export function tethrSetupRoutes(db: Db): Router {
   router.post("/tethr/:companyId/setup/complete", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "setup"))) return;
     const done = req.body?.done !== false;
     res.json(await updateSetup(companyId, (s) => ({ ...s, completedAt: done ? new Date().toISOString() : null })));
   });
@@ -376,7 +431,7 @@ export function tethrSetupRoutes(db: Db): Router {
   router.post("/tethr/:companyId/ideas/:ideaId/feedback", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "say what you think of an idea"))) return;
     const verdict = req.body?.verdict;
     if (verdict !== "useful" && verdict !== "not_now") {
       res.status(400).json({ error: "verdict must be useful or not_now" });

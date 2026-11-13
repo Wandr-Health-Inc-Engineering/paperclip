@@ -80,7 +80,7 @@ async function slackRead<T>(method: string, params: Record<string, string>): Pro
 interface SlackUser {
   id?: string;
   real_name?: string;
-  profile?: { display_name?: string; real_name?: string };
+  profile?: { display_name?: string; real_name?: string; email?: string };
 }
 const slackUserLabel = (u: SlackUser | undefined): string | null =>
   u?.profile?.display_name?.trim() || u?.real_name?.trim() || u?.profile?.real_name?.trim() || null;
@@ -89,6 +89,12 @@ const slackUserLabel = (u: SlackUser | undefined): string | null =>
 export async function slackUserName(userId: string): Promise<string | null> {
   const data = await slackRead<{ user?: SlackUser }>("users.info", { user: userId });
   return slackUserLabel(data?.user);
+}
+
+/** The email Slack holds for a member (needs users:read.email), or null. Slack checks its own emails. */
+export async function slackUserEmail(userId: string): Promise<string | null> {
+  const data = await slackRead<{ user?: SlackUser }>("users.info", { user: userId });
+  return data?.user?.profile?.email?.trim() || null;
 }
 
 /** The Slack member with this email (needs users:read.email), or null. */
@@ -797,6 +803,14 @@ export function resolveSlackApprover(
   return null;
 }
 
+/** The admin behind a Slack account (a person on the team, or someone on the approver lists an admin keeps), or null. */
+async function slackAdmin(db: Db, companyId: string, slackUserId: string | undefined): Promise<{ name: string } | null> {
+  const { memberForSlackId } = await import("./identity.js");
+  const member = await memberForSlackId(db, companyId, slackUserId);
+  if (member) return member.role === "admin" ? { name: member.name } : null;
+  return resolveSlackApprover(getRoster(companyId), slackUserId);
+}
+
 /** The newest still-pending gated output produced in this Slack origin. */
 export async function findPendingGatedForThread(
   db: Db,
@@ -960,7 +974,17 @@ export async function routeInboundKickoff(
   // LLM — so it still works when you're at your subscription limit.
   if (meta === "pause" || meta === "resume") {
     const paused = meta === "pause";
-    await setThrottle(companyId, paused, { by: "slack", reason: paused ? "Paused from Slack" : undefined });
+    // Phase 31: the pause switch is an admin's, in Slack as in the app.
+    const switcher = await slackAdmin(db, companyId, interp.userId);
+    if (!switcher) {
+      await postSlackMessage({
+        channel: interp.channel,
+        threadTs: interp.threadTs,
+        text: "Only an admin can pause or resume the agents. Ask one, or use the switch in tethr (an admin's Slack account is linked in Setup → Connections).",
+      });
+      return null;
+    }
+    await setThrottle(companyId, paused, { by: `${switcher.name} (Slack)`, reason: paused ? "Paused from Slack" : undefined });
     await postSlackMessage({
       channel: interp.channel,
       threadTs: interp.threadTs,
@@ -1049,13 +1073,16 @@ export async function routeInboundKickoff(
     if (decision) {
       const pending = await findPendingGatedForThread(db, companyId, sourceKey);
       if (pending) {
-        let approver = resolveSlackApprover(getRoster(companyId), interp.userId);
-        // Phase 21: the company's admin (Slack member id from setup) may approve too.
-        if (!approver && interp.userId) {
-          const { companyProfileService } = await import("./company.js");
-          const admin = (await companyProfileService(db).adminSlackIds(companyId)).find((a) => a.slackId === interp.userId);
-          if (admin) approver = { slackId: admin.slackId, name: admin.name };
-        }
+        // Phase 31: a person on the team approves from Slack by the same rights as in the app
+        // (an admin; the asking agent's person; whoever asked, for an ordinary card). The overseer
+        // roster and the env list still name approvers an admin vouched for.
+        const { memberForSlackId } = await import("./identity.js");
+        const { cardRightsService } = await import("./card-rights.js");
+        const member = await memberForSlackId(db, companyId, interp.userId);
+        const mayDecide = member
+          ? ((await cardRightsService(db).decideViews(companyId, { role: member.role === "admin" ? "admin" : "member", memberId: member.id }, [pending])).get(pending.id)?.can ?? false)
+          : false;
+        const approver = member && mayDecide ? { slackId: interp.userId!, name: member.name } : resolveSlackApprover(getRoster(companyId), interp.userId);
         if (!approver) {
           logger.warn(
             { companyId, outputId: pending.id, slackUser: interp.userId ?? null },
@@ -1077,6 +1104,7 @@ export async function routeInboundKickoff(
             outputId: pending.id,
             decision,
             reviewer: `${approver.name} (Slack)`,
+            decidedBy: { memberId: member && mayDecide ? member.id : null, name: approver.name },
           });
           // A drive_change apply can fail cleanly (file moved/vanished since
           // staging) — say so instead of claiming the archive happened.

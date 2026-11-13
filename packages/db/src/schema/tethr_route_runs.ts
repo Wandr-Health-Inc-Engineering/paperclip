@@ -38,6 +38,9 @@ export const tethrRouteRuns = pgTable(
       .references(() => companies.id, { onDelete: "cascade" }),
     requestText: text("request_text").notNull(),
     requestedByUserId: text("requested_by_user_id"),
+    // Phase 31: the person on the team (tethr_members.id) a turn is from, in the
+    // app or from Slack. Null for turns tethr starts and for runs from before this.
+    requestedByMemberId: uuid("requested_by_member_id"),
     invocationSource: text("invocation_source").notNull().default("console"),
     // Console conversations: follow-ups share the first run's id as threadId.
     threadId: uuid("thread_id"),

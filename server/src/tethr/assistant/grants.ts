@@ -197,6 +197,8 @@ export interface PendingActionInput {
   note?: string | null;
   /** Why it asks whatever the settings: someone else owns the account, or changed this last (facts/holds.ts). */
   held?: string | null;
+  /** A spending call: the amount tethr read, and whether it sits inside the connection's approved budget (who may approve it follows, rights.ts). */
+  spend?: { amountUsd: number | null; withinBudget: boolean } | null;
 }
 
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
@@ -232,6 +234,7 @@ export async function createPendingAction(db: Db, input: PendingActionInput) {
       summary: input.classified.summary,
       grant: { status: "pending" },
       ...(input.slack ? { slack: input.slack } : {}),
+      ...(input.spend ? { spend: input.spend } : {}),
     },
   });
 }

@@ -4,8 +4,9 @@ import { companies } from "./companies.js";
 // The people on a tethr team (phase 21). tethr is built to be sold, so the
 // company's onboarding records its admin (and, later, invited members) with a
 // position: tethr helps each person through that position's focus (a CTO's
-// tech fixes for clients, a growth lead's customers). `user_id` links a login
-// once tethr is hosted with real accounts; until then a member is a profile.
+// tech fixes for clients, a growth lead's customers). `user_id` links a sign-in
+// to the person (phase 31, server/src/tethr/identity.ts); on a single-user
+// local install nobody signs in and the first admin is the one using tethr.
 
 export const tethrMembers = pgTable(
   "tethr_members",
@@ -24,7 +25,7 @@ export const tethrMembers = pgTable(
     role: text("role").notNull().default("member"),
     /** active | invited */
     status: text("status").notNull().default("active"),
-    /** The login this member uses, once tethr has real accounts. */
+    /** The sign-in (core user id) this person uses; null until they are linked. */
     userId: text("user_id"),
     /** Their Slack member id (U…): names them in conversations tethr hears, and DMs. */
     slackUserId: text("slack_user_id"),

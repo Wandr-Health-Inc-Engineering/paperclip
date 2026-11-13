@@ -6,7 +6,7 @@ import { choiceForJob, choiceForTurn, ModelChoiceError, parseChoicePatch, turnJo
 import { costDays, usageCost } from "../tethr/assistant/usage-cost.js";
 import { teamService } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { requirePerson } from "./tethr-people.js";
+import { requirePerson, requireRight } from "./tethr-people.js";
 
 // Phase 29.1: what a chat thinks on (its own model and effort, picked by a
 // person), and the cost meter. Mounted by tethrRoutes (routes/tethr.ts).
@@ -49,7 +49,7 @@ export function tethrModelRoutes(db: Db): Router {
   router.put("/tethr/:companyId/chats/:threadId/model-choice", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "choose what a chat runs on")) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "choose what a chat runs on"))) return;
     const threadId = req.params.threadId as string;
     if (!UUID_RE.test(threadId)) {
       res.status(400).json({ error: "threadId must be a uuid" });

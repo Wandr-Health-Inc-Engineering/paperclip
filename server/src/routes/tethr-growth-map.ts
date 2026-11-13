@@ -18,7 +18,7 @@ import { exploreBrief } from "../tethr/growth-map/text.js";
 import { mirrorDir } from "../tethr/mirror.js";
 import { logActivity } from "../services/activity-log.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { requirePerson } from "./tethr-people.js";
+import { requireRight } from "./tethr-people.js";
 
 // Phase 26.9: the growth map for the UI. Read the map (worked out from
 // evidence every time; nothing is stored but audits and links), start an audit
@@ -83,7 +83,7 @@ export function tethrGrowthMapRoutes(db: Db): Router {
   router.post("/tethr/:companyId/growth-map/:area/explore", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "change the growth map"))) return;
     const areaId = req.params.area;
     if (!isAreaId(areaId)) {
       res.status(404).json({ error: "There's no such area on the growth map." });
@@ -117,7 +117,7 @@ export function tethrGrowthMapRoutes(db: Db): Router {
   router.post("/tethr/:companyId/growth-map/:area/hidden", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "change the growth map"))) return;
     const areaId = req.params.area;
     if (!isAreaId(areaId)) {
       res.status(404).json({ error: "There's no such area on the growth map." });
