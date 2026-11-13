@@ -951,6 +951,8 @@ export interface TethrAgentSettings {
   people?: Array<{ id: string; name: string; title: string }>;
   /** Phase 29.1: its own model and effort (a sub-agent may have its own), and what it follows without. */
   modelChoice?: TethrAgentModelChoice;
+  /** Phase 32: where its work runs, once agents' work was moved off this Mac's login (null until then). */
+  runsOn?: { label: string; staysOn: string | null } | null;
   subTeam: Array<{ tag: string; name: string; title: string; icon: string | null; paused: boolean; connectors: string[]; budgetMonthlyUsd: number; maxRunsPerDay: number }>;
 }
 

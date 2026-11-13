@@ -8,6 +8,7 @@ import { useCompany } from "../../context/CompanyContext";
 import { useNavigate } from "../../lib/router";
 import { cn } from "@/lib/utils";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrNotification } from "@/api/tethr";
+import { pillWords, stillOut } from "@/lib/tethr-limits";
 import { MonoTag, StatusDot, formatRelative } from "./primitives";
 
 // The notification bell: the in-app channel of the Notifier interface. A
@@ -83,6 +84,14 @@ export function TethrBell() {
     refetchInterval: 30_000,
   });
 
+  // Phase 32: while every Claude login and the company key are out of usage.
+  const { data: limit } = useQuery({
+    queryKey: tethrKeys.usageHold(selectedCompanyId!),
+    queryFn: () => tethrApi.usageHold(selectedCompanyId!),
+    enabled: !!selectedCompanyId,
+    refetchInterval: 60_000,
+  });
+
   if (!selectedCompanyId) return null;
   const unread = notifications?.filter((n) => !n.readAt) ?? [];
 
@@ -104,6 +113,16 @@ export function TethrBell() {
         >
           <span className="tethr-dot bg-primary-foreground" />
           agents paused
+        </button>
+      ) : null}
+      {limit?.out && stillOut(limit.out.until) ? (
+        <button
+          onClick={() => navigate("/tethr-settings")}
+          title="Every Claude login tethr can use is out of usage until then. Click to see accounts and usage."
+          className="tethr-pill tethr-pill-solid mr-1 h-6 px-2.5 text-[10px]"
+        >
+          <span className="tethr-dot bg-primary-foreground" />
+          {pillWords(limit.out.until)}
         </button>
       ) : null}
       <Popover open={open} onOpenChange={setOpen}>

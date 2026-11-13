@@ -377,6 +377,11 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                   <p className="text-[11.5px] leading-snug tethr-text-3">
                     Applies from its next turn. A different model starts its conversation fresh, with a recap. A lighter model and lower effort make your limit last longer.
                   </p>
+                  {data.runsOn ? (
+                    <p className="text-[12.5px] leading-snug text-muted-foreground">
+                      {data.runsOn.staysOn ? `Runs on a login, not the company key: it ${data.runsOn.staysOn}.` : `Runs on ${data.runsOn.label}.`} An admin picks where agents run in Integrations.
+                    </p>
+                  ) : null}
                 </Section>
               ) : null}
 
