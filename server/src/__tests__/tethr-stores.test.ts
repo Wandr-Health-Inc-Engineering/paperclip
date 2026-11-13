@@ -5,8 +5,11 @@ import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { createDb, tethrNotifications, tethrStoreMirror } from "@paperclipai/db";
+import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import { createDb, tethrNotifications, tethrRouteRuns, tethrStoreMirror, tethrTurnSlackTargets } from "@paperclipai/db";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
+import { recoverTurnsAfterRestart, TURN_CUT_OFF_ERROR, TURN_CUT_OFF_SYSTEM_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restart.ts";
+import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { ARCHIVE_PREFIX, backupStatus, runBackup } from "../tethr/backup.ts";
 import { restoreAndMirrorStores } from "../tethr/boot.ts";
 import { addSideChat, CHATS_STORE, isTainted, listSideChats, markTainted, startOver } from "../tethr/chats.ts";
@@ -22,6 +25,8 @@ import { connectStores, disconnectStores, lostStoreText } from "../tethr/store-m
 import { clearStoreLoss, definedStores, lostFor, readStore, recoverStore, storeLoss, storePath, storeRef } from "../tethr/store-file.ts";
 import { getThrottleState, isAgentsPaused, PAUSE_UNKNOWN_REASON, setThrottle, THROTTLE_STORE } from "../tethr/throttle.ts";
 import { readZip } from "../tethr/zip.ts";
+import { setSlackChatPosterForTests } from "../tethr/slack-chat.ts";
+import { tethrRoutes } from "../routes/tethr.ts";
 import { tethrStoresRoutes } from "../routes/tethr-stores.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -479,5 +484,184 @@ describePg("tethr stores: the mirror in Postgres", () => {
     fs.writeFileSync(memoryFile, "changed by hand");
     expect(await restoreMemoryFiles(root)).toBe(0);
     expect(fs.readFileSync(memoryFile, "utf8")).toBe("changed by hand");
+  });
+});
+
+describePg("tethr: work that survives a restart", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let companyId!: string;
+  const asked: string[] = [];
+  const slackPosts: Array<{ channel?: string; threadTs?: string; text: string }> = [];
+  const line = (o: unknown) => JSON.stringify(o) + "\n";
+
+  /** A fake Claude: answers at once, except a message that says HANG, which never finishes (the server "dies" on it). */
+  const fakeExecute = async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
+    const prompt = String((ctx.context as { tethrPrompt?: string }).tethrPrompt ?? "");
+    const ask = prompt.split("\n\n").pop() ?? "";
+    asked.push(ask);
+    if (ask.includes("HANG")) await new Promise(() => {});
+    const sessionId = `sess-${asked.length}`;
+    await ctx.onLog("stdout", line({ type: "system", subtype: "init", session_id: sessionId }));
+    await ctx.onLog("stdout", line({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: `Answer to: ${ask}` } } }));
+    await ctx.onLog("stdout", line({ type: "result", result: `Answer to: ${ask}`, is_error: false, session_id: sessionId }));
+    return {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      sessionId,
+      sessionParams: { sessionId, cwd: String(ctx.config.cwd) },
+      usage: { inputTokens: 5, cachedInputTokens: 0, outputTokens: 5 },
+      model: "claude-sonnet-5",
+      provider: "anthropic",
+      biller: "anthropic",
+      billingType: "subscription",
+      costUsd: 0,
+      summary: `Answer to: ${ask}`,
+    };
+  };
+
+  const rowOf = async (runId: string) => (await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, runId)))[0]!;
+  async function waitFor(runId: string, statuses: string[]) {
+    for (let i = 0; i < 300; i++) {
+      const row = await rowOf(runId);
+      if (row && statuses.includes(row.status)) return row;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`run ${runId} never reached ${statuses.join("/")}`);
+  }
+  /** The turn that hangs has reached the fake Claude (its status turns "running" a moment earlier). */
+  async function untilHanging(runId: string) {
+    await waitFor(runId, ["running"]);
+    for (let i = 0; i < 300 && !asked.some((a) => a.includes("HANG")); i++) await new Promise((r) => setTimeout(r, 20));
+  }
+  /** The server stops: what the old process held in memory is gone. Then it boots again with a fresh runner. */
+  async function restart() {
+    resetAssistantRunnerForTests();
+    const runner = assistantRunner(db, { execute: fakeExecute });
+    setAssistantRunnerForTests(runner);
+    return recoverTurnsAfterRestart(db, { waitForServer: false });
+  }
+  const appFor = (actor: Record<string, unknown>) => {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as unknown as { actor: unknown }).actor = actor;
+      next();
+    });
+    app.use("/api", tethrRoutes(db));
+    return app;
+  };
+
+  beforeAll(async () => {
+    useTempStores();
+    delete process.env.ANTHROPIC_API_KEY;
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tethr-restart-");
+    db = createDb(tempDb.connectionString);
+    companyId = (await seedTethrCore(db)).companyId;
+    setSlackChatPosterForTests(async (post) => {
+      slackPosts.push(post);
+      return { ok: true };
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    setSlackChatPosterForTests(null);
+    setAssistantRunnerForTests(null);
+    resetAssistantRunnerForTests();
+    await tempDb?.cleanup();
+    dropTempStores();
+  });
+
+  beforeEach(async () => {
+    resetAssistantRunnerForTests();
+    asked.length = 0;
+    slackPosts.length = 0;
+    await db.delete(tethrRouteRuns);
+  });
+
+  it("runs a person's waiting messages after a restart, in order, and marks the running one cut off", async () => {
+    const before = assistantRunner(db, { execute: fakeExecute });
+    const running = await before.send({ companyId, threadId: companyId, text: "HANG on this one", requestedByUserId: "owner" });
+    await untilHanging(running.routeRunId);
+    const second = await before.send({ companyId, threadId: companyId, text: "second message", requestedByUserId: "owner" });
+    const third = await before.send({ companyId, threadId: companyId, text: "third message", requestedByUserId: "owner" });
+    // Turns tethr started itself, and a run of the old engine, were open too.
+    const [system] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "Idea check", invocationSource: "chat", threadId: companyId, sourceKey: "chat-system", status: "queued", hops: [] }).returning();
+    const [study] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "Researching", invocationSource: "chat", threadId: companyId, sourceKey: "tethr-study", status: "running", hops: [] }).returning();
+    const [classic] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "old engine", invocationSource: "slack", status: "working", hops: [] }).returning();
+    expect((await rowOf(second.routeRunId)).status).toBe("queued");
+    asked.length = 0;
+
+    const recovery = await restart();
+    expect(recovery.resumed.map((t) => t.runId)).toEqual([second.routeRunId, third.routeRunId]);
+    expect(recovery.cutOff).toEqual([running.routeRunId]);
+
+    expect(await rowOf(running.routeRunId)).toMatchObject({ status: "failed", error: TURN_CUT_OFF_ERROR });
+    expect(await waitFor(second.routeRunId, ["done", "failed"])).toMatchObject({ status: "done", resultText: "Answer to: second message" });
+    expect(await waitFor(third.routeRunId, ["done", "failed"])).toMatchObject({ status: "done", resultText: "Answer to: third message" });
+    expect(asked).toEqual(["second message", "third message"]);
+    // A private turn or a study step keeps failing closed: its prompt lived in memory only.
+    expect(await rowOf(system!.id)).toMatchObject({ status: "failed", error: TURN_CUT_OFF_SYSTEM_ERROR });
+    expect(await rowOf(study!.id)).toMatchObject({ status: "failed", error: TURN_CUT_OFF_SYSTEM_ERROR });
+    expect((await rowOf(classic!.id)).error).toMatch(/^Interrupted/);
+    // A second boot finds nothing left to do.
+    expect(await restart()).toMatchObject({ resumed: [], cutOff: [], failed: [] });
+  });
+
+  it("offers Send again on the cut-off message: once, to a person, with the same words", async () => {
+    const before = assistantRunner(db, { execute: fakeExecute });
+    const running = await before.send({ companyId, threadId: companyId, text: "HANG then plan the launch\n[Attached file: files/uploads/2026-11-12/brief.md]", requestedByUserId: "owner" });
+    await untilHanging(running.routeRunId);
+    await restart();
+    asked.length = 0;
+
+    const person = appFor({ type: "board", source: "local_implicit", userId: "owner", isInstanceAdmin: true });
+    const agent = appFor({ type: "agent", agentId: "agent-1", companyId });
+    const runs = await request(person).get(`/api/tethr/${companyId}/chats/${companyId}/runs`);
+    expect(runs.body.find((r: { id: string }) => r.id === running.routeRunId)).toMatchObject({ status: "failed", cutOff: true, error: TURN_CUT_OFF_ERROR });
+
+    expect((await request(agent).post(`/api/tethr/${companyId}/chat-turns/${running.routeRunId}/resend`)).status).toBe(403);
+    expect(asked).toEqual([]);
+
+    // The fake Claude would hang on the same words again, so let this one through.
+    await db.update(tethrRouteRuns).set({ requestText: "plan the launch\n[Attached file: files/uploads/2026-11-12/brief.md]" }).where(eq(tethrRouteRuns.id, running.routeRunId));
+    const sent = await request(person).post(`/api/tethr/${companyId}/chat-turns/${running.routeRunId}/resend`);
+    expect(sent.status).toBe(202);
+    expect(sent.body.threadId).toBe(companyId);
+    const again = await waitFor(sent.body.routeRunId, ["done", "failed"]);
+    expect(again).toMatchObject({ status: "done", requestedByUserId: "owner", requestText: "plan the launch\n[Attached file: files/uploads/2026-11-12/brief.md]" });
+    expect(await rowOf(running.routeRunId)).toMatchObject({ status: "failed", error: TURN_RESENT_ERROR });
+
+    // Once only, and never for a message that wasn't cut off.
+    expect((await request(person).post(`/api/tethr/${companyId}/chat-turns/${running.routeRunId}/resend`)).status).toBe(409);
+    expect((await request(person).post(`/api/tethr/${companyId}/chat-turns/${sent.body.routeRunId}/resend`)).status).toBe(409);
+    expect((await request(person).post(`/api/tethr/${companyId}/chat-turns/not-a-run/resend`)).status).toBe(409);
+    const after = await request(person).get(`/api/tethr/${companyId}/chats/${companyId}/runs`);
+    expect(after.body.filter((r: { cutOff: boolean }) => r.cutOff)).toEqual([]);
+  });
+
+  it("tells the Slack conversation its turn was cut off, once, and still answers a Slack message that was waiting", async () => {
+    const dm = { channel: "D111", dm: true, askedBy: "U1" };
+    const thread = { channel: "C222", threadTs: "1700000000.000100", dm: false, askedBy: "U1" };
+    const before = assistantRunner(db, { execute: fakeExecute });
+    const running = await before.send({ companyId, threadId: companyId, text: "HANG from Slack", slack: thread });
+    await untilHanging(running.routeRunId);
+    const waiting = await before.send({ companyId, threadId: companyId, text: "what's next?", slack: dm });
+    for (let i = 0; i < 50 && (await db.select().from(tethrTurnSlackTargets)).length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    expect((await db.select().from(tethrTurnSlackTargets)).map((t) => t.runId).sort()).toEqual([running.routeRunId, waiting.routeRunId].sort());
+
+    const recovery = await restart();
+    expect(recovery.slackTold).toBe(1);
+    expect(slackPosts[0]).toEqual({ channel: "C222", threadTs: "1700000000.000100", text: "tethr restarted while it was working on this, so it was cut off. Send it again to carry on." });
+
+    await waitFor(waiting.routeRunId, ["done", "failed"]);
+    for (let i = 0; i < 100 && slackPosts.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(slackPosts[1]).toMatchObject({ channel: "D111", text: "Answer to: what's next?" });
+    for (let i = 0; i < 50 && (await db.select().from(tethrTurnSlackTargets)).length; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(await db.select().from(tethrTurnSlackTargets)).toEqual([]);
+    // Booting again says nothing more in Slack.
+    await restart();
+    expect(slackPosts).toHaveLength(2);
   });
 });

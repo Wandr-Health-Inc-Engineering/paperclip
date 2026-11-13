@@ -82,6 +82,7 @@ import { recordIntegrationsChanges } from "../tethr/facts/settings-feed.js";
 import { tethrFactsRoutes } from "./tethr-facts.js";
 import { tethrActivityRoutes } from "./tethr-activity.js";
 import { tethrStoresRoutes } from "./tethr-stores.js";
+import { isCutOffTurn } from "../tethr/assistant/restart.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
 import { adsBackend } from "../tethr/tools/google-ads-write.js";
@@ -813,6 +814,8 @@ export function tethrRoutes(db: Db) {
           needsYou: needsYouByCard.has(run.id) ? { ...needsYouByCard.get(run.id)!, questions: needsYouByCard.get(run.id)!.questions.map(markAccess) } : null,
           // A card a person dismissed: the chat leaves it out (what it asked still waits in Needs you).
           dismissed: dismissed.has(run.id),
+          // Phase 34: a restart cut this message off; the chat offers "Send again".
+          cutOff: isCutOffTurn(run),
         };
       }),
     );

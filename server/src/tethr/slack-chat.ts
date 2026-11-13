@@ -48,6 +48,11 @@ export function setSlackChatPosterForTests(p: ChatSlackPoster | null): void {
   poster = p ?? ((input) => postSlackMessage(input));
 }
 
+/** One line into the Slack conversation a turn came from (phase 34: "this was cut off by a restart"). */
+export function postToSlackTarget(target: SlackReplyTarget, text: string): Promise<{ ok: boolean; error?: string }> {
+  return poster({ channel: target.channel, threadTs: target.threadTs, text });
+}
+
 const ACK_AFTER_MS = 4 * SECOND;
 const MAX_ANSWER_CHUNKS = 4;
 

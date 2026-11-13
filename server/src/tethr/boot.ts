@@ -99,11 +99,11 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
 }
 
 /**
- * A route run only makes progress inside a live process. Any run still in
- * `routing`/`working` at boot was interrupted by a restart or crash (the
- * subscription backend's slow multi-hop runs are especially exposed to this), so
- * it would otherwise hang forever at "working" in the Console. Mark such runs
- * failed with a clear reason. Best-effort — never blocks boot.
+ * A route run only makes progress inside a live process. Any run still open at
+ * boot was interrupted by a restart or crash. Phase 34 (assistant/restart.ts):
+ * a person's message that was still waiting runs again, a turn that was running
+ * is marked cut off (with "Send again" for a person's own message), and the
+ * rest fail with a clear reason. Best-effort — never blocks boot.
  */
 /**
  * Heal outputs approved through the (now retired) core Inbox. Its Approve
@@ -153,21 +153,8 @@ async function healInboxApprovedOutputs(db: Db): Promise<void> {
 
 async function reapOrphanedRouteRuns(db: Db): Promise<void> {
   try {
-    const { tethrRouteRuns } = await import("@paperclipai/db");
-    const { inArray } = await import("drizzle-orm");
-    const reaped = await db
-      .update(tethrRouteRuns)
-      .set({
-        status: "failed",
-        error: "Interrupted — the server restarted while this run was in progress.",
-        updatedAt: new Date(),
-      })
-      .where(inArray(tethrRouteRuns.status, ["routing", "working", "queued", "running"]))
-      .returning({ id: tethrRouteRuns.id });
-    if (reaped.length) {
-      const { logger } = await import("../middleware/logger.js");
-      logger.info({ count: reaped.length }, "tethr: reaped orphaned route runs at boot");
-    }
+    const { recoverTurnsAfterRestart } = await import("./assistant/restart.js");
+    await recoverTurnsAfterRestart(db);
   } catch {
     // best-effort cleanup — a failure here must not block startup
   }

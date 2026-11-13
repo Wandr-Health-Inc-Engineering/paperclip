@@ -180,6 +180,8 @@ export interface TethrChatRun extends TethrRouteRun {
   study?: TethrStudy | null;
   /** A card a person dismissed from the chat (left out of it; what it asked still waits in Needs you). */
   dismissed?: boolean;
+  /** Phase 34: a restart cut this message off while tethr worked on it; it can be sent again. */
+  cutOff?: boolean;
   /** Phase 27: questions this turn asked as cards with buttons. */
   questions?: TethrQuestion[];
   /** Phase 27: on an agent's newest report card, what it (and its sub-team) waits on a person for. */
@@ -1521,6 +1523,8 @@ export const tethrApi = {
   /** A message still waiting behind another turn: change its words, or take it back. 409 once it has started. */
   editQueuedTurn: (c: string, runId: string, text: string) => api.patch<{ ok: true }>(`/tethr/${c}/chat-turns/${runId}`, { text }),
   removeQueuedTurn: (c: string, runId: string) => api.delete<{ ok: true }>(`/tethr/${c}/chat-turns/${runId}`),
+  /** A message a restart cut off: the same words and files, sent again as a new turn. 409 once it has been. */
+  resendChatTurn: (c: string, runId: string) => api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/chat-turns/${runId}/resend`, {}),
   resetChatSession: (c: string, threadId: string) =>
     api.post<{ reset: boolean }>(`/tethr/${c}/chats/${threadId}/reset`, {}),
   outputs: (c: string, status?: string) =>

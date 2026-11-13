@@ -25,6 +25,7 @@ import { selfApiUrl } from "../self-url.js";
 import { stableThreadId } from "../ids.js";
 import { logFailure } from "../best-effort.js";
 import { ensurePersona, instructionsFingerprint } from "./persona.js";
+import { forgetSlackTarget, rememberSlackTarget, type WaitingTurn } from "./restart.js";
 import { TETHR_TOOL_DEFS, TETHR_TOOLS_LABEL } from "./tethr-tools.js";
 
 /** Tethr tools other than the team tools (a lead without "Tethr tools" gets only the team ones). */
@@ -233,7 +234,11 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     if (input.task) state.taskTurns.add(row.id);
     if (privatePrompt !== null) privatePrompts.set(row.id, privatePrompt);
     if (study) studyTurns.set(row.id, study);
-    if (input.slack && privatePrompt === null) slackTargets.set(row.id, input.slack);
+    if (input.slack && privatePrompt === null) {
+      slackTargets.set(row.id, input.slack);
+      // Kept in the database too, so a restart can still answer in the right Slack conversation.
+      void rememberSlackTarget(db, input.companyId, row.id, input.slack);
+    }
     if (!input.threadId) {
       await db.update(tethrRouteRuns).set({ threadId }).where(eq(tethrRouteRuns.id, row.id));
     }
@@ -246,11 +251,24 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     return { routeRunId: row.id, threadId };
   }
 
+  /** After a restart (assistant/restart.ts): messages that were still waiting go back in their chats' queues, in the order given. */
+  async function resume(waiting: WaitingTurn[]): Promise<void> {
+    for (const turn of waiting) {
+      const key = `${turn.companyId}:${turn.threadId}`;
+      if (await team.byThread(turn.companyId, turn.threadId)) state.agentKeys.add(key);
+      if (state.threads.get(key)?.includes(turn.runId)) continue;
+      if (turn.slack) slackTargets.set(turn.runId, turn.slack);
+      state.threads.set(key, [...(state.threads.get(key) ?? []), turn.runId]);
+      void pump(key);
+    }
+  }
+
   /** Post a finished Slack turn's answer back to Slack (best effort). */
   async function answerInSlack(runId: string, companyId: string, threadId: string): Promise<void> {
     const target = slackTargets.get(runId);
     if (!target) return;
     slackTargets.delete(runId);
+    void forgetSlackTarget(db, runId);
     const { deliverSlackTurn } = await import("../slack-chat.js");
     await deliverSlackTurn(db, { companyId, threadId, runId, target }).catch(logFailure("posting a chat answer to Slack", { runId }));
   }
@@ -907,7 +925,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     return true;
   }
 
-  return { send, sendPrivate, sendStudyTurn, stop, editQueued, cancelQueued };
+  return { send, sendPrivate, sendStudyTurn, stop, editQueued, cancelQueued, resume };
 }
 
 let singleton: ReturnType<typeof assistantRunner> | null = null;
