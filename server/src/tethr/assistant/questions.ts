@@ -211,15 +211,16 @@ export async function answerQuestion(
 }
 
 /** The person wrote in the chat instead of using a card: that's their answer to what was open there.
- * A connection card stays: it's a fact to fix, and typing doesn't connect anything. */
-export async function closeQuestionsAnsweredInChat(companyId: string, threadId: string, who: string | Answerer, now = new Date()): Promise<number> {
+ * A connection card stays: it's a fact to fix, and typing doesn't connect anything. `only` limits
+ * it to the questions that person may answer (phase 31); left out, every open one closes. */
+export async function closeQuestionsAnsweredInChat(companyId: string, threadId: string, who: string | Answerer, now = new Date(), only?: ReadonlySet<string>): Promise<number> {
   const answerer = answererFields(typeof who === "string" ? { by: who } : who);
-  if (!openQuestions(companyId, { threadId }).some((q) => !q.connection)) return 0;
+  if (!openQuestions(companyId, { threadId }).some((q) => !q.connection && (!only || only.has(q.id)))) return 0;
   let closed = 0;
   await questionStore.update(companyId, (s) => ({
     ...s,
     questions: (s.questions ?? []).map((q) => {
-      if (q.status !== "open" || q.threadId !== threadId || q.connection) return q;
+      if (q.status !== "open" || q.threadId !== threadId || q.connection || (only && !only.has(q.id))) return q;
       closed += 1;
       return { ...q, status: "answered" as const, answer: { choice: null, comment: null, ...answerer, at: now.toISOString(), via: "chat" as const } };
     }),

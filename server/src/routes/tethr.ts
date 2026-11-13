@@ -160,6 +160,9 @@ export function tethrRoutes(db: Db) {
   ) => ({ approvals: n.approvals.map(mark.card), questions: n.questions.map(markAccess).map(mark.ask), checklists: n.checklists.map(mark.ask) });
   /** Who answered, for the record: the sign-in, and the person on the team behind it. */
   const answererOf = (caller: Caller, by: string) => ({ by, memberId: caller.memberId, name: caller.name });
+  /** Writing in a chat answers the open questions there that the writer may answer. */
+  const closeAnswered = async (caller: Caller, companyId: string, threadId: string, by: string) =>
+    closeQuestionsAnsweredInChat(companyId, threadId, answererOf(caller, by), new Date(), await cardRights.answerable(companyId, caller, threadId));
   /** Answer a question or tick a checklist: an admin, the asking agent's person, or the person it was put to. */
   const mayAnswer = async (caller: Caller, companyId: string, item: AskedItem, res: Response): Promise<boolean> => {
     if (caller.role === "admin" || canAnswer(caller, await cardRights.askFactsFor(companyId, item))) return true;
@@ -565,7 +568,7 @@ export function tethrRoutes(db: Db) {
     const caller = actor.actorType === "user" ? await requireRight(req, res, db, companyId, "work", "use the chat") : null;
     if (actor.actorType === "user" && !caller) return;
     if (caller && getIntegrations(companyId).assistant.engine === "session") {
-      if (threadId) await closeQuestionsAnsweredInChat(companyId, threadId, answererOf(caller, actor.actorId));
+      if (threadId) await closeAnswered(caller, companyId, threadId, actor.actorId);
       const ids = await getAssistantRunner(db).send({ companyId, threadId, text: requestText, requestedByUserId: actor.actorId, fromMemberId: caller.memberId });
       if (!threadId) await chats.addSideChat(companyId, ids.threadId, requestText);
       res.json(ids);
@@ -902,7 +905,7 @@ export function tethrRoutes(db: Db) {
       return;
     }
     // Writing in the chat instead of tapping a card is an answer too.
-    await closeQuestionsAnsweredInChat(companyId, threadId, answererOf(caller, actor.actorId));
+    await closeAnswered(caller, companyId, threadId, actor.actorId);
     res.json(await getAssistantRunner(db).send({ companyId, threadId, text, requestedByUserId, fromMemberId: caller.memberId }));
   });
 
@@ -2605,11 +2608,13 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/throttle", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "pause", "pause or resume the agents"))) return;
+    const caller = await requireRight(req, res, db, companyId, "pause", "pause or resume the agents");
+    if (!caller) return;
     const actor = getActorInfo(req);
     const { setThrottle } = await import("../tethr/throttle.js");
     const paused = Boolean(req.body?.paused);
-    res.json(await setThrottle(companyId, paused, { by: actor.actorId, reason: req.body?.reason }));
+    // The switch says who flipped it: the person's name when tethr knows it.
+    res.json(await setThrottle(companyId, paused, { by: caller.name ?? actor.actorId, reason: req.body?.reason }));
   });
 
   // Flip the instance between live Claude and the deterministic mock at runtime.

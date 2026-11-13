@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrMembers, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { openQuestions } from "./assistant/questions.js";
 import { canAnswer, canDecideCard, cardDeciders, type AskFacts, type CardFacts, type Who } from "./rights.js";
 import { teamService, type TeamAgent } from "./team.js";
 
@@ -136,6 +137,13 @@ export function cardRightsService(db: Db) {
     async askFactsFor(companyId: string, item: AskedItem): Promise<AskFacts> {
       const { roster, senders } = await context(companyId, [item.runId]);
       return askFacts(item, roster, senders);
+    },
+
+    /** The open questions in a chat this person may answer: writing there answers those, and only those. */
+    async answerable(companyId: string, who: Who, threadId: string): Promise<Set<string>> {
+      const open = openQuestions(companyId, { threadId }).filter((q) => !q.connection);
+      const views = await answerViews(companyId, who, open);
+      return new Set(open.filter((q) => views.get(q.id)?.can).map((q) => q.id));
     },
 
     /**

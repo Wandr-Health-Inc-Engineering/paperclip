@@ -318,7 +318,11 @@ export async function startSlackChatTurn(
   const { getAssistantRunner } = await import("./assistant/runner.js");
   const target: SlackReplyTarget = { channel: req.channel, ...(req.threadTs ? { threadTs: req.threadTs } : {}), dm: req.isDM === true, askedBy: req.userId };
   // A message in Slack is an answer to what was open in that chat, like one typed in the app.
-  if (threadId) await closeQuestionsAnsweredInChat(companyId, threadId, { by: `${asker.name} (Slack)`, memberId: member?.id ?? null, name: member?.name ?? null });
+  if (threadId) {
+    const answerer = { by: `${asker.name} (Slack)`, memberId: member?.id ?? null, name: member?.name ?? null };
+    const only = member ? await cardRightsService(db).answerable(companyId, whoIs(member), threadId) : undefined;
+    await closeQuestionsAnsweredInChat(companyId, threadId, answerer, new Date(), only);
+  }
   // The turn runs as the person who wrote it: their name opens the message, and the run records them.
   const ids = await getAssistantRunner(db).send({
     companyId,

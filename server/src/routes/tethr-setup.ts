@@ -6,7 +6,7 @@ import { logActivity } from "../services/activity-log.js";
 import { getAssistantRunner } from "../tethr/assistant/runner.js";
 import { logFailure } from "../tethr/best-effort.js";
 import * as chats from "../tethr/chats.js";
-import { adminFirstName, CompanyInputError, companyProfileService, firstNameOf } from "../tethr/company.js";
+import { adminFirstName, CompanyInputError, companyProfileService, firstNameOf, type CompanyProfile, type MemberRow } from "../tethr/company.js";
 import { actedBy, callerOf, IdentityInputError, placeUser, unlinkUser, unplacedUsers, type Caller } from "../tethr/identity.js";
 import type { Right } from "../tethr/rights.js";
 import { GROWTH_PACES, PACE_LABEL, PACE_UPLIFT, type GrowthPace } from "../tethr/goal-pace.js";
@@ -109,6 +109,11 @@ export function tethrSetupRoutes(db: Db): Router {
     };
   };
 
+  /** A person as the app sees them: whether a sign-in is tied to them, never the sign-in's id. */
+  const personView = ({ userId, ...person }: MemberRow) => ({ ...person, signInLinked: !!userId });
+  const profileView = (profile: CompanyProfile | null) =>
+    profile ? { ...profile, admin: profile.admin ? personView(profile.admin) : null, members: profile.members.map(personView) } : null;
+
   router.get("/tethr/:companyId/setup", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -120,7 +125,7 @@ export function tethrSetupRoutes(db: Db): Router {
       checks: connectionChecks(companyId, profile?.admin?.slackUserId ?? null, await jevHealth()),
       goals: await goalsService(db).list(companyId),
       rhythms: RHYTHMS,
-      profile,
+      profile: profileView(profile),
       mission: TETHR_MISSION,
       positions: POSITIONS,
       growthPaces: GROWTH_PACES.map((key) => ({ key, label: PACE_LABEL[key], uplift: PACE_UPLIFT[key] })),
@@ -146,7 +151,7 @@ export function tethrSetupRoutes(db: Db): Router {
       entityId: companyId,
       details: { slackUserId: body.slackUserId ?? null, ...actedBy(caller) },
     }).catch(logFailure("activity log"));
-    res.json({ state, profile });
+    res.json({ state, profile: profileView(profile) });
   }));
 
   // "Find me in Slack": look the admin up by the email they gave in step 1. Only on
@@ -175,8 +180,6 @@ export function tethrSetupRoutes(db: Db): Router {
       entityId: companyId,
       details: { personId: person.id, name: person.name, role: person.role, ...actedBy(caller) },
     }).catch(logFailure("activity log"));
-  /** A person as the app sees them: whether a sign-in is tied to them, never the sign-in's id. */
-  const personView = ({ userId, ...person }: Awaited<ReturnType<ReturnType<typeof companyProfileService>["addPerson"]>>) => ({ ...person, signInLinked: !!userId });
   router.get("/tethr/:companyId/people", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -248,7 +251,7 @@ export function tethrSetupRoutes(db: Db): Router {
       entityId: companyId,
       details: { name: profile.name, position: profile.admin?.position ?? null },
     }).catch(logFailure("activity log"));
-    res.json({ state, profile });
+    res.json({ state, profile: profileView(profile) });
   }));
 
   // Step 2: what to work on first, and how hard the goals push.
