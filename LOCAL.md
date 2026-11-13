@@ -152,6 +152,12 @@ REPL commands: `/queue`, `/approve <n|id> [note]`, `/reject <n|id> [note]`, `/ag
 
 ### Reaching it from another machine (Frank on his laptop)
 
+> **For a teammate, use signed-in mode.** The first option below keeps tethr without sign-ins, so
+> everyone who reaches the address is the admin, with every key and every connected account. That
+> is fine for your own second device and nothing else. A teammate gets their own sign-in
+> (MANUAL-STEPS C6g) and reaches tethr over Tailscale or a hosted address; never through an open
+> tunnel. `RUNBOOK.md` ("How people reach it") has the current rules.
+
 Two separate problems: **reachability** (your laptop has no public address — Frank can't connect
 to it at all without a tunnel) and **access control** (who's allowed in once they can). A tunnel
 is required either way; **Tailscale** is the clean one and doubles as the access gate.

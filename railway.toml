@@ -1,42 +1,62 @@
-# Railway config-as-code for the Tethr server (Phase 1).
+# Railway config-as-code for the tethr server.
 #
-# One service, built from the root multi-stage Dockerfile. The `production` stage
-# serves the built UI + API on :3100 (SERVE_UI=true) and, with
-# PAPERCLIP_MIGRATION_AUTO_APPLY=true, runs Drizzle migrations on boot against the
-# managed Postgres referenced by DATABASE_URL.
+# One service, built from the root multi-stage Dockerfile. The `production` stage serves the
+# built UI + API on :3100 (SERVE_UI=true) and, with PAPERCLIP_MIGRATION_AUTO_APPLY=true, runs
+# the migrations on boot against the managed Postgres referenced by DATABASE_URL.
 #
-# What is NOT here (set as service *variables* in the Railway dashboard / CLI, so
-# secrets never land in git — see docs/tethr-buildout/MANUAL-STEPS.md step A1):
+# Read RUNBOOK.md ("Hosts", "How the chat signs in") and MIGRATION-NOTES.md before a first
+# deploy. This image and this file were not built or deployed when they were last changed
+# (2026-11-12); the first deploy is the real check.
+#
+# What a deploy needs:
+# - A Volume mounted at /paperclip. REQUIRED: see the note at the end of this file.
+# - The chat runs on the Claude CLI inside the image. On a server it signs in with the
+#   company's own API key (TETHR_COMPANY_API_KEY); a Claude subscription login would need an
+#   interactive sign-in inside the running container and is not the supported way here.
+# - Signed-in mode, which is the image's default (PAPERCLIP_DEPLOYMENT_MODE=authenticated).
+#
+# Service *variables* (set in the Railway dashboard / CLI, so secrets never land in git; see
+# docs/tethr-buildout/MANUAL-STEPS.md step A1):
 #   DATABASE_URL                    -> reference the Postgres plugin: ${{Postgres.DATABASE_URL}}
 #                                      (internal URL needs no sslmode; a public proxy URL needs ?sslmode=require)
-#   PAPERCLIP_MIGRATION_AUTO_APPLY  -> "true"  (run migrations on first boot)
+#   PAPERCLIP_MIGRATION_AUTO_APPLY  -> "true"  (run migrations on boot)
 #   BETTER_AUTH_SECRET              -> a strong random value (openssl rand -hex 32)
-#   PAPERCLIP_PUBLIC_URL            -> the Railway public URL (or ${{RAILWAY_PUBLIC_DOMAIN}})
-#   # Do NOT set ANTHROPIC_API_KEY in this phase — mock LLM only (Phase 3 flips it live).
+#   PAPERCLIP_PUBLIC_URL            -> the address people use (or ${{RAILWAY_PUBLIC_DOMAIN}})
+#   TETHR_COMPANY_API_KEY           -> the company's Anthropic API key: what the chat, the agents
+#                                      and scheduled work run on. Then, on the Integrations page,
+#                                      put each kind of work on it and let people's chats use it.
+#   SLACK_BOT_TOKEN                 -> posting to Slack
+#   SLACK_SIGNING_SECRET            -> hearing Slack over the Events address
+#                                      (/api/tethr/slack/events refuses every request without it)
+#   TETHR_BACKUP_COPY_DIR           -> optional: a folder on another disk for the hourly backups
+#   ANTHROPIC_API_KEY is the first ("classic") engine's and is not used by the chat.
 #
-# Optional build slimming: the Dockerfile installs agent CLIs (claude-code/codex/opencode)
-# via ARG INSTALL_AGENT_CLIS=true. Tethr uses the `tethr_llm` adapter (plain fetch to the
-# Claude API), not those CLIs, so a Railway build variable INSTALL_AGENT_CLIS=false yields
-# a smaller/faster image. Left at the default here to avoid assuming Railway's build-arg
-# injection; flip it only if the build is too slow.
+# Build arguments (Dockerfile):
+#   INSTALL_AGENT_CLIS=true         -> keep it true: the chat IS the Claude CLI.
+#   CLAUDE_CODE_VERSION             -> the pinned CLI version. A rebuild never changes it; raise
+#                                      it on purpose and check a chat turn and an approval card.
+#   INSTALL_TETHR_DOC_TOOLS=true    -> Chromium (prints PDFs) and poppler (reads them).
 
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-# Health endpoint already ships in core (server/src/routes/health.ts); the Dockerfile's
-# HEALTHCHECK also hits it. No new route needed.
+# Liveness, from core (server/src/routes/health.ts); the Dockerfile's HEALTHCHECK hits it too.
+# Keep the deploy check on this one: tethr's deep health (/api/tethr/health/deep) answers 503
+# when Slack or a backup is failing, which should page a person, not fail a deploy. Point an
+# outside pinger at the deep address instead (RUNBOOK.md "Health and alerts").
 healthcheckPath = "/api/health"
 healthcheckTimeout = 300
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 10
 numReplicas = 1
 
-# NOTE (ephemeral filesystem): Railway's container FS is wiped on every redeploy. All
-# durable Tethr data (org, routes, outputs, Drive *metadata*, memories, notifications)
-# lives in managed Postgres and survives. Only uploaded Drive file *bytes* default to
-# local_disk under /paperclip and would be lost on redeploy. Acceptable this phase.
-# To persist them, either attach a Railway Volume mounted at /paperclip (single replica,
-# which matches numReplicas=1), or do the S3/R2 swap in a later phase
-# (PAPERCLIP_STORAGE_PROVIDER=s3 + PAPERCLIP_STORAGE_S3_* — provider already ships in core).
+# NOTE (a Volume at /paperclip is required): Railway wipes the container's filesystem on every
+# redeploy. Postgres keeps the companies, the chat turns, the cards, the goals, the memory notes
+# and a copy of tethr's own stores (they are written back at boot). Everything else tethr needs
+# lives under /paperclip and is lost without a Volume: the keys saved on the Environment page
+# (.env), the chat's files (uploads and documents it made), the Claude CLI's sessions, and the
+# hourly backups. Attach a Railway Volume mounted at /paperclip (one replica, which matches
+# numReplicas=1; tethr is one process per instance folder). Core's uploaded file bytes can
+# also go to S3/R2 (PAPERCLIP_STORAGE_PROVIDER=s3 + PAPERCLIP_STORAGE_S3_*).

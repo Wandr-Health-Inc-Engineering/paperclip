@@ -141,8 +141,7 @@ a build:
 
 1. Add **Frank** (admin) and **Alec** (viewer) via the app once live. If core has no viewer role
    yet, make all three admins for now (noted in `RUNBOOK.md`). Never print passwords.
-2. **Uptime:** point **UptimeRobot** (free) at `https://<railway-url>/api/tethr/health/deep`,
-   5-min HTTP monitor, alert on non-200. (Deep check reports DB + heartbeat age.)
+2. **Uptime:** see **C6j** (the deep check now covers the chat, Slack, the Drive folder and backups).
 3. Optionally schedule the weekly Monday spend summary alongside the daily digest.
 
 ### C3 · Backfill published-content memory (Phase 6) — ~2 min, optional
@@ -381,6 +380,90 @@ If something looks wrong: a turn's "ran on" line and the Accounts card say which
 turn used; removing `TETHR_COMPANY_API_KEY` puts everything that ran on the key back on this Mac's
 login at once; "Forget" on a login only removes it from tethr (the card shows the command that
 signs its folder out).
+
+### C6j · Health: an outside pinger, and Slack for alerts (phase 34) — ~10 min, yours alone
+
+tethr now checks itself (Integrations → **Health**, and `GET /api/tethr/health/deep`: 200 when no
+check is bad, 503 when one is) and tells people when something stays wrong: one post in #tethr and
+one bell, at most once an hour for each kind of problem. Two things only you can set up:
+
+1. **An outside pinger.** Nothing inside tethr can tell you the whole machine is off. Make an HTTP
+   monitor (UptimeRobot's free plan is enough) on `https://<the address people use>/api/tethr/health/deep`,
+   every 5 minutes, alerting on anything but 200. The address needs no sign-in and shows counts and
+   states only.
+   - On a Mac reached over Tailscale there is no public address: use a monitor that runs inside your
+     tailnet, or rely on the desktop app's "tethr is down" post until tethr is hosted.
+2. **Slack for the alerts.** They go to the tethr channel through the Slack bot, so they need
+   `SLACK_BOT_TOKEN` (MANUAL-STEPS A2 / LOCAL.md). Without it, alerts ring the bell only, and the
+   Health card says so.
+3. **Look at the Health card once.** Anything amber or red there is worth one read: it is the list
+   of what tethr would have alerted about.
+
+### C6k · An always-on Mac (phase 34) — ~1 hour, yours alone, when you are ready
+
+Today tethr runs only while your laptop is awake with the desktop app open. The first step for a
+team is one Mac that stays on (a mini). `RUNBOOK.md` ("First step for a team: one always-on Mac")
+has the details; the parts that need you:
+
+1. **The Mac itself**: signed in as the user tethr will run as, with Node, pnpm, the Claude CLI,
+   `poppler` (`brew install poppler`) and Google Drive for Desktop (signed in as the account that
+   owns the 00 Tethr folder).
+2. **Move tethr over**: copy the instance folder (`~/.paperclip/instances/default`, which holds the
+   database, `.env`, the stores and the backups) with the server stopped on both sides, then check
+   out the branch to run. Sign the Claude CLI in on the new Mac (`claude auth login`), and each
+   added login again (Integrations → Accounts and usage shows the command).
+3. **A production build, run as a service** (the commands are in RUNBOOK.md). Not tried by the
+   build: run it by hand first, then make the launchd agent.
+4. **Keep it awake**: System Settings → Energy → prevent sleeping when the display is off, start up
+   after a power failure, wake for network access.
+5. **Signed-in mode** (C6g), **backups off the machine** (C6h), **the pinger** (C6j), and
+   **Tailscale** for teammates (`tailscale serve --bg 3100`; add the `…ts.net` name to
+   `PAPERCLIP_ALLOWED_HOSTNAMES`). Never ngrok or `tailscale funnel` in front of it.
+
+### C6l · A cloud host (phase 34, later) — yours alone; not built or run by the build
+
+Only after the agents run on the company key (C6i) and nothing they need is a personal connector.
+The image and `railway.toml` were updated but **never built or deployed**: the first deploy is the
+real check. What needs you:
+
+1. **A Volume mounted at `/paperclip`** on the service, before the first deploy. Required: the
+   keys saved on the Environment page, the chat's files, Claude's sessions and the backups live
+   there. (Railway: service → Volumes → mount path `/paperclip`.)
+2. **Service variables**: `DATABASE_URL`, `PAPERCLIP_MIGRATION_AUTO_APPLY=true`,
+   `BETTER_AUTH_SECRET`, `PAPERCLIP_PUBLIC_URL`, `TETHR_COMPANY_API_KEY`, the Slack tokens with
+   `SLACK_SIGNING_SECRET` (the Events address refuses requests without it).
+3. **After the first deploy**: create your sign-in, restore the database backup if you are moving
+   (MIGRATION-NOTES.md), put the work on the key (Integrations), then check one chat turn, one
+   approval card, one PDF (`make_document`) and the Health card.
+4. **Know what does not come along**: the Drive folder (a server has no Google Drive for Desktop),
+   your claude.ai connectors (they don't load on a key), Hermes.
+
+### C6m · Dependency updates the audit flagged (follow-up) — a session's work, your call when
+
+`pnpm audit --prod` (run 2026-11-13, nothing was upgraded): **7 critical, 96 high, 132 moderate,
+32 low**, almost all from upstream Paperclip's adapters and test tooling. Upgrading is a change to
+core's lockfile, so it belongs with the next merge from upstream, with the full suite run after.
+The ones tethr actually runs, with the version that fixes them:
+
+| Package | Have | Fixed in | Where tethr meets it |
+|---|---|---|---|
+| `better-auth` | 1.4.18 | ≥ 1.7.7 | every sign-in in signed-in mode. **Do this before a teammate signs in over a public address** |
+| `sharp` | 0.34.5 | ≥ 0.35.5 | decodes every image sent to tethr in Slack |
+| `multer` | 2.1.1 | ≥ 2.5.0 | chat attachments |
+| `dompurify` | 3.3.2 | ≥ 3.4.9 | the server's assets route; the app's diagrams (through `mermaid`, fixed ≥ 11.16.1) |
+| `react-router` | 7.13.0 | ≥ 7.18.2 | the app |
+| `undici` | 5.29.0, 7.24.4 | ≥ 7.30.1 | outgoing requests (through `better-auth` and the Cursor adapter) |
+| `ws` | 8.19.0 | ≥ 8.21.0 | the live-events socket |
+| `nanoid`, `image-size` | 3.3.11 / 5.1.7, 1.2.1 | ≥ 5.1.16, ≥ 2.0.3 | document making (`docx`, `pptxgenjs`) |
+| `vite` | 6.4.1, 7.3.1 | ≥ 7.3.7 | the development server only (the desktop app runs it today; a production build doesn't) |
+
+Also reported, from parts tethr doesn't run or only at build and test time: `tar`, `proxy-addr`,
+`body-parser`, `path-to-regexp`, `qs`, `hono`, `@hono/node-server`, `@modelcontextprotocol/sdk`,
+`@fastify/busboy`, `fast-uri`, `fast-xml-parser`, `ip-address`, `brace-expansion`, `picomatch`,
+`defu`, `js-yaml`, `lodash-es`, `kysely`, `postcss`, `postcss-selector-parser`, `source-map-js`,
+`zod`, `esbuild`, `fast-copy`, `uuid`, `katex`, `@anthropic-ai/sdk`, `@tootallnate/once`, and the
+test tools `vitest`, `tinypool`, `@vitest/mocker`. (`proxy-addr`, `body-parser`, `path-to-regexp`
+and `qs` are part of Express, which tethr's server does run: they come with an Express update.)
 
 ### C7 · Deferred (no action needed now)
 
