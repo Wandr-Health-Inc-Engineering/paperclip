@@ -1,4 +1,4 @@
-import type { TethrDecide, TethrMe, TethrRight } from "@/api/tethr";
+import type { TethrDecide, TethrMe, TethrNeedsYou, TethrRight } from "@/api/tethr";
 
 // Phase 31: what the person using the app may do, as the server told it (GET
 // /me, and a `decide` mark on every card). The server enforces all of it; these
@@ -37,6 +37,19 @@ export function mayDecide(item: { decide?: TethrDecide | null }): boolean {
 export function waitingOnLine(item: { decide?: TethrDecide | null }): string | null {
   if (mayDecide(item)) return null;
   return `Waiting on ${item.decide?.waitingOn?.trim() || "an admin"}`;
+}
+
+type NeedsYouLists = Pick<TethrNeedsYou, "approvals" | "questions" | "connections" | "checklists">;
+
+/** Everything that waits on a person, split into what waits on the one looking and what waits on someone else. */
+export function splitNeedsYou(data: TethrNeedsYou): { mine: NeedsYouLists; theirs: NeedsYouLists } {
+  const pick = (wanted: boolean): NeedsYouLists => ({
+    approvals: data.approvals.filter((o) => mayDecide(o) === wanted),
+    questions: data.questions.filter((q) => mayDecide(q) === wanted),
+    connections: data.connections.filter((q) => mayDecide(q) === wanted),
+    checklists: (data.checklists ?? []).filter((l) => mayDecide(l) === wanted),
+  });
+  return { mine: pick(true), theirs: pick(false) };
 }
 
 interface DecidedBy {

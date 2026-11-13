@@ -2188,7 +2188,8 @@ before: the implicit user is the admin.**
   (member, role, rights; never a sign-in's id, which `/setup` and `/people` no longer send either:
   `signInLinked` instead). A card that isn't yours shows "Waiting on <name>" where its buttons were
   (`WaitingOn` in `chat/decision-cards.tsx`; checklists too); decided cards and the Queue record name the
-  decider (`decidedLine(output, viewerMemberId)`, `deciderWords`). Integrations and an agent's settings sheet
+  decider (`decidedLine(output, viewerMemberId)`, `deciderWords`). Needs you lists what waits on someone else
+  in its own last group (`splitNeedsYou`); its count is yours. Integrations and an agent's settings sheet
   are a disabled `fieldset` with a line saying who can change them; "Add someone" and Edit show to admins; the
   person sheet has the role toggle, whether a sign-in is linked, and Unlink; admins see "Signed in, not on the
   team yet" on the Team page (`team/unplaced-sign-ins.tsx`: link to someone, or add them). Setup points only

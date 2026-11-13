@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TethrMe } from "@/api/tethr";
-import { decidedBy, deciderName, deciderWords, lacksRight, mayDecide, onlyLine, waitingOnLine } from "./tethr-rights";
+import { decidedBy, deciderName, deciderWords, lacksRight, mayDecide, onlyLine, splitNeedsYou, waitingOnLine } from "./tethr-rights";
 
 const me = (over: Partial<TethrMe["rights"]>): TethrMe => ({
   member: { id: "m1", name: "Alec Rivera", title: "COO", position: "coo", role: "member", email: null, slackLinked: false },
@@ -40,6 +40,24 @@ describe("whose turn it is on a card", () => {
     expect(waitingOnLine({ decide: { can: false, waitingOn: "Mark Karam" } })).toBe("Waiting on Mark Karam");
     expect(waitingOnLine({ decide: { can: false, waitingOn: null } })).toBe("Waiting on an admin");
     expect(waitingOnLine({ decide: { can: false, waitingOn: "  " } })).toBe("Waiting on an admin");
+  });
+});
+
+describe("what needs you", () => {
+  it("keeps what waits on you apart from what waits on someone else", () => {
+    const yours = { can: true, waitingOn: null };
+    const marks = { can: false, waitingOn: "Mark Karam" };
+    const item = <T extends object>(id: string, decide: typeof yours | typeof marks | undefined, extra: T) => ({ id, decide, ...extra }) as never;
+    const { mine, theirs } = splitNeedsYou({
+      approvals: [item("a1", yours, {}), item("a2", marks, {})],
+      questions: [item("q1", marks, {})],
+      connections: [item("c1", undefined, {})],
+      checklists: [item("l1", yours, {})],
+      count: 3,
+      total: 5,
+    });
+    expect([mine.approvals, mine.questions, mine.connections, mine.checklists].map((list) => list.map((i) => i.id))).toEqual([["a1"], [], ["c1"], ["l1"]]);
+    expect([theirs.approvals, theirs.questions, theirs.connections, theirs.checklists].map((list) => list.map((i) => i.id))).toEqual([["a2"], ["q1"], [], []]);
   });
 });
 
