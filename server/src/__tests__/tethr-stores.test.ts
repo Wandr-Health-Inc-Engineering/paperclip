@@ -6,8 +6,10 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
-import { createDb, tethrNotifications, tethrRouteRuns, tethrStoreMirror, tethrTurnSlackTargets } from "@paperclipai/db";
+import { agents, createDb, issues, routineRuns, routines, routineTriggers, tethrNotifications, tethrRouteRuns, tethrStoreMirror, tethrTurnSlackTargets } from "@paperclipai/db";
+import { routineService } from "../services/routines.ts";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
+import { initTethrAdapter } from "../tethr/adapter.ts";
 import { recoverTurnsAfterRestart, TURN_CUT_OFF_ERROR, TURN_CUT_OFF_SYSTEM_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restart.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { ARCHIVE_PREFIX, backupStatus, runBackup } from "../tethr/backup.ts";
@@ -18,7 +20,10 @@ import { changeMemory, deleteSkill, saveSkill, builtinMemoryRoot } from "../teth
 import { restoreMemoryFiles } from "../tethr/hermes/memory-mirror.ts";
 import { DEFAULT_CONNECTOR_AUTONOMY, getIntegrations, updateIntegrations } from "../tethr/integrations.ts";
 import type { Classified } from "../tethr/assistant/policy.ts";
+import { lastTickWithin, nextTickAfter, sortMissedSchedules } from "../tethr/missed-schedules.ts";
 import { instanceStores } from "../tethr/reset.ts";
+import { applyRhythm } from "../tethr/rhythm.ts";
+import { updateSetup } from "../tethr/setup.ts";
 import { checkSpend, SPEND_COUNT_UNKNOWN_NOTE } from "../tethr/spend/guard.ts";
 import { changeStore, recordChange, spendCountUnknown } from "../tethr/spend/log.ts";
 import { connectStores, disconnectStores, lostStoreText } from "../tethr/store-mirror.ts";
@@ -309,6 +314,29 @@ describe("tethr stores: backups that leave the machine", () => {
   });
 });
 
+describe("tethr: the times a schedule names", () => {
+  // Friday, November 13, 2026, 5:00 pm in New York.
+  const fridayEvening = new Date("2026-11-13T22:00:00.000Z");
+
+  it("finds the latest time within six hours, or none", () => {
+    expect(lastTickWithin("0 15 * * 5", "America/New_York", fridayEvening)?.toISOString()).toBe("2026-11-13T20:00:00.000Z");
+    expect(lastTickWithin("30 8 * * *", "America/New_York", fridayEvening)).toBeNull();
+    expect(lastTickWithin("0 9 * * 1", "America/New_York", fridayEvening)).toBeNull();
+    expect(lastTickWithin("0 */2 * * *", "America/New_York", fridayEvening)?.toISOString()).toBe("2026-11-13T21:00:00.000Z");
+    expect(lastTickWithin("0 17 * * *", "America/New_York", fridayEvening)?.toISOString()).toBe("2026-11-13T22:00:00.000Z");
+  });
+
+  it("finds the next time, in the schedule's own time zone and across a clock change", () => {
+    expect(nextTickAfter("0 9 * * 1", "America/New_York", fridayEvening)?.toISOString()).toBe("2026-11-16T14:00:00.000Z");
+    expect(nextTickAfter("30 8 * * *", "America/New_York", fridayEvening)?.toISOString()).toBe("2026-11-14T13:30:00.000Z");
+    expect(nextTickAfter("0 17 * * *", "America/New_York", fridayEvening)?.toISOString()).toBe("2026-11-14T22:00:00.000Z");
+    expect(nextTickAfter("0 9 1 * *", "Asia/Kolkata", fridayEvening)?.toISOString()).toBe("2026-12-01T03:30:00.000Z");
+    // Clocks went back on November 1: 9 am is an hour later in UTC than the week before.
+    expect(nextTickAfter("0 9 * * *", "America/New_York", new Date("2026-10-31T20:00:00.000Z"))?.toISOString()).toBe("2026-11-01T14:00:00.000Z");
+    expect(nextTickAfter("0 9 31 2 *", "UTC", fridayEvening)).toBeNull();
+  });
+});
+
 const support = await getEmbeddedPostgresTestSupport();
 const describePg = support.supported ? describe : describe.skip;
 
@@ -559,6 +587,7 @@ describePg("tethr: work that survives a restart", () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tethr-restart-");
     db = createDb(tempDb.connectionString);
     companyId = (await seedTethrCore(db)).companyId;
+    initTethrAdapter(db);
     setSlackChatPosterForTests(async (post) => {
       slackPosts.push(post);
       return { ok: true };
@@ -664,4 +693,88 @@ describePg("tethr: work that survives a restart", () => {
     await restart();
     expect(slackPosts).toHaveLength(2);
   });
+
+  it("runs a schedule missed in the last six hours once, and moves an older, a paused or a throttled one on without running", async () => {
+    setAssistantRunnerForTests(assistantRunner(db, { execute: fakeExecute }));
+    const now = new Date();
+    const HOUR = 60 * 60 * 1000;
+    const ago = (hours: number) => {
+      const at = new Date(now.getTime() - hours * HOUR);
+      at.setUTCSeconds(0, 0);
+      return at;
+    };
+    const dailyAt = (at: Date) => `${at.getUTCMinutes()} ${at.getUTCHours()} * * *`;
+    // The scorecard should have fired two hours ago, the brief eight hours ago, the plan three days ago.
+    const rhythm = await applyRhythm(
+      db,
+      companyId,
+      {
+        scorecard: { enabled: true, cron: dailyAt(ago(2)), slack: false },
+        brief: { enabled: true, cron: dailyAt(ago(8)), slack: false },
+        plan: { enabled: true, cron: `${ago(72).getUTCMinutes()} ${ago(72).getUTCHours()} * * ${ago(72).getUTCDay()}`, slack: false },
+      },
+      "UTC",
+      { userId: "owner" },
+    );
+    await updateSetup(companyId, (setup) => ({ ...setup, rhythm }));
+    const missedAt = { scorecard: ago(2), brief: ago(8), plan: ago(72) };
+    const miss = async (key: keyof typeof missedAt, at = missedAt[key]) => db.update(routineTriggers).set({ nextRunAt: at }).where(eq(routineTriggers.routineId, rhythm[key].routineId!));
+    const nextRun = async (key: keyof typeof missedAt) => (await db.select().from(routineTriggers).where(eq(routineTriggers.routineId, rhythm[key].routineId!)))[0]!.nextRunAt!;
+    const runsOf = async (key: keyof typeof missedAt) => db.select().from(routineRuns).where(eq(routineRuns.routineId, rhythm[key].routineId!));
+    for (const key of ["scorecard", "brief", "plan"] as const) await miss(key);
+
+    const sorted = await sortMissedSchedules(db, now);
+    expect(sorted.due.map((d) => d.routineId)).toEqual([rhythm.scorecard.routineId]);
+    expect(sorted.skipped.map((s) => [s.routineId, s.reason]).sort()).toEqual(
+      [
+        [rhythm.brief.routineId, "missed more than six hours ago"],
+        [rhythm.plan.routineId, "missed more than six hours ago"],
+      ].sort(),
+    );
+    expect((await nextRun("brief")).getTime()).toBe(ago(8).getTime() + 24 * HOUR);
+    expect((await nextRun("plan")).getTime()).toBe(ago(72).getTime() + 7 * 24 * HOUR);
+    expect((await nextRun("scorecard")).getTime()).toBe(ago(2).getTime());
+
+    // Core's scheduler makes its first tick: the one that is due runs, once.
+    const scheduler = routineService(db);
+    expect((await scheduler.tickScheduledTriggers(now)).triggered).toBe(1);
+    expect((await scheduler.tickScheduledTriggers(now)).triggered).toBe(0);
+    expect(await runsOf("scorecard")).toHaveLength(1);
+    expect(await runsOf("brief")).toHaveLength(0);
+    expect(await runsOf("plan")).toHaveLength(0);
+    const [{ linkedIssueId }] = await runsOf("scorecard");
+    let status = "";
+    for (let i = 0; i < 250 && status !== "done"; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      [{ status }] = await db.select({ status: issues.status }).from(issues).where(eq(issues.id, linkedIssueId!));
+    }
+    expect(status).toBe("done");
+    // One scheduled turn reached the fake Claude: the scorecard's, in the Operations chat.
+    const scheduled = (await db.select().from(tethrRouteRuns)).filter((r) => r.requestText.startsWith("Scheduled: "));
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]).toMatchObject({ status: "done", sourceKey: "chat-system" });
+    // Sorting again, or another boot, runs nothing more.
+    expect(await sortMissedSchedules(db, now)).toEqual({ due: [], skipped: [] });
+
+    // The agents are paused: a fresh miss moves on without running.
+    await miss("scorecard");
+    await setThrottle(companyId, true, { by: "tester" });
+    expect((await sortMissedSchedules(db, now)).skipped).toMatchObject([{ routineId: rhythm.scorecard.routineId, reason: "the agents are paused" }]);
+    await setThrottle(companyId, false, { by: "tester" });
+
+    // Its agent is paused: the same.
+    await miss("scorecard");
+    const [routine] = await db.select().from(routines).where(eq(routines.id, rhythm.scorecard.routineId!));
+    await db.update(agents).set({ status: "paused" }).where(eq(agents.id, routine!.assigneeAgentId!));
+    expect((await sortMissedSchedules(db, now)).skipped).toMatchObject([{ reason: "its agent is paused" }]);
+    await db.update(agents).set({ status: "idle" }).where(eq(agents.id, routine!.assigneeAgentId!));
+
+    // A paused routine is left exactly as it is, and core never fires it.
+    await miss("scorecard");
+    await db.update(routines).set({ status: "paused" }).where(eq(routines.id, rhythm.scorecard.routineId!));
+    expect(await sortMissedSchedules(db, now)).toEqual({ due: [], skipped: [] });
+    expect((await nextRun("scorecard")).getTime()).toBe(ago(2).getTime());
+    expect((await scheduler.tickScheduledTriggers(now)).triggered).toBe(0);
+    expect(await runsOf("scorecard")).toHaveLength(1);
+  }, 60_000);
 });

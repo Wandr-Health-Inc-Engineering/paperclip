@@ -10,16 +10,24 @@ import type { Db } from "@paperclipai/db";
  * Phase 34. Awaited by server startup BEFORE anything is served or scheduled:
  * the instance stores (and the built-in memory files) are restored from their
  * mirror in Postgres when a file is missing or unreadable, and every store file
- * is sent to the mirror. A file that can be read is never changed. Never throws:
- * a failure here is logged and the server starts anyway.
+ * is sent to the mirror. A file that can be read is never changed. Then the
+ * schedules missed while the server was off are sorted (missed-schedules.ts),
+ * before core's scheduler makes its first tick. Never throws: a failure here is
+ * logged and the server starts anyway.
  */
 export async function prepareTethr(db: Db): Promise<void> {
   if (process.env.VITEST || process.env.NODE_ENV === "test") return;
+  const { logger } = await import("../middleware/logger.js");
   try {
     await restoreAndMirrorStores(db);
   } catch (err) {
-    const { logger } = await import("../middleware/logger.js");
     logger.error({ err }, "[tethr] preparing the stores at boot failed");
+  }
+  try {
+    const { sortMissedSchedules } = await import("./missed-schedules.js");
+    await sortMissedSchedules(db);
+  } catch (err) {
+    logger.error({ err }, "[tethr] sorting the schedules missed while the server was off failed");
   }
 }
 
