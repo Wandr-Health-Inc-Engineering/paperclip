@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ACTIVITY_KINDS, type ActivityAgent, type ActivityEvent, type ActivityNodes } from "@paperclipai/shared/tethr-activity";
 import {
   arcAngles,
   arcPath,
@@ -9,12 +10,11 @@ import {
   layoutMap,
   legendFits,
   MAP_LIMITS,
-  mapFits,
   mapHeight,
   moreBox,
+  nameWidth,
   nodeAt,
   overlaps,
-  pointOnRoute,
   portBox,
   routeBetween,
   TEAM_SHAPE,
@@ -22,11 +22,58 @@ import {
   type MapLayout,
   type MapModel,
   type PlacedNode,
+  type Point,
   type Rect,
+  type Route,
 } from "./tethr-live-map";
+import { demoFrame, demoScript } from "./tethr-live-demo";
+import {
+  agentAria,
+  agentLine,
+  allPaused,
+  applyEvent,
+  beforeArrival,
+  budgetLine,
+  chatMap,
+  clockTime,
+  connectionAria,
+  dotOf,
+  elapsedLong,
+  elapsedShort,
+  emphasize,
+  eventHref,
+  FEED_ROWS,
+  feedRows,
+  lastHour,
+  liveArrangement,
+  liveChips,
+  liveFigures,
+  mapAlt,
+  namesOf,
+  NEW_PLAYBACK,
+  personAria,
+  PLAYBACK,
+  playNext,
+  pulseFor,
+  restingStates,
+  ringAgents,
+  shownEvents,
+  statesAfter,
+  statesOf,
+  stripTicks,
+  takeIn,
+  teamModel,
+  teamViewFor,
+  tethrAria,
+  tethrLine,
+  toneDot,
+} from "./tethr-live-events";
 
-// The live team map's layout: nothing overlaps, labels sit outward and never
-// cross a spoke, and a crowded ring gives up its sub-lines before its names.
+// The live team map, the pure half. First its layout: nothing overlaps, labels
+// sit outward and never cross a spoke, and a crowded ring gives up its
+// sub-lines before its names. Then its rules: what each node shows, which
+// events travel as pulses, how new ones are played, the feed, the phone's
+// stand-in, the chat's own map and the preview's script.
 
 const PEOPLE: Array<[string, string]> = [
   ["Sam Rivera", "Founder"],
@@ -143,6 +190,14 @@ function problems(layout: MapLayout): string[] {
     if (n.x - n.r < 0 || n.y - n.r < 0 || n.x + n.r > size.width || n.y + n.r > size.height) found.push(`${n.id} leaves the panel`);
   }
   return found;
+}
+
+/** A point on a route's path, t from 0 to 1. */
+function pointOnRoute(route: Route, t: number): Point {
+  const n = route.d.match(/-?\d+(\.\d+)?/g)!.map(Number);
+  if (route.shape === "spoke") return { x: n[0]! + (n[2]! - n[0]!) * t, y: n[1]! + (n[3]! - n[1]!) * t };
+  const u = 1 - t;
+  return { x: u * u * n[0]! + 2 * u * t * n[2]! + t * t * n[4]!, y: u * u * n[1]! + 2 * u * t * n[3]! + t * t * n[5]! };
 }
 
 const WIDTHS = [640, 700, 808, 960];
@@ -297,6 +352,13 @@ describe("live map layout: when the ring is crowded", () => {
     expect(lines(crowded, "upper")).toEqual([2, 2, 2]);
   });
 
+  it("gives a name the room it is drawn in: wide letters more, narrow ones less", () => {
+    expect(nameWidth("Memory")).toBeGreaterThan(nameWidth("Skills"));
+    expect(nameWidth("Memory")).toBeGreaterThanOrEqual(48);
+    expect(nameWidth("Jo")).toBeLessThan(20);
+    expect(nameWidth("Google Ads")).toBeGreaterThanOrEqual(64);
+  });
+
   it("makes nodes smaller as an arc fills, never under 24px across", () => {
     const radius = (agents: number) => nodeAt(layoutMap(model({ people: 1, agents }), sized(808)), "agent:0")!.r;
     expect(radius(1)).toBe(22);
@@ -365,8 +427,7 @@ describe("live map layout: the card, the phone and the chat's shape", () => {
   });
 
   it("has no map under 640px, and a height that follows the width", () => {
-    expect(mapFits(639)).toBe(false);
-    expect(mapFits(640)).toBe(true);
+    expect(MAP_LIMITS.minWidth).toBe(640);
     expect(mapHeight(640)).toBe(499);
     expect(mapHeight(808)).toBe(630);
     expect(mapHeight(1400)).toBe(660);
@@ -393,51 +454,6 @@ describe("live map layout: the card, the phone and the chat's shape", () => {
 });
 
 // ---- the rules: states, pulses, playback, the feed, the preview --------------------------
-
-import { ACTIVITY_KINDS, type ActivityAgent, type ActivityEvent, type ActivityNodes } from "@paperclipai/shared/tethr-activity";
-import { demoFrame, demoScript } from "./tethr-live-demo";
-import {
-  agentAria,
-  agentLine,
-  allPaused,
-  applyEvent,
-  beforeArrival,
-  budgetLine,
-  chatFeed,
-  chatMap,
-  clockTime,
-  connectionAria,
-  dotOf,
-  elapsedLong,
-  elapsedShort,
-  emphasize,
-  eventHref,
-  FEED_ROWS,
-  feedRows,
-  lastHour,
-  liveArrangement,
-  liveChips,
-  liveFigures,
-  mapAlt,
-  namesOf,
-  NEW_PLAYBACK,
-  personAria,
-  PLAYBACK,
-  playNext,
-  pulseFor,
-  restingStates,
-  ringAgents,
-  shownEvents,
-  statesAfter,
-  statesOf,
-  stripTicks,
-  takeIn,
-  teamModel,
-  teamViewFor,
-  tethrAria,
-  tethrLine,
-  toneDot,
-} from "./tethr-live-events";
 
 const NOW = Date.parse("2026-11-12T15:00:00.000Z");
 const ago = (seconds: number) => new Date(NOW - seconds * 1000).toISOString();
@@ -802,7 +818,15 @@ describe("live map rules: the same map for one chat", () => {
     expect(chat.states["station:web"]!.state).toBe("working");
     expect(chat.states["station:approvals"]!.state).toBe("held");
     expect(chat.states["station:files"]!.state).toBe("idle");
-    expect(chatFeed(chat.events).map((e) => e.text)).toEqual(["tethr opened example.com", "tethr was stopped at the approval gate: Gmail", "tethr used Gmail: search threads", "tethr read notes.md"]);
+    // The feed: one row per step, toned by how it ended. A station counts how often it was touched.
+    expect(chat.rows.map((e) => [e.text, e.tone])).toEqual([
+      ["tethr opened example.com", "working"],
+      ["tethr was stopped at the approval gate: Gmail", "bad"],
+      ["tethr used Gmail: search threads", "neutral"],
+      ["tethr read notes.md", "neutral"],
+    ]);
+    expect(chat.states["station:files"]!.count).toBe(1);
+    expect(chat.states["station:memory"]).toBeUndefined();
     // Names only here too.
     expect(JSON.stringify(chat)).not.toMatch(/SECRET|jane|secret\/path/);
   });

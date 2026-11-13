@@ -477,8 +477,10 @@ const CHAT_STATIONS: ActivityStation[] = ["memory", "files", "web", "you", "team
 export interface ChatMap {
   model: MapModel;
   states: LiveStates;
-  /** Newest first: one event when a step starts, one when it comes back. */
+  /** Newest first: one event when a step goes out, one when it comes back. These are what pulse. */
   events: ActivityEvent[];
+  /** Newest first: one row per step, toned by how it ended. This is the chat map's feed. */
+  rows: ActivityEvent[];
 }
 
 const sortStep = (step: ChatStep) => classifyStep({ tool: step.tool, connector: step.actorTag, file: step.file, summary: step.decision, status: step.status });
@@ -496,6 +498,7 @@ export function chatMap(steps: ChatStep[], centre: { id: string; name: string },
   const item = (station: ActivityStation): MapItem => ({ id: stationNodeId(station), name: stationLabel(station), sub: null });
   const states: LiveStates = { [centre.id]: { ...IDLE, state: running ? "working" : "idle", since } };
   const events: ActivityEvent[] = [];
+  const rows: ActivityEvent[] = [];
   for (const { step, index, station, phrase } of sorted) {
     const node = stationNodeId(station);
     const id = `step:${step.toolUseId ?? index}`;
@@ -503,17 +506,14 @@ export function chatMap(steps: ChatStep[], centre: { id: string; name: string },
     const stopped = step.status === "failed" || step.status === "blocked";
     events.push({ ...base, id: `${id}:out`, from: centre.id, to: node, tone: stopped ? "bad" : "working" });
     if (step.status === "ok") events.push({ ...base, id: `${id}:back`, from: node, to: centre.id, tone: "ok" });
-    // The latest step at a station decides how it looks.
-    states[node] = { ...IDLE, state: step.status === "running" ? "working" : stopped ? "held" : "idle", since: step.status === "running" ? step.at : null };
+    rows.push({ ...base, id, from: centre.id, to: node, tone: stopped ? "bad" : step.status === "running" ? "working" : "neutral" });
+    // The latest step at a station decides how it looks; a station counts as touched from its first step.
+    states[node] = { ...IDLE, state: step.status === "running" ? "working" : stopped ? "held" : "idle", since: step.status === "running" ? step.at : null, count: (states[node]?.count ?? 0) + 1 };
   }
   return {
     model: { centre: { ...centre, sub: null }, upper: [...whenTouched("goals"), ...CHAT_STATIONS, ...whenTouched("tools")].map(item), lower: connections.map(item), ports: [] },
     states,
     events: events.reverse(),
+    rows: rows.reverse(),
   };
-}
-
-/** A chat's feed: one row per step (its return is the same thing), newest first. */
-export function chatFeed(events: ActivityEvent[]): ActivityEvent[] {
-  return events.filter((e) => e.id.endsWith(":out"));
 }

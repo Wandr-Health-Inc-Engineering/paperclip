@@ -28,6 +28,7 @@ import { MarkdownBody } from "@/components/MarkdownBody";
 import { RouteFlow } from "@/components/tethr/RouteFlow";
 import { CHIP_HOVER, CHIP_SURFACE } from "@/components/tethr/Chip";
 import { OutputPanel, type PanelFile } from "@/components/tethr/OutputPanel";
+import { ChatMapPanel, ChatMapToggle, useChatMap } from "./chat/chat-map";
 import { TethrSetupNudge } from "@/components/tethr/SetupNavItem";
 import { Orbit } from "@/components/tethr/Orbit";
 import { Nebula } from "@/components/tethr/Nebula";
@@ -284,6 +285,9 @@ export function TethrChat() {
     if (fresh.length) setPanelPath(fresh[fresh.length - 1].path);
   }, [threadFiles, runs]);
   const panelFile = panelPath ? (threadFiles.find((f) => f.path === panelPath) ?? { path: panelPath, version: "" }) : null;
+  // The running turn as a map (chat/chat-map.tsx), in the same slot as an open file.
+  const turnMap = useChatMap(runs, threadId);
+  const mapShown = turnMap.open && !panelFile;
 
   // Follow the conversation down while the reader is at the bottom.
   const last = runs?.[runs.length - 1];
@@ -390,6 +394,13 @@ export function TethrChat() {
         companyId={c}
         onOpenFile={setPanelPath}
         waitsBehind={run.status === "queued" && allRuns.some((r) => r.id !== run.id && r.status === "running")}
+        map={{
+          open: mapShown,
+          onToggle: () => {
+            setPanelPath(null);
+            turnMap.toggle(!!panelFile);
+          },
+        }}
       />
     ) : (
       <Turn key={run.id} run={run} companyId={c} />
@@ -402,7 +413,7 @@ export function TethrChat() {
         isMobile
           ? cn("fixed inset-x-0 z-10 [overscroll-behavior:none]", phone && !phone.keyboard && "pb-[env(safe-area-inset-bottom)]")
           : "relative h-[calc(100dvh-10rem)] min-h-[480px] md:h-[calc(100dvh-6rem)]",
-        panelFile && "md:pr-[calc(min(600px,52%)_+_16px)]",
+        (panelFile || mapShown) && "md:pr-[calc(min(600px,52%)_+_16px)]",
       )}
       style={isMobile ? (phone ? { top: phone.top, height: phone.height } : { top: 0, height: 0, visibility: "hidden" }) : undefined}
     >
@@ -565,6 +576,7 @@ export function TethrChat() {
           onClose={() => setPanelPath(null)}
         />
       ) : null}
+      {mapShown && threadId ? <ChatMapPanel companyId={c} threadId={threadId} run={turnMap.run} agent={teamAgent} onClose={turnMap.close} /> : null}
     </div>
   );
 
@@ -872,12 +884,15 @@ function Working({
   onStop,
   stopping,
   steps,
+  map,
 }: {
   label: string;
   since?: string;
   onStop?: () => void;
   stopping?: boolean;
   steps?: TethrRouteHop[];
+  /** The turn's map: what it touches, live (chat/chat-map.tsx). */
+  map?: { open: boolean; onToggle: () => void };
 }) {
   const elapsed = useElapsed(since);
   const [open, setOpen] = useState(false);
@@ -905,6 +920,7 @@ function Working({
             {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
           </button>
         ) : null}
+        {map ? <ChatMapToggle open={map.open} onToggle={map.onToggle} /> : null}
         {onStop ? (
           <button type="button" onClick={onStop} disabled={stopping} className="tethr-btn tethr-btn-ghost -mr-1.5 h-7 shrink-0 px-3 text-[12px]">
             <Square className="h-3 w-3" />
@@ -948,12 +964,15 @@ function SessionTurn({
   companyId,
   onOpenFile,
   waitsBehind = false,
+  map,
 }: {
   run: TethrChatRun;
   companyId: string;
   onOpenFile: (path: string) => void;
   /** Queued behind a turn that's running in this chat: no progress pill of its own. */
   waitsBehind?: boolean;
+  /** The turn's map toggle, shown on its working pill. */
+  map?: { open: boolean; onToggle: () => void };
 }) {
   const queryClient = useQueryClient();
   const running = ACTIVE.has(run.status);
@@ -1017,6 +1036,7 @@ function SessionTurn({
           onStop={() => stop.mutate()}
           stopping={stop.isPending}
           steps={tools}
+          map={map}
         />
       ) : null}
     </div>

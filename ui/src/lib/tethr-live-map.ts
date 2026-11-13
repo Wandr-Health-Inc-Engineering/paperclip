@@ -49,15 +49,21 @@ export interface MapModel {
 export interface MapShape {
   upper: readonly [from: number, to: number];
   lower: readonly [from: number, to: number];
-  /** Room kept at each side of the orbit for labels, in pixels. */
-  sideClear: number;
+  /** Room kept beyond the orbit for nodes and their labels, in pixels: at each side, above and below. */
+  clear: { side: number; above: number; below: number };
+  /** How far down the panel the centre sits, 0 to 1. */
+  centreAt: number;
   centreLabel: boolean;
 }
 
-/** People above, agents below; the sides are kept for the ports. */
-export const TEAM_SHAPE: MapShape = { upper: [-144, -36], lower: [144, 36], sideClear: 132, centreLabel: true };
-/** Stations around most of the ring, the connections a turn used along the bottom. */
-export const CHAT_SHAPE: MapShape = { upper: [-200, 20], lower: [136, 44], sideClear: 138, centreLabel: false };
+/**
+ * People above, agents below; the sides are kept for the ports. The centre sits
+ * a little above the middle: the lower arc carries sub-agents and labels that
+ * may stack a few rows deep, and the key sits under it.
+ */
+export const TEAM_SHAPE: MapShape = { upper: [-144, -36], lower: [144, 36], clear: { side: 132, above: 70, below: 110 }, centreAt: 0.445, centreLabel: true };
+/** Stations around most of the ring, the connections a turn used along the bottom; short names, one line each. */
+export const CHAT_SHAPE: MapShape = { upper: [-200, 20], lower: [136, 44], clear: { side: 104, above: 48, below: 52 }, centreAt: 0.5, centreLabel: false };
 
 export const MAP_LIMITS = {
   /** Sub-agents drawn around a lead; the rest show as "+n". */
@@ -85,7 +91,7 @@ const LABEL = { maxW: 116, minW: 44, h1: 15, h2: 28, row: 17, pad: 8, gap: 4 } a
 /** A label's box is its line box: two labels may share a pixel of leading, never more. */
 export const LABEL_SHARED_LEADING = -1;
 const ROWS = [0, 1, 2, 3];
-const NAME_CHAR = 6.9;
+/** A sub-line is set in a 10px monospace: every character is as wide as the next. */
 const SUB_CHAR = 6.1;
 
 export type LabelAlign = "start" | "middle" | "end";
@@ -153,11 +159,6 @@ export function mapHeight(width: number): number {
   return Math.round(clamp(width * 0.78, 450, 660));
 }
 
-/** Whether the panel is wide enough for a map at all. */
-export function mapFits(width: number): boolean {
-  return width >= MAP_LIMITS.minWidth;
-}
-
 /** Do two boxes come within `gapX` pixels across and `gapY` down of each other? (A negative gap lets them share that much.) */
 export function overlaps(a: Rect, b: Rect, gapX = 0, gapY = gapX): boolean {
   return a.x < b.x + b.w + gapX && b.x < a.x + a.w + gapX && a.y < b.y + b.h + gapY && b.y < a.y + a.h + gapY;
@@ -194,10 +195,9 @@ function nodeRadius(angles: number[], ringR: number): number {
 }
 
 function ringRadius(size: Size, centre: Point, shape: MapShape, hasPorts: boolean): number {
-  const above = centre.y - 70;
-  // Below the lower arc: a lead's sub-agents, then labels that may stack a few rows deep.
-  const below = size.height - centre.y - 110;
-  const side = size.width / 2 - (hasPorts ? PORT_GAP.min + PORT_REACH : shape.sideClear);
+  const above = centre.y - shape.clear.above;
+  const below = size.height - centre.y - shape.clear.below;
+  const side = size.width / 2 - (hasPorts ? PORT_GAP.min + PORT_REACH : shape.clear.side);
   return Math.round(clamp(Math.min(above, below, side), 96, 236));
 }
 
@@ -212,7 +212,18 @@ interface Want {
   sub: string | null;
 }
 
-const nameWidth = (name: string) => Math.ceil(name.length * NAME_CHAR) + 2;
+/** One character of a 12px medium name, near enough: wide letters, capitals, digits, narrow letters, the rest. */
+function charWidth(ch: string): number {
+  if (/[mwMW@]/.test(ch)) return 10.2;
+  if (/[A-Z]/.test(ch)) return 8.2;
+  if (/[0-9]/.test(ch)) return 7.2;
+  return /[iljtfr.,:;'!| ]/.test(ch) ? 4.2 : 7;
+}
+
+/** How wide a name is drawn, estimated a little generously so it isn't cut short. */
+export function nameWidth(name: string): number {
+  return Math.ceil([...name].reduce((width, ch) => width + charWidth(ch), 0)) + 3;
+}
 const subWidth = (sub: string) => Math.ceil(sub.length * SUB_CHAR) + 2;
 
 /** Where a label sits against its anchor: outward by side, and outward by row when rows stack. */
@@ -397,8 +408,7 @@ const chordOf = (nodes: PlacedNode[], ringR: number) => (nodes.length > 1 ? 2 * 
 
 /** Lay the map out for a panel of this size. */
 export function layoutMap(model: MapModel, size: Size, shape: MapShape = TEAM_SHAPE): MapLayout {
-  // A little above the middle: the lower arc carries sub-agents and deeper labels, and the key sits under it.
-  const centre: Point = { x: round(size.width / 2), y: round(size.height * 0.445) };
+  const centre: Point = { x: round(size.width / 2), y: round(size.height * shape.centreAt) };
   const slots = portSlots(model.ports);
   const ringR = ringRadius(size, centre, shape, slots.length > 0);
   const outerR = slots.length ? ringR + clamp(size.width / 2 - ringR - PORT_REACH, PORT_GAP.min, PORT_GAP.max) : null;
@@ -497,14 +507,6 @@ export function routeBetween(layout: MapLayout, fromId: string, toId: string): R
   const unit = length > 1 ? { x: out.x / length, y: out.y / length } : { x: (end.y - start.y) / span, y: -(end.x - start.x) / span };
   const control: Point = { x: middle.x + unit.x * bow, y: middle.y + unit.y * bow };
   return { d: `M ${round(start.x)} ${round(start.y)} Q ${round(control.x)} ${round(control.y)} ${round(end.x)} ${round(end.y)}`, from, to, shape: "curve" };
-}
-
-/** A point on a route's curve, for tests: t from 0 to 1. */
-export function pointOnRoute(route: Route, t: number): Point {
-  const n = route.d.match(/-?\d+(\.\d+)?/g)!.map(Number);
-  if (route.shape === "spoke") return { x: n[0]! + (n[2]! - n[0]!) * t, y: n[1]! + (n[3]! - n[1]!) * t };
-  const u = 1 - t;
-  return { x: u * u * n[0]! + 2 * u * t * n[2]! + t * t * n[4]!, y: u * u * n[1]! + 2 * u * t * n[3]! + t * t * n[5]! };
 }
 
 /** An arc of a ring as an SVG path, from one angle to another (degrees). */

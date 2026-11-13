@@ -102,7 +102,8 @@ export function LiveMap({
         ) : null}
 
         {lit ? <path className="tethr-live-route" d={lit.d} /> : null}
-        {layout.nodes.map((n) => (views.get(n.id)!.working && n.kind !== "centre" && n.kind !== "satellite" ? <WorkingRing key={n.id} node={n} /> : null))}
+        {/* tethr's own mark turns while it works; a sub-agent's dot says it; everyone else gets the ring. */}
+        {layout.nodes.map((n) => (views.get(n.id)!.working && views.get(n.id)!.look !== "tethr" && n.kind !== "satellite" ? <WorkingRing key={n.id} node={n} /> : null))}
         {pulses.map((p) => (
           <PulseMark key={p.key} layout={layout} pulse={p} />
         ))}
