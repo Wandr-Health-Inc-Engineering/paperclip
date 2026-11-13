@@ -933,7 +933,8 @@ MANUAL-STEPS C6h is the first real check.
   and retry, one switch and no loop, a lighter model, sign-in and missing CLI, background work held and
   released with one notice, the Slack line, the login routes, admin-only settings, usage by role, the reset);
   an answer about limits and another failure not taken for a limit);
-  UI `lib/tethr-limits.test.ts` (11), `chat/limit-card.test.tsx` (6), `settings/AccountsCard.test.tsx` (4).
+  UI `lib/tethr-limits.test.ts` (11), `chat/limit-card.test.tsx` (6), `settings/AccountsCard.test.tsx` (4),
+  `settings/ThinkingCard.test.tsx` (2).
 
 ## The sidebar, regrouped; the growth map is the Skills page (2026-11-11)
 
