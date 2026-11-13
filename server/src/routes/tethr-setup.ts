@@ -120,6 +120,9 @@ export function tethrSetupRoutes(db: Db): Router {
     const state = getSetup(companyId);
     const profile = await companyProfileService(db).get(companyId);
     const pace = getPace(companyId, state.ideas);
+    // Phase 32: the "Claude is signed in" row goes by what this Mac's login last said; ask again when that is old.
+    const { refreshMacLogin } = await import("../tethr/assistant/logins.js");
+    await refreshMacLogin(companyId).catch(() => null);
     res.json({
       state,
       checks: connectionChecks(companyId, profile?.admin?.slackUserId ?? null, await jevHealth()),

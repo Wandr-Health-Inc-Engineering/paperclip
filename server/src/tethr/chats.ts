@@ -35,6 +35,10 @@ export interface ChatSession {
    * fresh session (assistant/model-choice.ts sessionFitsChoice). Missing on
    * sessions saved before this. */
   model?: string;
+  /** Phase 32: the brain it was made on ("login:mac", "login:<id>", "key"; assistant/logins.ts
+   * brainKey). A turn on another brain starts a fresh session. Missing on sessions saved
+   * before this: they were made on this Mac's login. */
+  brain?: string;
 }
 
 interface CompanyChats {

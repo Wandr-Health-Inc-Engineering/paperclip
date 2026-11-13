@@ -19,6 +19,7 @@ export type CheckFix =
   | { kind: "connector"; connector: string; how: string }
   | { kind: "step"; step: StepKey; how: string }
   | { kind: "slack-id"; how: string }
+  | { kind: "claude"; how: string; command: string }
   | { kind: "info"; how: string };
 
 const CONNECTOR_HOW =
@@ -28,6 +29,11 @@ const SLACK_BOT_TOKEN: EnvField = { key: "SLACK_BOT_TOKEN", label: "Bot token", 
 const SLACK_APP_TOKEN: EnvField = { key: "SLACK_APP_TOKEN", label: "App-level token", placeholder: "xapp-…", secret: true };
 
 export const CHECK_FIX: Record<string, CheckFix> = {
+  claude: {
+    kind: "claude",
+    how: "tethr thinks with Claude Code, signed in on the computer tethr runs on. Run this in a terminal there, pick your account in the browser, then press Check. tethr never sees your password. More logins and the company's own key are under Integrations, Accounts and usage.",
+    command: "claude auth login",
+  },
   stripe: { kind: "connector", connector: "Stripe", how: CONNECTOR_HOW },
   posthog: { kind: "connector", connector: "PostHog", how: CONNECTOR_HOW },
   gmail: { kind: "connector", connector: "Gmail", how: CONNECTOR_HOW },

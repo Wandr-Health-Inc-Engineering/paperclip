@@ -163,6 +163,10 @@ export function brainService(db: Db, deps: { send?: SendFn } = {}) {
     const autonomy = getIntegrations(companyId).team.autonomy;
     if (!autonomy.actOnReports && !autonomy.dailyReview.enabled) return null;
     if (isAgentsPaused(companyId)) return null;
+    // Phase 32: skipped while the brain scheduled work runs on is out of usage. Reports
+    // keep waiting, so the check-in runs once it has room again.
+    const { workHold } = await import("./assistant/brains.js");
+    if (await workHold(db, companyId, { job: "scheduled", now })) return null;
     const clock = localClock(now, getSetup(companyId).timezone);
     const brain = getBrain(companyId);
     const used = brain.day === clock.day ? brain.selfTurns : 0;

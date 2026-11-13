@@ -33,6 +33,7 @@ import { TethrSetupNudge } from "@/components/tethr/SetupNavItem";
 import { Orbit } from "@/components/tethr/Orbit";
 import { Nebula } from "@/components/tethr/Nebula";
 import { StreamingMarkdown } from "@/components/tethr/StreamingMarkdown";
+import { LimitCard, SignInCard, SwitchedLine } from "./chat/limit-card";
 import { AgentGlyph, OutputStatusBadge, StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useSidebar } from "../../context/SidebarContext";
@@ -374,6 +375,8 @@ export function TethrChat() {
   const looseChecklists = waiting ? (waiting.checklists ?? []).filter((l) => l.threadId === threadId && !shownChecklists.has(l.id)) : [];
   const empty = !isLoading && !allRuns.length && !pendingHere && !looseCards.length && !looseChecklists.length;
 
+  // The newest turn a person or tethr took here: only its limit or sign-in card offers buttons.
+  const newestTurnId = [...conversation].reverse().find((r) => r.invocationSource === "chat" && (!r.sourceKey || r.sourceKey === "chat-system"))?.id ?? null;
   // One turn of the chat (agents' reports are grouped separately, in TeamUpdates).
   const renderRun = (run: TethrChatRun) => (
     <div key={run.id} data-run-id={run.id}>
@@ -405,6 +408,8 @@ export function TethrChat() {
             turnMap.toggle(!!panelFile);
           },
         }}
+        agentChat={!!teamAgent}
+        newest={run.id === newestTurnId}
       />
     ) : (
       <Turn key={run.id} run={run} companyId={c} />
@@ -970,6 +975,8 @@ function SessionTurn({
   onOpenFile,
   waitsBehind = false,
   map,
+  agentChat = false,
+  newest = false,
 }: {
   run: TethrChatRun;
   companyId: string;
@@ -978,6 +985,10 @@ function SessionTurn({
   waitsBehind?: boolean;
   /** The turn's map toggle, shown on its working pill. */
   map?: { open: boolean; onToggle: () => void };
+  /** The chat is an agent's own. */
+  agentChat?: boolean;
+  /** The newest turn in its chat (a limit or sign-in card on an older one is a record, with no buttons). */
+  newest?: boolean;
 }) {
   const queryClient = useQueryClient();
   // Who is looking: their own decisions read "You", someone else's carry that person's name.
@@ -995,6 +1006,7 @@ function SessionTurn({
   const checklists = run.checklists ?? [];
   const hasCards = gated.length + decided.length + actions.length + questions.length + checklists.length > 0;
   const { cardsShown, onTextShown, riseIn } = useCardsLast(running, !!run.resultText);
+  const brainCard = { companyId, runId: run.id, threadId: run.threadId ?? "", meta: run.runMeta!, agentChat, newest };
   const stop = useMutation({
     mutationFn: () => tethrApi.stopChatTurn(companyId, run.id),
     onSettled: () => queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, run.threadId ?? "") }),
@@ -1007,12 +1019,19 @@ function SessionTurn({
       ) : (
         <UserBubble text={run.requestText} at={run.createdAt} attachments={run.attachments} onOpenFile={onOpenFile} companyId={companyId} />
       )}
+      {/* Phase 32: an answer that ran on another brain says so first. */}
+      {run.runMeta?.switchedFrom ? <SwitchedLine meta={run.runMeta} /> : null}
       {run.resultText ? (
         <StreamingMarkdown text={run.resultText} live={running} className="tethr-chat-md" onShown={onTextShown} />
       ) : null}
       {!running && (tools.length || run.runMeta) ? <StepsSummary hops={tools} ranOn={run.runMeta ? ranOnLine(run.runMeta, run.durationMs) : null} /> : null}
       {run.status === "failed" && run.cutOff ? <SendAgain companyId={companyId} run={run} /> : null}
-      {run.status === "failed" && !run.cutOff ? (
+      {/* A usage limit or a sign-in problem is a card with what to do, never raw error text. */}
+      {run.status === "failed" && !run.cutOff && run.runMeta?.limit ? (
+        <LimitCard limit={run.runMeta.limit} {...brainCard} />
+      ) : run.status === "failed" && !run.cutOff && run.runMeta?.signIn ? (
+        <SignInCard signIn={run.runMeta.signIn} {...brainCard} />
+      ) : run.status === "failed" && !run.cutOff ? (
         <p className="text-[13.5px] text-[var(--tethr-bad)]">{run.error || "Something went wrong."}</p>
       ) : null}
       {run.status === "stopped" ? <p className="text-[12.5px] tethr-text-3">Stopped.</p> : null}

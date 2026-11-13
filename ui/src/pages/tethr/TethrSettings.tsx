@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { ConnectorAutonomy } from "./settings/ConnectorAutonomy";
 import { CostCard } from "./settings/CostCard";
 import { ThinkingCard } from "./settings/ThinkingCard";
+import { AccountsCard } from "./settings/AccountsCard";
 import { applyAssistantPatch } from "@/lib/tethr-model-choice";
 import { lacksRight, onlyLine } from "@/lib/tethr-rights";
 import { useMe } from "@/components/tethr/useMe";
@@ -27,6 +28,7 @@ import {
   type TethrConnectorAutonomy,
   type TethrIntegrations,
   type TethrIntegrationsPatch,
+  type TethrBrainSettingsPatch,
   type TethrTeamSettings,
   type TethrOverseerRole,
   type TethrOverseerRoster,
@@ -83,6 +85,17 @@ export function TethrSettings() {
     },
   });
 
+  // Phase 32: where each kind of work runs (admins only: a member's answer carries no rows).
+  const { data: usage } = useQuery({
+    queryKey: tethrKeys.usage(selectedCompanyId!),
+    queryFn: () => tethrApi.usage(selectedCompanyId!),
+    enabled: !!selectedCompanyId,
+  });
+  const moveWork = useMutation({
+    mutationFn: (patch: TethrBrainSettingsPatch) => tethrApi.updateBrainSettings(selectedCompanyId!, patch),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: tethrKeys.usage(selectedCompanyId!) }),
+  });
+
   // Phase 31: Integrations are an admin's. Anyone else reads them with the controls switched off.
   const locked = lacksRight(me, "integrations");
 
@@ -122,6 +135,8 @@ export function TethrSettings() {
           <span>{onlyLine("integrations", "change Integrations")} You can read every setting here; ask an admin to change one.</span>
         </p>
       ) : null}
+      {/* Phase 32: outside the fieldset, because a member links, checks and unlinks their own Claude login here. */}
+      <AccountsCard companyId={selectedCompanyId} />
       {/* A disabled fieldset switches off every control inside it; the server refuses the change anyway. */}
       <fieldset disabled={locked} className="m-0 min-w-0 space-y-6 border-0 p-0">
       <ThrottleCard companyId={selectedCompanyId} />
@@ -178,7 +193,11 @@ export function TethrSettings() {
         </div>
       </section>
 
-      <ThinkingCard assistant={integrations.assistant} onChange={setAssistant} />
+      <ThinkingCard
+        assistant={integrations.assistant}
+        onChange={setAssistant}
+        runsOn={usage?.runsOn && usage.brains ? { rows: usage.runsOn, brains: usage.brains, onChange: (job, brain) => moveWork.mutate({ runsOn: { [job]: brain } }) } : null}
+      />
 
       <CostCard companyId={selectedCompanyId} />
 

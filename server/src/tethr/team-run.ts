@@ -5,6 +5,9 @@ import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclip
 import { chatTaskResult, turnOutputs, waitForTurn, type ChatTaskResult } from "./assistant/turns.js";
 import { openQuestions } from "./assistant/questions.js";
 import { choiceForJob, choiceForTurn } from "./assistant/model-choice.js";
+import { workHold } from "./assistant/brains.js";
+import { serialize } from "./atomic.js";
+import { logFailure } from "./best-effort.js";
 import { deliverAgentReport, type ReportOutcome } from "./team-report.js";
 import { agentRollupText, agentTaskText, type AgentIdentity, type ChildResult } from "./team-spec.js";
 import { teamService, type TeamAgent } from "./team.js";
@@ -130,6 +133,8 @@ export async function runTaskInAgentChat(
   } finally {
     issueByRun.delete(routeRunId);
   }
+  // Its brain ran out of usage: the task is held (executeTeamTask), not reported as a failure.
+  if (result.held) return result;
   // Handed parts to its sub-team: the report comes with the roll-up (even if
   // the sub-team was quick and has already finished).
   if (result.status === "done" && !input.rollup && (await childrenSince(db, issue.id, turnStart)) > 0) {
@@ -138,6 +143,32 @@ export async function runTaskInAgentChat(
   const outcome: ReportOutcome = result.status === "done" && result.outputs.some((o) => o.gated) ? "waiting" : result.status;
   await report(outcome, result.text, routeRunId);
   return result;
+}
+
+/**
+ * An agent's brain is out of usage: no turn, nothing spent, nothing failed. A
+ * scheduled run is skipped (like the throttle); a task someone handed over
+ * waits, the way a task waits on a connection, and starts by itself after the reset.
+ */
+async function holdTaskForLimit(
+  db: Db,
+  input: { companyId: string; agent: TeamAgent; issueId: string; issue: IssueRow; tasks: TaskService; ctx: AdapterExecutionContext; message: string },
+): Promise<string> {
+  const { agent, issueId, issue, tasks, ctx } = input;
+  const scheduled = issue.originKind === "routine_execution";
+  const why = `${agent.tag} didn't run ${issue.identifier ?? "this"}: ${input.message} ${scheduled ? "This scheduled run was skipped." : "The task starts by itself after that."}`;
+  await ctx.onLog("stdout", `[tethr] ${why}\n`);
+  await tasks.comment(issueId, why, { agentId: ctx.agent.id }).catch(logFailure("limit hold comment", { issueId }));
+  if (scheduled) {
+    await tasks.setStatus(issueId, "cancelled", { agentId: ctx.agent.id });
+  } else {
+    await tasks.setStatus(issueId, "blocked", { agentId: ctx.agent.id });
+    // Two tasks of one agent can be held at the same moment: each adds itself to
+    // the list as it is now, one after the other, so neither drops the other.
+    const team = teamService(db);
+    await serialize(`tethr-held-tasks:${agent.agentId}`, async () => team.holdTask((await team.get(input.companyId, agent.tag)) ?? agent, issueId));
+  }
+  return why;
 }
 
 /** The tethr_llm adapter's path for a team agent's task (adapter.ts executeTask). */
@@ -197,8 +228,17 @@ export async function executeTeamTask(
     return { ...base, exitCode: 0, summary: why };
   }
 
+  // Phase 32: the brain its work runs on is out of usage. Nothing runs and nothing
+  // fails: the task waits and starts by itself after the reset (the learner's
+  // scheduled run starts a study, which checks its own brain).
+  const thisTask = { companyId, agent, issueId, issue, tasks, ctx };
+  const brainOut = agent.sandbox ? null : await workHold(db, companyId, { job: "agents", agent, model });
+  if (brainOut) return { ...base, exitCode: 0, summary: await holdTaskForLimit(db, { ...thisTask, message: brainOut.message }) };
+
   await ctx.onLog("stdout", `[tethr] ${agent.tag} ${rollup ? "rolling up" : "working"} ${issue.identifier ?? issueId} in its chat\n`);
   let out = await runTaskInAgentChat(db, { companyId, agent, issue, rollup });
+  // The turn itself ran into the limit (the first to find out).
+  if (out.held) return { ...base, exitCode: 0, summary: await holdTaskForLimit(db, { ...thisTask, message: out.text.replace(/^Skipped: /, "") }) };
   // Its sub-team already finished while it was still on its turn: roll up now
   // (the task would otherwise close as done with no roll-up).
   if (out.status === "delegated" && (await openChildren(db, issueId)) === 0) {

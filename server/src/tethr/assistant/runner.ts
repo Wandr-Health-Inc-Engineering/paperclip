@@ -49,6 +49,8 @@ import { ROOM_SPECS, roomDenyRules, type SandboxRoom, type StudyDepth } from "./
 import { noteLine, notesService } from "../memory/notes.js";
 import { choiceForTurn, sessionFitsChoice, turnJob } from "./model-choice.js";
 import { buildRunMeta } from "./run-meta.js";
+import { keyTurnRecorded, pickTurnBrain, sessionOnBrain, turnEnded, type PickedBrain } from "./brains.js";
+import { brainKey } from "./logins.js";
 import { fromLine, memberById, memberForUserId, type MemberRow } from "../identity.js";
 import { changesForContext, recentChangesContextText } from "../facts/changes.js";
 import { rightNowContextText } from "../facts/live.js";
@@ -444,6 +446,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     router: NonNullable<Awaited<ReturnType<typeof org.getRouterProfile>>>,
     member: TeamAgent | null,
     started: number,
+    /** Phase 32: this message hit a usage limit and runs once more, on another brain. */
+    retry: { brain: PickedBrain; notes: string[] } | null = null,
   ): Promise<void> {
     const companyId = row.companyId;
     const threadId = row.threadId ?? row.id;
@@ -584,6 +588,14 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       }).catch(() => {});
     }
 
+    // Phase 32: which brain this turn runs on (a Claude login or the company key), or
+    // why it can't run now: nothing this person may use, or a brain that is out.
+    const picked = retry?.brain ?? (await pickTurnBrain(db, { companyId, threadId, job, choice, row, agent: member }));
+    if (!picked.ok) {
+      await finish(runId, { ...picked.finish, durationMs: Date.now() - started });
+      return;
+    }
+
     // A private turn (see PrivateTurnInput) starts fresh and leaves no session.
     const privatePrompt = privatePrompts.get(runId) ?? null;
     privatePrompts.delete(runId);
@@ -604,9 +616,10 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       session = null;
       rotated = true;
     }
-    // A session made with another model isn't resumed either: the turn starts fresh,
-    // with the recap. A change of effort never resets a session.
-    if (session && !sessionFitsChoice(companyId, session, choice)) {
+    // A session made with another model, or on another brain (its transcript is in
+    // that login's folder), isn't resumed either: the turn starts fresh, with the
+    // recap. A change of effort never resets a session.
+    if (session && (!sessionFitsChoice(companyId, session, choice) || !sessionOnBrain(session, picked.brain))) {
       await chats.clearSession(companyId, threadId);
       session = null;
       rotated = true;
@@ -620,15 +633,16 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       await finish(runId, { status: "stopped", resultText: "Stopped before it started." });
       return;
     }
-    const notes = style.carriesContext ? await chats.takeNotes(companyId, threadId) : [];
+    // A message that runs once more keeps the notes its first run took.
+    const notes = retry?.notes ?? (style.carriesContext ? await chats.takeNotes(companyId, threadId) : []);
     // Like Hermes: every 10 messages from a person, a reminder to save what's durable.
     const hasMemoryTool = !sandboxed && modeFor(cfg, TETHR_TOOLS_LABEL) !== "off" && (!member || member.connectors.includes(TETHR_TOOLS_LABEL));
     const canRecall = hasMemoryTool && hermesMemory;
-    if (style.carriesContext && hasMemoryTool && row.sourceKey === null && (await personTurns(threadId)) % MEMORY_NUDGE_EVERY === 0) {
+    if (!retry && style.carriesContext && hasMemoryTool && row.sourceKey === null && (await personTurns(threadId)) % MEMORY_NUDGE_EVERY === 0) {
       notes.push(MEMORY_NUDGE);
     }
     const context = maybeFresh && style.carriesContext ? await legacyContext(companyId, threadId, runId) : "";
-    if (context && memoryEmpty && hasMemoryTool && row.sourceKey === null && (await personTurns(threadId)) >= CATCHUP_MIN_TURNS) {
+    if (!retry && context && memoryEmpty && hasMemoryTool && row.sourceKey === null && (await personTurns(threadId)) >= CATCHUP_MIN_TURNS) {
       notes.push(canRecall ? MEMORY_CATCHUP : MEMORY_CATCHUP_NO_RECALL);
     }
     const ask = study?.prompt ?? privatePrompt ?? row.requestText;
@@ -746,6 +760,11 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           graceSec: 10,
           paperclipRuntimeSkills: [{ key: "tethr", runtimeName: "tethr", source: skillDir, required: true }],
           env: {
+            // Phase 32: every server secret blanked, and this turn's brain's own way in
+            // (brains.ts turnEnv). On this Mac's login that is the CLI's own sign-in, with
+            // the ANTHROPIC_API_KEY left in the instance .env for the old API backend
+            // blanked: an empty value makes the CLI ignore it (TETHR_ASSISTANT_BILLING=api opts out).
+            ...picked.env,
             TETHR_HOOK_TOKEN: token,
             TETHR_HOOK_URL: selfApiUrl(),
             // Wait for the claude.ai connectors to connect before the prompt is processed.
@@ -753,10 +772,6 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
             // the model their tools were "removed", and it reports the connector as down
             // (spike finding, tasks/phase-18-0-spike.md). Costs ~2s of startup per turn.
             MCP_CONNECTION_NONBLOCKING: "false",
-            // Bill the chat to Mark's Claude subscription (the CLI's own login), not an
-            // ANTHROPIC_API_KEY left in the instance .env for the old API backend. An empty
-            // value makes the CLI ignore it. Opt out with TETHR_ASSISTANT_BILLING=api.
-            ...(process.env.TETHR_ASSISTANT_BILLING === "api" ? {} : { ANTHROPIC_API_KEY: "" }),
           },
           extraArgs: [
             ...style.extraArgs,
@@ -787,25 +802,35 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     }
 
     const stopped = state.stopped.delete(runId);
-    const text = turn.text || result?.summary || "";
+    const said = turn.text || result?.summary || "";
+    const ranMeta = buildRunMeta({ choice, job, turn, reported: result });
+    const badExit = !!result && (result.exitCode ?? 0) !== 0 && !said;
+    const ranBadly = !!crash || (!!result && (!!result.timedOut || !!result.errorMessage || turn.resultIsError || badExit));
+    // Phase 32: what a turn on the company key cost, a usage limit (the brain goes on
+    // hold), a sign-in that expired. A person's message that hit a limit before it did
+    // anything runs once more on the next brain, when the team chose "switch".
+    const ran = { picked, actorId: actor.id, result, crash, text: said, events: turn.limitEvents, hadSteps: turn.hops.length > 0, wroteNothing: ranMeta.tokens.output === 0, stopped, failed: ranBadly };
+    const ended = await turnEnded(db, { companyId, threadId, job, choice, row, agent: member, ...ran, retried: !!retry, apiUsd: ranMeta.apiUsd });
+    if (ended.rerunOn) {
+      await finish(runId, { resultText: "", hops: [] });
+      return prepareAndRun(runId, row, router, member, started, { brain: ended.rerunOn, notes });
+    }
+    const text = ended.text ?? said;
     let status: "done" | "failed" | "stopped" = "done";
     let error: string | null = null;
     if (stopped) {
       status = "stopped";
+    } else if (ended.error) {
+      status = "failed";
+      error = ended.error;
     } else if (crash) {
       status = "failed";
       error = crash;
-    } else if (result) {
-      const badExit = (result.exitCode ?? 0) !== 0 && !text;
-      if (result.timedOut || result.errorMessage || turn.resultIsError || badExit) {
-        status = "failed";
-        error =
-          result.errorCode === "claude_auth_required"
-            ? "Claude needs you to log in again: open Terminal and run `claude login`."
-            : result.timedOut
-              ? `This took longer than ${Math.round(limits.timeoutSec / 60)} minutes and was stopped.`
-              : result.errorMessage || turn.resultText || "Claude stopped with an error.";
-      }
+    } else if (result && ranBadly) {
+      status = "failed";
+      error = result.timedOut
+        ? `This took longer than ${Math.round(limits.timeoutSec / 60)} minutes and was stopped.`
+        : result.errorMessage || turn.resultText || "Claude stopped with an error.";
     }
     for (const hop of turn.hops) if (hop.status === "running") hop.status = status === "done" ? "ok" : "failed";
 
@@ -816,7 +841,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       error,
       llmProvider: `claude-code:${result?.model ?? choice.model}`,
       durationMs: Date.now() - started,
-      runMeta: { ...buildRunMeta({ choice, job, turn, reported: result }), ...(sender ? { from: { memberId: sender.id, name: sender.name } } : {}) },
+      runMeta: { ...ranMeta, ...(sender ? { from: { memberId: sender.id, name: sender.name } } : {}), ...ended.meta },
     });
 
     // Session bookkeeping (a private turn keeps none).
@@ -833,6 +858,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           contextTokens: turn.contextTokens ?? session?.contextTokens ?? 0,
           instructions,
           model: choice.model,
+          brain: brainKey(picked.brain),
         });
       }
     }
@@ -840,7 +866,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     // Phase 25: the finished turn goes into Hermes, so recall can find it later.
     if (style.savesSession && status === "done") indexTurnSoon(db, runId, companyId);
 
-    // Spend: subscription turns record tokens at 0¢; API-key turns record their cost.
+    // Spend: subscription turns record tokens at 0¢; a turn on the company key records
+    // its real cost (brains.ts), so the budgets tethr already has bind.
     if (result?.usage) {
       const subscription = String(result.billingType ?? "").startsWith("subscription");
       await costService(db)
@@ -849,15 +876,16 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           agentId: actor.id,
           provider: result.provider ?? "anthropic",
           biller: result.biller ?? "anthropic",
-          billingType: result.billingType ?? "unknown",
+          billingType: ended.cost?.billingType ?? result.billingType ?? "unknown",
           model: result.model ?? choice.model,
           inputTokens: result.usage.inputTokens,
           cachedInputTokens: result.usage.cachedInputTokens ?? 0,
           outputTokens: result.usage.outputTokens,
-          costCents: subscription ? 0 : Math.round((result.costUsd ?? 0) * 100),
+          costCents: ended.cost?.costCents ?? (subscription ? 0 : Math.round((result.costUsd ?? 0) * 100)),
           occurredAt: new Date(),
         })
         .catch(() => {});
+      if (ended.cost) void keyTurnRecorded(db, companyId);
     }
     await logActivity(db, {
       companyId,
@@ -875,7 +903,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     // approval follow-up always says how it went.
     const firstLine = row.requestText.split("\n")[0]!.trim();
     const approved = /^Approved:\s*/i.test(firstLine);
-    const worthReporting = approved || hasReportHeading(text) || status !== "done";
+    // A usage limit isn't the agent's failure: its work waits, and the admins heard once.
+    const worthReporting = !ended.limited && (approved || hasReportHeading(text) || status !== "done");
     if (member && row.sourceKey === "chat-system" && !state.taskTurns.has(runId) && status !== "stopped" && worthReporting) {
       const { deliverAgentReport } = await import("../team-report.js");
       // A lead woken by a sub-agent's report has an update for tethr, not a finished task.

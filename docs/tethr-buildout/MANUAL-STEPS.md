@@ -335,6 +335,53 @@ disk until you name a folder that syncs somewhere else.
 If the card says the folder isn't there, the sync app isn't running or the path is wrong; tethr never
 creates that folder itself.
 
+### C6i · Brains for a team: a company key, each person's own Claude login (phase 32) — yours alone
+
+Nothing here is needed while you are the only one using tethr: with no company key and no added
+login, everything runs on this Mac's Claude login exactly as before. Do these when the company's
+work should stop running on one person's subscription, or when a teammate should chat on their own.
+None of it was run against real accounts when it was built (a build never runs Claude or signs in):
+the first time through is the real check, so do step 1 with a small limit and watch one turn.
+
+1. **Make a Console workspace and a key with a spend limit** (~10 min). console.anthropic.com →
+   your organization → Workspaces → new workspace "tethr" → set a monthly spend limit there (start
+   at the same figure as tethr's own limit, $300) → API keys → create one in that workspace. The
+   Console's limit is the backstop; tethr's own limit (step 3) stops turns before it.
+2. **Give tethr the key.** Environment page → add `TETHR_COMPANY_API_KEY` with the key. It works at
+   once, no restart. (`ANTHROPIC_API_KEY` is the old engine's and is never used by the chat.)
+3. **Put work on it.** Integrations → Accounts and usage: the company key now shows this month
+   against its limit; set the Monthly limit. Then, under "Where tethr thinks", open a row (Agents,
+   Scheduled work, Quick checks, Sage's three) → Runs on → The company key. Move one kind first.
+   - An agent that uses a personal connector (Stripe, Gmail, Calendar from someone's Claude account)
+     stays on a login: the row says which ones and why. They move once that connection is the
+     company's own (Phase 33).
+   - On the key, the claude.ai connectors don't load at all. Scheduled work that reads Stripe or
+     PostHog through them (the Friday scorecard) should stay on a login until then.
+4. **Each teammate's own login** (~5 min each, at the Mac tethr runs on). The teammate (or you, for
+   them) opens Integrations → Accounts and usage → Add a login (a member sees "Link your Claude
+   login") → gives it a name (an admin also picks whose it is) → tethr shows one command:
+   `CLAUDE_CONFIG_DIR="<a folder tethr made>" claude auth login`. Run it in a terminal on that Mac
+   (the desktop app's terminal works), sign in as that person in the browser that opens, then press
+   Check. tethr never sees the password. Their chats run on it from the next message.
+5. **Reconnect connectors under a new login.** Connectors belong to a Claude account. For each new
+   login: claude.ai, signed in as that account → Settings → Connectors → connect the ones that
+   person's chats should reach. Until then the Connections list in tethr shows "hasn't seen it
+   answer yet" for them on that login's turns.
+6. **Decide what happens when one runs out.** Accounts and usage → "When one runs out": Ask me (a
+   card with what ran out and a Switch button; the default) or Switch to the next. To let people's
+   chats fall back to the company key, tick "People's chats may fall back to it" and set each
+   person's monthly share.
+7. **Ask Anthropic sales** to confirm, in writing, that each teammate signing in to the unmodified
+   Claude Code with their own seat, driven by an internal tool on a company computer, is covered by
+   your plan's terms; and whether agents working around the clock belong on the API key (the plan
+   here assumes yes). Yours to send; the wording of the terms is in
+   `tasks/enhancement-2026-11-12.md`, Finding 2.
+
+If something looks wrong: a turn's "ran on" line and the Accounts card say which login or key each
+turn used; removing `TETHR_COMPANY_API_KEY` puts everything that ran on the key back on this Mac's
+login at once; "Forget" on a login only removes it from tethr (the card shows the command that
+signs its folder out).
+
 ### C7 · Deferred (no action needed now)
 
 - **Ads pair (Tailwind/Ledger):** excluded until Google Ads MCP auth + Chrome-action layer works

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { StatusDot } from "@/components/tethr/primitives";
+import { CopyLine } from "@/components/tethr/CopyLine";
 import { tethrApi, tethrKeys, type TethrConnectorMode } from "@/api/tethr";
 import { ApiError } from "@/api/client";
 import type { CheckFix, EnvField } from "./fixes";
@@ -45,11 +46,42 @@ export function FixPanel({
       {fix.kind === "env" ? <EnvFix fields={fix.fields} restart={!!fix.restart} companyId={companyId} onFixed={onFixed} /> : null}
       {fix.kind === "connector" ? <ConnectorFix connector={fix.connector} companyId={companyId} onFixed={onFixed} /> : null}
       {fix.kind === "slack-id" ? <SlackIdFix companyId={companyId} onFixed={onFixed} /> : null}
+      {fix.kind === "claude" ? <ClaudeFix command={fix.command} companyId={companyId} onFixed={onFixed} /> : null}
       {fix.kind === "step" && goTo ? (
         <button type="button" onClick={() => goTo(fix.step)} className={GLASS_BUTTON}>
           Go to that step
         </button>
       ) : null}
+    </div>
+  );
+}
+
+/** This computer's Claude sign-in: the command to run, and Check (tethr asks Claude; it never reads a sign-in itself). */
+function ClaudeFix({ command, companyId, onFixed }: { command: string; companyId: string; onFixed?: () => void }) {
+  const refresh = useRefreshSetup(companyId);
+  const check = useMutation({
+    mutationFn: () => tethrApi.checkLogin(companyId, "mac"),
+    onSuccess: () => {
+      refresh();
+      onFixed?.();
+    },
+  });
+  const status = check.data?.login.status ?? null;
+  return (
+    <div className="space-y-2.5">
+      <CopyLine text={command} />
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => check.mutate()} disabled={check.isPending} className={PRIMARY_BUTTON}>
+          {check.isPending ? "Checking…" : "Check"}
+        </button>
+        {check.data && !check.isPending ? (
+          <span className="flex items-center gap-2 text-[12.5px]">
+            <StatusDot tone={status?.signedIn ? "ok" : "warn"} />
+            {status?.signedIn ? `Signed in${status.email ? ` as ${status.email}` : ""}.` : (status?.error ?? "Not signed in yet.")}
+          </span>
+        ) : null}
+      </div>
+      <ErrorLine error={check.error} />
     </div>
   );
 }

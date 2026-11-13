@@ -4,6 +4,7 @@ import { jevHealthText, type JevHealth } from "./jev.js";
 import { mirrorDir } from "./mirror.js";
 import { slackConfigured } from "./slack.js";
 import { googleAdsConfigured } from "./tools/google-ads.js";
+import { companyKey, listLogins, signInCommand, type Login } from "./assistant/logins.js";
 
 // What tethr is connected to, in one place (phase 27). Three readers:
 // - Setup → Connections lists the checks (connectionChecks);
@@ -27,6 +28,7 @@ export function connectionChecks(companyId: string, adminSlackId: string | null,
   const mode = (label: string) => modeFor(cfg, label);
   const listening = slackConfigured() && !!process.env.SLACK_APP_TOKEN?.trim();
   return [
+    claudeCheck(listLogins(companyId), !!companyKey()),
     { key: "stripe", label: "Stripe (revenue and new customers)", ok: mode("Stripe") !== "off", detail: `Mode: ${mode("Stripe")}`, href: "/tethr-settings" },
     { key: "posthog", label: "PostHog (traffic and conversion)", ok: mode("PostHog") !== "off", detail: `Mode: ${mode("PostHog")}`, href: "/tethr-settings" },
     { key: "google_ads", label: "Google Ads (spend and keyword volumes)", ok: googleAdsConfigured(), detail: googleAdsConfigured() ? "Connected" : "Add the GOOGLE_ADS_* settings", href: "/environment" },
@@ -54,6 +56,24 @@ export function connectionChecks(companyId: string, adminSlackId: string | null,
     { key: "jev", label: "Jev (fast decisions and list scoring)", ok: jev === "ok", detail: jevHealthText(jev), href: "/environment", optional: true },
     { key: "drive", label: "Google Drive folder (00 Tethr)", ok: !!mirrorDir(), detail: mirrorDir() ?? "Not found", href: "/drive" },
   ];
+}
+
+/**
+ * "Claude is signed in" (phase 32): tethr thinks on a Claude login or on the
+ * company key. From what each login said the last time it was checked; tethr
+ * never reads a sign-in itself.
+ */
+export function claudeCheck(logins: Login[], keySet: boolean): ConnectionCheck {
+  const base = { key: "claude", label: "Claude is signed in (what tethr thinks on)", href: "/tethr-settings" };
+  const signedIn = logins.find((l) => l.status?.signedIn);
+  if (signedIn?.status) {
+    const who = [signedIn.status.email, signedIn.status.plan ? `${signedIn.status.plan} plan` : null].filter(Boolean).join(", ");
+    return { ...base, ok: true, detail: `${signedIn.label}${who ? `: ${who}` : ""}${keySet ? ". The company key is set too" : ""}` };
+  }
+  if (keySet) return { ...base, ok: true, detail: "The company key is set" };
+  const mac = logins[0];
+  if (!mac?.status) return { ...base, ok: false, detail: "Not checked yet. Press Check" };
+  return { ...base, ok: false, detail: mac.status.error ?? `Not signed in. In a terminal on this computer, run: ${signInCommand(mac)}` };
 }
 
 // ---- what a job can depend on -----------------------------------------------------

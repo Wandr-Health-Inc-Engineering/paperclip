@@ -12,6 +12,7 @@ import { setSkillArea } from "../growth-map/store.js";
 import { deleteSkill, saveSkill, viewSkill } from "../hermes/memory-layer.js";
 import { injectionReason, needsPersonReason } from "../screen.js";
 import { isAgentsPaused } from "../throttle.js";
+import { workHold } from "../assistant/brains.js";
 import { DAY, MINUTE } from "../time.js";
 import type { TeamAgent } from "../team.js";
 import { areaName } from "./lessons.js";
@@ -120,6 +121,9 @@ export async function startStudy(db: Db, companyId: string, input: StartInput, d
   const sage = await activeLearner(db, companyId);
   if (!sage) throw new StudyError("Sage is off or paused. Switch it on in Integrations → Learning.");
   if (isAgentsPaused(companyId)) throw new StudyError("Agents are paused (the usage throttle), so Sage can't study now.");
+  // Phase 32: a study isn't started while the brain it would plan on is out of usage.
+  const out = await workHold(db, companyId, { job: "study_plan", now });
+  if (out) throw new StudyError(`${out.message} Sage can't study until then.`);
   const review = input.kind === "review";
   // A fit (matching skills to agents) is upkeep like a tidy.
   const fit = input.kind === "fit";
@@ -419,12 +423,13 @@ async function step(
   context: Record<string, string> = {},
 ): Promise<{ stopped: boolean; reason: string | null }> {
   const { getAssistantRunner } = await import("../assistant/runner.js");
-  const { waitForTurn, wasSkippedByThrottle } = await import("../assistant/turns.js");
+  const { heldByLimit, waitForTurn, wasSkippedByThrottle } = await import("../assistant/turns.js");
   const summary = room === "plan" ? "Sage: planning a study" : room === "research" ? "Sage: researching" : "Sage: comparing and saving skills";
   const { routeRunId } = await getAssistantRunner(db).sendStudyTurn({ companyId, threadId: sage.threadId, room, depth, studyId: id, summary, prompt, context });
   await updateStudy(companyId, id, (s) => ({ ...s, runs: { ...s.runs, [room]: routeRunId } }));
   const { row, timedOut } = await waitForTurn(db, routeRunId, { waitMs });
   if (wasSkippedByThrottle(row)) return { stopped: true, reason: "Agents were paused." };
+  if (heldByLimit(row)) return { stopped: true, reason: oneLine(row?.error ?? "Claude's usage limit ran out.", 300) };
   if (row?.status === "stopped") return { stopped: true, reason: timedOut ? `The ${room} step ran past its time and was stopped.` : "Stopped." };
   if (row?.status === "failed") return { stopped: false, reason: oneLine(row.error ?? `The ${room} step failed.`, 300) };
   return { stopped: false, reason: null };
