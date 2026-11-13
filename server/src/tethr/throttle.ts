@@ -1,7 +1,4 @@
-import fs from "node:fs";
-import fsp from "node:fs/promises";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
+import { clearStoreLoss, editStore, lostFor, readStore, storeRef } from "./store-file.js";
 
 // A global per-company "agents paused" switch — the usage throttle. When paused,
 // every heartbeat and every routed request (Console / Slack / CLI / API) skips
@@ -12,6 +9,9 @@ import { resolvePaperclipInstanceRoot } from "../home-paths.js";
 // Stored as human-owned local config in the instance dir (same pattern as the
 // overseer roster / drive mounts), so it survives restarts and no agent can flip
 // it. Read is sync + cheap (tiny file), so the hot-path checks stay fast.
+//
+// Fails safe (phase 34): if the file can't be read and nothing restores it, the
+// switch reads as PAUSED until a person resumes.
 
 export interface ThrottleState {
   paused: boolean;
@@ -22,38 +22,24 @@ export interface ThrottleState {
   by?: string;
 }
 
-interface ThrottleFile {
-  [companyId: string]: ThrottleState;
-}
+export const THROTTLE_STORE = storeRef("TETHR_PAUSED_FILE", "tethr-paused.json");
 
-function configPath(): string {
-  if (process.env.TETHR_PAUSED_FILE) return process.env.TETHR_PAUSED_FILE;
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-paused.json");
-}
+/** Shown while the switch's own record is lost. */
+export const PAUSE_UNKNOWN_REASON = "tethr couldn't read its pause setting, so it paused to be safe. Resume to carry on.";
 
-function readFile(): ThrottleFile {
-  try {
-    const raw = fs.readFileSync(configPath(), "utf8");
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as ThrottleFile) : {};
-  } catch {
-    return {};
-  }
-}
-
-async function writeFile(data: ThrottleFile): Promise<void> {
-  const file = configPath();
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  await fsp.writeFile(file, JSON.stringify(data, null, 2), "utf8");
+function readFile(): Record<string, ThrottleState> {
+  return readStore<ThrottleState>(THROTTLE_STORE);
 }
 
 /** Fast hot-path check used by routing + the heartbeat adapter. */
 export function isAgentsPaused(companyId: string): boolean {
-  return readFile()[companyId]?.paused === true;
+  return lostFor(THROTTLE_STORE, companyId) !== null || readFile()[companyId]?.paused === true;
 }
 
 /** Full state for the UI / status. */
 export function getThrottleState(companyId: string): ThrottleState {
+  const loss = lostFor(THROTTLE_STORE, companyId);
+  if (loss) return { paused: true, reason: PAUSE_UNKNOWN_REASON, at: loss.at };
   return readFile()[companyId] ?? { paused: false };
 }
 
@@ -63,15 +49,18 @@ export async function setThrottle(
   paused: boolean,
   opts: { reason?: string; by?: string } = {},
 ): Promise<ThrottleState> {
-  const data = readFile();
   const state: ThrottleState = {
     paused,
     reason: opts.reason,
     at: new Date().toISOString(),
     by: opts.by,
   };
-  data[companyId] = state;
-  await writeFile(data);
+  await editStore<ThrottleState, void>(THROTTLE_STORE, (data) => {
+    data[companyId] = state;
+    return { value: undefined, changed: true };
+  });
+  // Someone set the switch on purpose: the safe "paused" stand-in ends here.
+  clearStoreLoss(THROTTLE_STORE, companyId);
   return state;
 }
 

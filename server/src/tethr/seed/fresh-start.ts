@@ -1,11 +1,9 @@
-import fs from "node:fs";
-import path from "node:path";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, routines, routineTriggers, tethrAgentProfiles } from "@paperclipai/db";
-import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
 import { logger } from "../../middleware/logger.js";
-import { serialize, writeAtomic } from "../atomic.js";
+import { serialize } from "../atomic.js";
+import { readStore, storePath, storeRef, writeStore } from "../store-file.js";
 import { GROWTH_WORKFLOWS } from "./growth-workflows.js";
 
 // Phase 18 — the fresh start (Mark's call, 2026-11-07). Tethr becomes a
@@ -89,25 +87,18 @@ interface ArchiveFile {
   [companyId: string]: ArchiveRecord;
 }
 
-function archivePath(): string {
-  if (process.env.TETHR_ARCHIVE_FILE) return process.env.TETHR_ARCHIVE_FILE;
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-archive.json");
-}
+export const ARCHIVE_STORE = storeRef("TETHR_ARCHIVE_FILE", "tethr-archive.json");
+const archivePath = () => storePath(ARCHIVE_STORE);
 
 function readArchiveFile(): ArchiveFile {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(archivePath(), "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as ArchiveFile) : {};
-  } catch {
-    return {};
-  }
+  return readStore<ArchiveRecord>(ARCHIVE_STORE);
 }
 
-/** Atomic write (temp file + rename): a crash mid-write never leaves a
- * truncated file that reads back as "never archived". Callers hold the file's
+/** Atomic write (temp file + rename), mirrored: a crash mid-write never leaves
+ * a truncated file that reads back as "never archived". Callers hold the file's
  * serialize() queue around their read-modify-write. */
 async function writeArchiveFile(data: ArchiveFile): Promise<void> {
-  await writeAtomic(archivePath(), JSON.stringify(data, null, 2));
+  await writeStore(ARCHIVE_STORE, data);
 }
 
 /** The stash for one company, or null if the fresh start never ran there. */

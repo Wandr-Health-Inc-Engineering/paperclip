@@ -1,9 +1,6 @@
-import fs from "node:fs";
-import path from "node:path";
 import type { Db } from "@paperclipai/db";
 import { companies } from "@paperclipai/db";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
-import { serialize, writeAtomic } from "./atomic.js";
+import { editStore, readStore, storeRef } from "./store-file.js";
 import { logFailure } from "./best-effort.js";
 import * as chats from "./chats.js";
 import { getIntegrations, type TeamAutonomy } from "./integrations.js";
@@ -50,17 +47,10 @@ type BrainFile = Record<string, CompanyBrain>;
 
 const EMPTY: CompanyBrain = { pending: [], day: null, selfTurns: 0, lastReviewDay: null };
 
-function filePath(): string {
-  return process.env.TETHR_BRAIN_FILE || path.resolve(resolvePaperclipInstanceRoot(), "tethr-brain.json");
-}
+export const BRAIN_STORE = storeRef("TETHR_BRAIN_FILE", "tethr-brain.json");
 
 function readFile(): BrainFile {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath(), "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as BrainFile) : {};
-  } catch {
-    return {};
-  }
+  return readStore<CompanyBrain>(BRAIN_STORE);
 }
 
 function getBrain(companyId: string): CompanyBrain {
@@ -68,13 +58,10 @@ function getBrain(companyId: string): CompanyBrain {
 }
 
 function updateBrain(companyId: string, change: (b: CompanyBrain) => CompanyBrain): Promise<CompanyBrain> {
-  const file = filePath();
-  return serialize(file, async () => {
-    const data = readFile();
+  return editStore<CompanyBrain, CompanyBrain>(BRAIN_STORE, (data) => {
     const next = change({ ...EMPTY, ...(data[companyId] ?? {}) });
     data[companyId] = next;
-    await writeAtomic(file, JSON.stringify(data, null, 2));
-    return next;
+    return { value: next, changed: true };
   });
 }
 

@@ -70,6 +70,14 @@ export function recentChanges(companyId: string, connector: string, limit = 20):
   return (changeStore.get(companyId).changes ?? []).filter((c) => c.connector === connector).slice(-limit).reverse();
 }
 
+/**
+ * The month's spend count can't be trusted: the log's file couldn't be read and
+ * nothing restored it. Until a person clears that, spending asks (spend/guard.ts).
+ */
+export function spendCountUnknown(companyId: string): boolean {
+  return changeStore.lost(companyId) !== null;
+}
+
 /** What tethr committed through a connector this calendar month (UTC), failed calls left out. */
 export function spentThisMonth(companyId: string, connector: string, now = new Date()): number {
   const month = now.toISOString().slice(0, 7);

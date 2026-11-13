@@ -1,7 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
-import { serialize, writeAtomic } from "./atomic.js";
+import { editStore, readStore, storeRef } from "./store-file.js";
 import type { ConnectorMode } from "./assistant/policy.js";
 import { GOOGLE_ADS_WRITE_TOOLS } from "./native-connectors.js";
 
@@ -121,18 +118,10 @@ interface FileShape {
   [companyId: string]: Partial<IntegrationsConfig>;
 }
 
-function configPath(): string {
-  if (process.env.TETHR_INTEGRATIONS_FILE) return process.env.TETHR_INTEGRATIONS_FILE;
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-integrations.json");
-}
+export const INTEGRATIONS_STORE = storeRef("TETHR_INTEGRATIONS_FILE", "tethr-integrations.json");
 
 function readFile(): FileShape {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(configPath(), "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as FileShape) : {};
-  } catch {
-    return {};
-  }
+  return readStore<Partial<IntegrationsConfig>>(INTEGRATIONS_STORE);
 }
 
 export function getIntegrations(companyId: string): IntegrationsConfig {
@@ -151,11 +140,9 @@ export async function updateIntegrations(
   companyId: string,
   patch: Partial<IntegrationsConfig>,
 ): Promise<IntegrationsConfig> {
-  const file = configPath();
   // Serialized read-modify-write + atomic write: a turn recording discovered
   // tools and a save from the Integrations page never drop each other's change.
-  await serialize(file, async () => {
-    const data = readFile();
+  await editStore<Partial<IntegrationsConfig>, void>(INTEGRATIONS_STORE, (data) => {
     const current = data[companyId] ?? {};
     data[companyId] = {
       ...current,
@@ -165,7 +152,7 @@ export async function updateIntegrations(
       assistant: { ...(current.assistant ?? DEFAULT_INTEGRATIONS.assistant), ...(patch.assistant ?? {}) },
       team: mergeTeam(current.team, patch.team),
     };
-    await writeAtomic(file, JSON.stringify(data, null, 2));
+    return { value: undefined, changed: true };
   });
   return getIntegrations(companyId);
 }

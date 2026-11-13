@@ -1,7 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
-import { serialize, writeAtomic } from "./atomic.js";
+import { editStore, readStore, storeRef } from "./store-file.js";
 import { DAY } from "./time.js";
 
 // How often tethr offers ideas on its own (phase 21). The point is to keep
@@ -104,17 +101,10 @@ export function describeAllowance(allowance: number): string {
 
 // ---- the store (instance dir, one entry per company) ------------------------------
 
-function filePath(): string {
-  return process.env.TETHR_PACE_FILE || path.resolve(resolvePaperclipInstanceRoot(), "tethr-pace.json");
-}
+export const PACE_STORE = storeRef("TETHR_PACE_FILE", "tethr-pace.json");
 
 function readAll(): Record<string, PaceState> {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath(), "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readStore<PaceState>(PACE_STORE);
 }
 
 export function getPace(companyId: string, settings: PaceSettings, now: Date = new Date()): PaceState {
@@ -128,12 +118,9 @@ export async function updatePace(
   change: (s: PaceState) => PaceState,
   now: Date = new Date(),
 ): Promise<PaceState> {
-  const file = filePath();
-  return serialize(file, async () => {
-    const all = readAll();
+  return editStore<PaceState, PaceState>(PACE_STORE, (all) => {
     const next = change(refill(all[companyId] ?? initialPace(settings.level, now), settings, now));
     all[companyId] = next;
-    await writeAtomic(file, JSON.stringify(all, null, 2));
-    return next;
+    return { value: next, changed: true };
   });
 }

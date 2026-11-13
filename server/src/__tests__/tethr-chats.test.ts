@@ -6,6 +6,7 @@ import {
   addSideChat,
   chatTitle,
   isSideChat,
+  isTainted,
   listSideChats,
   mainThreadId,
   dismissedCards,
@@ -80,8 +81,13 @@ describe("tethr chats", () => {
     expect(kept.has(`x${DISMISSED_KEPT + 2}`)).toBe(true);
   });
 
-  it("tolerates a corrupt file", () => {
+  it("never reads an unreadable file as empty: it is kept aside and the taint record fails safe", () => {
     fs.writeFileSync(process.env.TETHR_CHATS_FILE!, "{not json");
     expect(listSideChats(COMPANY)).toEqual([]);
+    const kept = fs.readdirSync(dir).filter((n) => n.startsWith("chats.json.corrupt-"));
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, kept[0]!), "utf8")).toBe("{not json");
+    // The record of which chats read connector data is gone: every chat counts as having read it.
+    expect(isTainted(COMPANY, "any-thread")).toBe(true);
   });
 });

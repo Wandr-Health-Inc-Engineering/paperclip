@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import crypto from "node:crypto";
 import path from "node:path";
 import { logger } from "../middleware/logger.js";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
+import { editStore, readStore, storeRef } from "./store-file.js";
 import { mirrorDir, resolveWithinRoot, sanitizeTitleForFilename } from "./mirror.js";
 import { officeText, type OfficeKind } from "./office-text.js";
 
@@ -250,26 +250,10 @@ interface MountsFile {
   [companyId: string]: DriveMount[];
 }
 
-function mountsConfigPath(): string {
-  // Test override so the suite never writes to the real instance config.
-  if (process.env.TETHR_MOUNTS_FILE) return process.env.TETHR_MOUNTS_FILE;
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-drive-mounts.json");
-}
+export const MOUNTS_STORE = storeRef("TETHR_MOUNTS_FILE", "tethr-drive-mounts.json");
 
-async function readMountsFile(): Promise<MountsFile> {
-  try {
-    const raw = await fsp.readFile(mountsConfigPath(), "utf8");
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as MountsFile) : {};
-  } catch {
-    return {};
-  }
-}
-
-async function writeMountsFile(data: MountsFile): Promise<void> {
-  const p = mountsConfigPath();
-  await fsp.mkdir(path.dirname(p), { recursive: true });
-  await fsp.writeFile(p, JSON.stringify(data, null, 2), "utf8");
+function readMountsFile(): MountsFile {
+  return readStore<DriveMount[]>(MOUNTS_STORE);
 }
 
 /** The Google Drive "My Drive" root that contains 00 Tethr — the boundary every
@@ -280,7 +264,7 @@ export function driveMountRoot(): string | null {
 }
 
 export async function listMounts(companyId: string): Promise<DriveMount[]> {
-  const all = await readMountsFile();
+  const all = readMountsFile();
   // Drop any whose folder has since disappeared (moved/renamed in Drive).
   return (all[companyId] ?? []).filter((m) => {
     try {
@@ -321,30 +305,30 @@ export async function addMount(companyId: string, input: { label?: string; path:
   }
   if (!stat.isDirectory()) return { ok: false, error: "That path isn't a folder." };
 
-  const all = await readMountsFile();
-  const list = all[companyId] ?? [];
-  if (list.some((m) => path.resolve(m.path) === abs)) {
-    return { ok: false, error: "That folder is already added." };
-  }
-  const mount: DriveMount = {
-    id: crypto.randomBytes(6).toString("hex"),
-    label: (input.label?.trim() || path.basename(abs)).slice(0, 80),
-    path: abs,
-  };
-  all[companyId] = [...list, mount];
-  await writeMountsFile(all);
+  const mount = await editStore<DriveMount[], DriveMount | null>(MOUNTS_STORE, (all) => {
+    const list = all[companyId] ?? [];
+    if (list.some((m) => path.resolve(m.path) === abs)) return { value: null, changed: false };
+    const added: DriveMount = {
+      id: crypto.randomBytes(6).toString("hex"),
+      label: (input.label?.trim() || path.basename(abs)).slice(0, 80),
+      path: abs,
+    };
+    all[companyId] = [...list, added];
+    return { value: added, changed: true };
+  });
+  if (!mount) return { ok: false, error: "That folder is already added." };
   logger.info({ companyId, label: mount.label }, "[tethr] added a Drive folder mount");
   return { ok: true, mount };
 }
 
-export async function removeMount(companyId: string, id: string): Promise<boolean> {
-  const all = await readMountsFile();
-  const list = all[companyId] ?? [];
-  const next = list.filter((m) => m.id !== id);
-  if (next.length === list.length) return false;
-  all[companyId] = next;
-  await writeMountsFile(all);
-  return true;
+export function removeMount(companyId: string, id: string): Promise<boolean> {
+  return editStore<DriveMount[], boolean>(MOUNTS_STORE, (all) => {
+    const list = all[companyId] ?? [];
+    const next = list.filter((m) => m.id !== id);
+    if (next.length === list.length) return { value: false, changed: false };
+    all[companyId] = next;
+    return { value: true, changed: true };
+  });
 }
 
 /** Resolve a UI `mount` param to an absolute root dir, or null if unknown.
