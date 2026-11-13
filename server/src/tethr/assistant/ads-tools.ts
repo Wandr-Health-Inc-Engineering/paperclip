@@ -1,6 +1,6 @@
 import { getIntegrations } from "../integrations.js";
 import { GOOGLE_ADS_WRITE_TOOLS } from "../native-connectors.js";
-import { AdsInputError, buildBudget, buildCreateCampaign, companyDomains, DEMOGRAPHICS, parseBudget, parseCampaign, parseChanges, ADS_LIMITS } from "../tools/google-ads-ops.js";
+import { AdsInputError, adsSubjects, buildBudget, buildCreateCampaign, companyDomains, DEMOGRAPHICS, parseBudget, parseCampaign, parseChanges, ADS_LIMITS } from "../tools/google-ads-ops.js";
 import { AdsApiError, adsBackend, campaignState, resolveDemographics } from "../tools/google-ads-write.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
@@ -96,6 +96,9 @@ export const ADS_TOOL_DEFS: McpToolDef[] = [
 
 const idOf = (resource: string | undefined) => resource?.split("/").pop() ?? "?";
 const money = (n: number) => `$${n.toFixed(n % 1 ? 2 : 0)}`;
+const lowerFirst = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+/** How many changes the feed's line names before it says "and N more". */
+const CHANGES_NAMED = 3;
 
 export async function runAdsTool(name: string, args: Record<string, unknown>, ctx: TethrToolContext): Promise<TethrToolResult> {
   const backend = adsBackend();
@@ -114,6 +117,11 @@ export async function runAdsTool(name: string, args: Record<string, unknown>, ct
       return {
         text: `Created campaign "${spec.name}" (id ${campaign}), paused, with a ${money(spec.dailyBudget)}/day budget: ad group ${adGroup} with ${spec.keywords.length} keywords, ${spec.negatives.length} negatives and one ad pointing at ${spec.finalUrl}. Google reviews new ads before they show. It spends nothing until it's turned on (ads_change, enable campaign ${campaign}).`,
         meta: { campaignId: campaign, adGroupId: adGroup },
+        change: {
+          summary: `created the campaign "${spec.name}" (id ${campaign}), paused, with a ${money(spec.dailyBudget)} a day budget`,
+          subject: `campaign:${campaign}`,
+          to: `${money(spec.dailyBudget)} a day, paused`,
+        },
       };
     }
     if (name === "ads_change") {
@@ -123,7 +131,17 @@ export async function runAdsTool(name: string, args: Record<string, unknown>, ct
       if (!operations.length) return { text: `Nothing needed changing in Google Ads:\n${lines}`, meta: { changes: 0 } };
       await backend.mutate(operations);
       const newGroups = changes.some((c) => c.action === "exclude_demographics" && c.campaignId) ? "\nA new ad group starts with everyone included: exclude there too if it should match." : "";
-      return { text: `Done in Google Ads:\n${lines}${newGroups}`, meta: { changes: changes.length } };
+      const named = changes.slice(0, CHANGES_NAMED).map((c) => lowerFirst(c.summary));
+      const subjects = adsSubjects(name, args);
+      return {
+        text: `Done in Google Ads:\n${lines}${newGroups}`,
+        meta: { changes: changes.length },
+        change: {
+          summary: `${named.join("; ")}${changes.length > CHANGES_NAMED ? `; and ${changes.length - CHANGES_NAMED} more` : ""} in Google Ads`,
+          subject: subjects[0],
+          subjects,
+        },
+      };
     }
     if (name === "ads_set_budget") {
       const { campaignId, dailyBudget } = parseBudget(args);
@@ -133,6 +151,13 @@ export async function runAdsTool(name: string, args: Record<string, unknown>, ct
       return {
         text: `Set "${state.name}"'s budget from ${money(state.dailyAmount)} to ${money(dailyBudget)} a day${state.shared ? " (a shared budget: every campaign on it changes too)" : ""}.`,
         meta: { campaignId, from: state.dailyAmount, to: dailyBudget },
+        change: {
+          summary: `set "${state.name}"'s daily budget from ${money(state.dailyAmount)} to ${money(dailyBudget)} in Google Ads`,
+          subject: `campaign:${campaignId}`,
+          subjects: [`campaign:${campaignId}`],
+          from: `${money(state.dailyAmount)} a day`,
+          to: `${money(dailyBudget)} a day`,
+        },
       };
     }
     return { text: `There's no Google Ads tool called ${name}.`, isError: true };

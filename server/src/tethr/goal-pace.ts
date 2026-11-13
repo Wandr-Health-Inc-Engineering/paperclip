@@ -3,6 +3,7 @@ import type { Db, TethrMetricAdjustment, TethrMetricPoint } from "@paperclipai/d
 import { tethrGoalMetrics } from "@paperclipai/db";
 import { logActivity } from "../services/activity-log.js";
 import { logFailure } from "./best-effort.js";
+import type { FeedWho } from "./facts/settings-feed.js";
 import { formatMetricValue, roundForUnit } from "./metric-format.js";
 import { DAY } from "./time.js";
 
@@ -196,7 +197,28 @@ export async function adjustAfterMeasurement(db: Db, companyId: string, row: Met
   await notificationService(db)
     .send({ companyId, kind: "goal", title, body: `Because ${change.why}. Growth pace: ${PACE_LABEL[setup.growthPace]}.`, href: "/growth", agentTag: "@tethr" })
     .catch(logFailure("target adjustment bell", { metricId: row.id }));
+  if (updated) await recordTargetMove(db, companyId, updated, row.target, change.kind, undefined, change.why);
   return updated ?? null;
+}
+
+/**
+ * A goal's target moved: one line in the change feed, so every chat plans
+ * against the new figure (phase 30). tethr's own adjustment used to ring the
+ * bell and tell no chat. Best effort.
+ */
+export async function recordTargetMove(db: Db, companyId: string, metric: MetricRow, from: number, verb: "moved" | "eased" | "raised", who?: FeedWho, why?: string): Promise<void> {
+  const { recordChangeSafely } = await import("./facts/changes.js");
+  const { TETHR } = await import("./facts/who.js");
+  const [was, now] = [formatMetricValue(from, metric.unit), formatMetricValue(metric.target, metric.unit)];
+  await recordChangeSafely(db, companyId, {
+    ...(who ?? { by: TETHR, how: "auto" as const }),
+    kind: "goal",
+    subject: metric.name,
+    from: was,
+    to: now,
+    summary: `${verb} the target for "${metric.name}" from ${was} to ${now}${why ? `, because ${why}` : ""}`,
+    meta: { metricId: metric.id },
+  });
 }
 
 /** Record a measurement, then review the metric's target: it may move (see

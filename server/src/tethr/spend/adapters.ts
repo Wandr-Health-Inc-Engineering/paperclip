@@ -20,6 +20,17 @@ export interface SpendAdapter {
   plannedMonthly(): Promise<{ amount: number; currency: string }>;
   /** What one call (a tool name on this connector, and its input) would change. */
   assess(companyId: string, tool: string, input: Record<string, unknown>): Promise<SpendAssessment>;
+  /** What a call touches in the account ("campaign:222"), so a change to something another actor changed last can ask (facts/holds.ts). */
+  subjects?(tool: string, input: Record<string, unknown>): string[];
+  /** The account now, for the "Right now" section (facts/live.ts). */
+  snapshot?(): Promise<AccountSnapshot>;
+}
+
+export interface AccountSnapshot {
+  currency: string;
+  /** Live campaigns with what each may spend a day. */
+  campaigns: Array<{ id: string; name: string; dailyAmount: number; shared: boolean }>;
+  plannedMonthly: number;
 }
 
 const registry = new Map<string, SpendAdapter>([[googleAdsAdapter.connector, googleAdsAdapter]]);

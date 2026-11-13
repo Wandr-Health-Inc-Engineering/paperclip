@@ -195,6 +195,9 @@ const CONNECTOR_RULES: Record<string, Rule[]> = {
     // the answer comes back as their own message.
     // delete_files only stages a card (destructive: always a person's yes).
     [/^(ask|need_connection|delete_files|checklist)$/, "draft"],
+    // Phase 30: an approved budget and a person's decision live in Tethr. set_budget
+    // itself makes the approval card for a raise; record_decision only notes what was said.
+    [/^(set_budget|record_decision)$/, "draft"],
     [/.*/, "blocked"],
   ],
 };
@@ -372,6 +375,8 @@ function summarize(connector: string, name: string, input: Record<string, unknow
     return `Changing Google Ads: ${what.join(", ")}${changes.length > 3 ? ` and ${changes.length - 3} more` : ""}`;
   }
   if (connector === "Tethr tools" && name === "ask") return `Asking you${typeof input.question === "string" ? `: “${input.question.slice(0, 80)}”` : ""}`;
+  if (connector === "Tethr tools" && name === "set_budget") return `Setting the approved budget${typeof input.connection === "string" ? ` for ${input.connection.slice(0, 40)}` : ""}`;
+  if (connector === "Tethr tools" && name === "record_decision") return `Recording a decision${typeof input.what === "string" ? `: “${input.what.slice(0, 60)}”` : ""}`;
   if (connector === "Tethr tools" && name === "propose_lesson") return `Proposing a lesson${typeof input.lesson === "string" ? `: “${input.lesson.slice(0, 60)}”` : ""}`;
   if (connector === "Tethr tools" && name === "study") return `Queueing a topic to study${typeof input.topic === "string" ? `: “${input.topic.slice(0, 60)}”` : ""}`;
   if (connector === "Tethr tools" && name === "lessons_due") return "Reading the lessons due for review";
@@ -657,6 +662,8 @@ export function decide(
     withinCap?: boolean;
     /** money: a line for the card when it asks ("Planned $410 a month after this; the cap is $500"). */
     spendNote?: string | null;
+    /** Why this call can't run on its own whatever the settings (facts/holds.ts): someone else owns the account, or changed this last. */
+    held?: string | null;
   },
 ): Decision {
   switch (c.cls) {
@@ -686,18 +693,20 @@ export function decide(
   if (c.cls === "read") return { action: "allow" };
   if (mode === "read") return { action: "deny", reason: `Tethr approval gate: ${label} is read-only in Tethr, so this was not done — ${c.summary}.` };
   if (c.cls === "draft") return { action: "allow" };
-  if (mode === "auto" && runsOnItsOwn(c, opts.autonomy, opts.withinCap === true)) return { action: "allow", note: "auto" };
+  if (mode === "auto" && !opts.held && runsOnItsOwn(c, opts.autonomy, opts.withinCap === true)) return { action: "allow", note: "auto" };
   if (c.opaque) return { action: "deny", reason: `Tethr approval gate: blocked — ${c.opaque}.` };
-  const why =
+  const kindWhy =
     c.cls === "money"
-      ? ` (spends money${opts.spendNote ? `; ${opts.spendNote}` : ""})`
+      ? `spends money${opts.spendNote ? `; ${opts.spendNote}` : ""}`
       : c.cls === "public"
-        ? " (goes outside the company)"
+        ? "goes outside the company"
         : c.cls === "medical"
-          ? " (mentions medical details)"
+          ? "mentions medical details"
           : c.cls === "destructive"
-            ? " (deletes or overwrites)"
+            ? "deletes or overwrites"
             : "";
+  const reasons = [kindWhy, opts.held ?? ""].filter(Boolean);
+  const why = reasons.length ? ` (${reasons.join("; ")})` : "";
   return { action: "ask", reason: `Tethr approval gate: waiting for approval in tethr${why} — ${c.summary}.` };
 }
 

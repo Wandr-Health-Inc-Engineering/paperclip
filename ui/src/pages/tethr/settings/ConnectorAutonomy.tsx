@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { formatRelative } from "@/components/tethr/primitives";
 import { tethrApi, tethrKeys, type TethrConnectorAutonomy, type TethrIntegrationConnector } from "@/api/tethr";
-import { autonomySummary, spendLine } from "@/lib/tethr-autonomy";
+import { autonomySummary, noBudgetNote, ownerLine, spendLine } from "@/lib/tethr-autonomy";
 import { cn } from "@/lib/utils";
 import { AutonomyKinds } from "./AutonomyKinds";
 
@@ -31,6 +31,10 @@ export function ConnectorAutonomy({
     enabled: open,
   });
   const auto = connector.mode === "auto";
+  const spends = connector.kinds.includes("spend");
+  // Beside the cap field while there's no approved budget; otherwise with the activity below.
+  const budgetNote = spends ? noBudgetNote(activity) : null;
+  const owner = ownerLine(connector.label, connector.owner);
 
   return (
     <div className="rounded-[10px] bg-[var(--tethr-frost)] shadow-[inset_0_0_0_1px_var(--tethr-rim)]">
@@ -44,12 +48,13 @@ export function ConnectorAutonomy({
         <div className="border-t border-[var(--tethr-rim)] px-3 pb-3">
           {auto ? (
             <>
-              <AutonomyKinds label={connector.label} kinds={connector.kinds} readsAccount={connector.readsAccount} autonomy={autonomy} onSave={onSave} />
+              <AutonomyKinds label={connector.label} kinds={connector.kinds} readsAccount={connector.readsAccount} autonomy={autonomy} onSave={onSave} budgetNote={budgetNote} />
               <p className="border-t border-[var(--tethr-rim)] pt-2.5 text-[11.5px] tethr-text-3">Anything medical always asks. Read only stops every change at once.</p>
             </>
           ) : null}
           <div className={cn("space-y-1.5", auto && "mt-3 border-t border-[var(--tethr-rim)] pt-3")}>
-            {activity && connector.kinds.includes("spend") ? <p className="text-[12px] text-muted-foreground">{spendLine(activity)}</p> : null}
+            {activity && spends && !(auto && budgetNote) ? <p className="text-[12px] text-muted-foreground">{spendLine(activity)}</p> : null}
+            {owner ? <p className="text-[12px] text-muted-foreground">{owner}</p> : null}
             <p className="tethr-eyebrow pt-0.5">recent changes</p>
             {!activity ? (
               <p className="text-[12px] tethr-text-3">Loading…</p>

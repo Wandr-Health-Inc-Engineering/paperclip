@@ -23,6 +23,10 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // Phase 27: team agents made before icons followed the job.
   const { healTeamIcons } = await import("./team.js");
   await healTeamIcons(db).catch(() => 0);
+  // Phase 30: a spending cap a person set in one agent's own settings becomes its
+  // connection's one approved budget (the lowest, so nobody may spend more than before).
+  const { healBudgets } = await import("./facts/budget.js");
+  await healBudgets(db).catch(() => 0);
   // The learner's rebuild (2026-11-10): an older @sage gets its new mission and
   // pace; a study a restart cut short is closed.
   const { healLearner } = await import("./learn/learner.js");

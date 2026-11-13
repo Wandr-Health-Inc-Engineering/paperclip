@@ -72,6 +72,7 @@ export function AutonomyKinds({
   autonomy,
   onSave,
   disabled,
+  budgetNote,
 }: {
   /** The connector's name, for labels. */
   label: string;
@@ -80,6 +81,8 @@ export function AutonomyKinds({
   autonomy: TethrConnectorAutonomy;
   onSave: (autonomy: TethrConnectorAutonomy) => void;
   disabled?: boolean;
+  /** Shown by the cap field while no budget is approved ("No approved budget. The account is planned at $912 a month."). */
+  budgetNote?: string | null;
 }) {
   const [cap, setCap] = useState(autonomy.spend.monthlyCapUsd === null ? "" : String(autonomy.spend.monthlyCapUsd));
   useEffect(() => setCap(autonomy.spend.monthlyCapUsd === null ? "" : String(autonomy.spend.monthlyCapUsd)), [autonomy.spend.monthlyCapUsd]);
@@ -98,11 +101,12 @@ export function AutonomyKinds({
           title="Spending money"
           help={
             readsAccount
-              ? "Budgets, turning things on, purchases. The cap is checked against what the account plans to spend."
-              : "Purchases and payments. The cap counts what tethr's own calls commit; a call with no amount always asks."
+              ? "Budgets, turning things on, purchases. The cap is the approved monthly budget, checked against what the account plans to spend. One budget holds tethr and every agent that uses it."
+              : "Purchases and payments. The cap is the approved monthly budget for tethr and every agent that uses it; it counts what their calls commit, and a call with no amount always asks."
           }
         >
           <div className="flex flex-wrap items-center gap-2">
+            {budgetNote ? <p className="basis-full text-[12px] text-muted-foreground">{budgetNote}</p> : null}
             <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
               <span>Cap</span>
               <span className="tethr-inset flex h-7 items-center px-2">

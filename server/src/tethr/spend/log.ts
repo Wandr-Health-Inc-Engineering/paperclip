@@ -5,7 +5,9 @@ import { companyStore } from "../company-store.js";
 // automatic action is recorded"). Kept per company in the instance dir
 // (tethr-connector-changes.json). Two uses: the change list on the
 // Integrations page, and the month's spending for a connector tethr can't read
-// an account for (spend/guard.ts).
+// an account for (spend/guard.ts). It holds a call from the moment the gate
+// lets it through; once the call is known to have worked it also goes into the
+// change feed (facts/changes.ts), which is what the other chats read.
 
 export interface ConnectorChange {
   id: string;
@@ -25,6 +27,12 @@ export interface ConnectorChange {
   hash: string | null;
   /** null until the outcome is known. */
   ok: boolean | null;
+  /** Who said yes on the card (approved calls), and the turn that made the call. */
+  approvedBy?: string | null;
+  threadId?: string | null;
+  runId?: string | null;
+  /** The acting team: a sub-agent's lead, else the agent itself (or @tethr). */
+  team?: string;
 }
 
 interface ChangesState {
@@ -40,18 +48,21 @@ export async function recordChange(companyId: string, change: Omit<ConnectorChan
   return entry;
 }
 
-/** Fill in how a logged call came out (the gate hears after it ran). */
-export async function recordChangeOutcome(companyId: string, hash: string, ok: boolean): Promise<void> {
+/** Fill in how a logged call came out (the gate hears after it ran). Returns the entry it settled, if any. */
+export async function recordChangeOutcome(companyId: string, hash: string, ok: boolean): Promise<ConnectorChange | null> {
+  let settled: ConnectorChange | null = null;
   await changeStore.update(companyId, (s) => {
     const list = [...(s.changes ?? [])];
     for (let i = list.length - 1; i >= 0; i--) {
       if (list[i]!.hash === hash && list[i]!.ok === null) {
-        list[i] = { ...list[i]!, ok };
+        settled = { ...list[i]!, ok };
+        list[i] = settled;
         break;
       }
     }
     return { ...s, changes: list };
   });
+  return settled;
 }
 
 /** A connector's latest changes, newest first. */

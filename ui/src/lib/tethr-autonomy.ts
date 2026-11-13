@@ -26,10 +26,28 @@ export function capProblem(cap: number | null): string | null {
   return null;
 }
 
-/** Where spending stands against the cap, in a line. */
+/** What the account plans, or what tethr committed, as a sentence. */
+function standing(activity: TethrConnectorActivity): string {
+  if (activity.planned) return `The account is planned at ${money(activity.planned.amount, activity.planned.currency)} a month.`;
+  if (activity.plannedError) return `tethr couldn't read the account (${activity.plannedError}).`;
+  return `Spent through tethr this month: ${money(activity.spentThisMonth)}.`;
+}
+
+/** Where spending stands against the approved budget, in a line. */
 export function spendLine(activity: TethrConnectorActivity): string {
-  const cap = activity.cap === null ? "no cap set" : `cap ${money(activity.cap, activity.planned?.currency)}`;
-  if (activity.planned) return `Planned now: ${money(activity.planned.amount, activity.planned.currency)} a month · ${cap}`;
-  if (activity.plannedError) return `Couldn't read the account (${activity.plannedError}) · ${cap}`;
-  return `Spent through tethr this month: ${money(activity.spentThisMonth)} · ${cap}`;
+  if (activity.cap === null) return `No approved budget. ${standing(activity)}`;
+  const setBy = activity.capSetBy ? `, set by ${activity.capSetBy.by}` : "";
+  return `Approved budget: ${money(activity.cap, activity.planned?.currency)} a month${setBy}. ${standing(activity)}`;
+}
+
+/** Beside the cap field while no budget is approved: what the account plans anyway. Null once one is set. */
+export function noBudgetNote(activity: TethrConnectorActivity | undefined): string | null {
+  return activity && activity.cap === null ? spendLine(activity) : null;
+}
+
+/** Who owns a connection, in a line, or null when nobody does. */
+export function ownerLine(label: string, owner: { tag: string; explicit: boolean } | null): string | null {
+  if (!owner) return null;
+  const how = owner.explicit ? `${owner.tag} owns ${label}` : `${owner.tag} runs ${label}: it's the only agent that can change it`;
+  return `${how}. A change there by tethr or another agent asks first.`;
 }

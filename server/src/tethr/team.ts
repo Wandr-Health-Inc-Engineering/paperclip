@@ -10,7 +10,7 @@ import { routineService } from "../services/routines.js";
 import { goalsService } from "./goals.js";
 import { stableThreadId } from "./ids.js";
 import { findConnection, needResolver } from "./connections.js";
-import { getIntegrations, KNOWN_CONNECTORS } from "./integrations.js";
+import { getIntegrations, KNOWN_CONNECTORS, type IntegrationsConfig } from "./integrations.js";
 import { orgService } from "./org.js";
 import { normalizeOverseerRole, type OverseerRole } from "./overseers.js";
 import { getSetup } from "./setup.js";
@@ -32,7 +32,8 @@ import {
 import { DAY } from "./time.js";
 import { ownerFor, personWords, type AgentOwner } from "./people.js";
 import { AGENT_SKILLS_MAX, installedPlaybooks, playbooksForJob, skillsForJob, type AgentSkill } from "./growth-map/playbooks.js";
-import { inheritedSettings, settingsForTools, settingsLines, widensSettings, widensSpending, type AgentSettings } from "./agent-settings.js";
+import { inheritedSettings, settingsForTools, settingsLines, settingsUnderBudgets, widensSettings, widensSpending, type AgentSettings } from "./agent-settings.js";
+import type { FeedActor } from "./facts/settings-feed.js";
 
 // Phase 23: tethr's team. An agent on the team is a real Paperclip agent (a
 // core agents row, a Tethr profile, a hard-stop budget policy, and a core
@@ -156,7 +157,8 @@ interface TeamConfig {
   ownerMemberId?: string | null;
 }
 
-type Actor = { userId?: string | null; agentId?: string | null };
+/** Who changes the team. The feed fields (facts/settings-feed.ts FeedActor) say who asked and who approved. */
+type Actor = FeedActor & { agentId?: string | null };
 
 /** The chat thread an agent works in: stable per company and tag. */
 export function agentThreadId(companyId: string, tag: string): string {
@@ -297,6 +299,7 @@ export function teamService(db: Db) {
     goalTitles: Map<string, string>,
     installed: Set<string>,
     learned: { skills: Array<{ name: string; description: string }>; areas: Record<string, string> },
+    cfg: IntegrationsConfig,
   ): TeamAgent {
     const config = (row.agent.adapterConfig ?? {}) as Partial<TeamConfig>;
     const sandbox = config.sandbox === true;
@@ -323,7 +326,8 @@ export function teamService(db: Db) {
       goalId: config.goalId ?? null,
       goalTitle: config.goalId ? (goalTitles.get(config.goalId) ?? null) : null,
       sandbox,
-      settings: config.settings && typeof config.settings === "object" ? config.settings : {},
+      // Each tool's cap is its connection's approved budget (one budget per connection).
+      settings: config.settings && typeof config.settings === "object" ? settingsUnderBudgets(cfg, config.settings) : {},
       // The playbooks for its job's area: it's told to load them before it plans or writes.
       playbooks: sandbox ? [] : playbooksForJob(`${row.agent.title ?? ""} ${row.profile.mission ?? ""} ${config.instructions ?? ""}`, installed),
       // Words from its job in short; the area from all of it. Once the team has decided its
@@ -364,7 +368,8 @@ export function teamService(db: Db) {
       // No skills store yet: agents just have none.
     }
     const learned = { skills, areas: getMapState(companyId).skillAreas ?? {} };
-    const team = rows.map((row) => toAgent(row, goalTitles, installed, learned));
+    const cfg = getIntegrations(companyId);
+    const team = rows.map((row) => toAgent(row, goalTitles, installed, learned, cfg));
     // Who each answers to: the person picked for it, or for its lead (a sub-agent), else whoever fits its job.
     const people = await db.select().from(tethrMembers).where(eq(tethrMembers.companyId, companyId)).orderBy(asc(tethrMembers.createdAt));
     const byTag = new Map(team.map((a) => [a.tag, a]));
@@ -591,6 +596,7 @@ export function teamService(db: Db) {
       installedPlaybooks(),
       // A new agent's skills show from the next list(); its first task reads them from there.
       { skills: [], areas: {} },
+      getIntegrations(companyId),
     );
     // The person it answers to: its lead's (a sub-agent), else the one picked, else whoever fits its job.
     const people = await db.select().from(tethrMembers).where(eq(tethrMembers.companyId, companyId)).orderBy(asc(tethrMembers.createdAt));
@@ -690,7 +696,15 @@ export function teamService(db: Db) {
       agentId: agent.agentId,
       details: { tag: agent.tag, changed: Object.keys(patch) },
     }).catch(() => {});
-    return (await get(companyId, agent.tag))!;
+    const updated = (await get(companyId, agent.tag))!;
+    await feedChanges(companyId, agent, updated, actor);
+    return updated;
+  }
+
+  /** What changed about an agent goes into the change feed, so tethr and the agent itself hear (facts/settings-feed.ts). */
+  async function feedChanges(companyId: string, before: TeamAgent, after: TeamAgent, actor: Actor): Promise<void> {
+    const { recordAgentChanges } = await import("./facts/settings-feed.js");
+    await recordAgentChanges(db, companyId, before, after, actor, getSetup(companyId).timezone);
   }
 
   /** Pause (no scheduled or assigned runs) or resume an agent. */
@@ -714,7 +728,9 @@ export function teamService(db: Db) {
       agentId: agent.agentId,
       details: { tag: agent.tag },
     }).catch(() => {});
-    return (await get(companyId, agent.tag))!;
+    const updated = (await get(companyId, agent.tag))!;
+    await feedChanges(companyId, agent, updated, actor);
+    return updated;
   }
 
   /** Hand an agent a task (a core issue assigned to it) and wake it. */

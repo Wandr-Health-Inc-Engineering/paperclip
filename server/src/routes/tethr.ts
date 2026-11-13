@@ -73,9 +73,16 @@ import { autonomyFor, getIntegrations, KNOWN_CONNECTORS, modeFor, sanitizeIntegr
 import { nativeConnectorOf } from "../tethr/native-connectors.js";
 import { effectiveSettings, settingsOwner } from "../tethr/agent-settings.js";
 import { checkSpend } from "../tethr/spend/guard.js";
-import { recentChanges, recordChange, spentThisMonth } from "../tethr/spend/log.js";
+import { recentChanges as recentConnectorChanges, spentThisMonth } from "../tethr/spend/log.js";
+import { actionRan } from "../tethr/facts/actions.js";
+import { holdFor, teamOf } from "../tethr/facts/holds.js";
+import { personName } from "../tethr/facts/who.js";
+import { budgetSetBy } from "../tethr/facts/budget.js";
+import { canOwn, connectionOwner } from "../tethr/facts/owners.js";
+import { recordIntegrationsChanges } from "../tethr/facts/settings-feed.js";
+import { tethrFactsRoutes } from "./tethr-facts.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
-import { claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
+import { approverOf, claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
 import { adsBackend } from "../tethr/tools/google-ads-write.js";
 import {
   interpretSlackEvent,
@@ -167,13 +174,15 @@ export function tethrRoutes(db: Db) {
     }
     // Phase 23: an agent's thread gets Tethr's tools minus tethr's team tools.
     // Whose chat this is decides what's allowed: if that can't be looked up, nothing runs.
-    let member: Awaited<ReturnType<ReturnType<typeof teamService>["byThread"]>>;
+    let roster: Awaited<ReturnType<ReturnType<typeof teamService>["list"]>>;
     try {
-      member = await teamService(db).byThread(ctx.companyId, ctx.threadId);
+      roster = await teamService(db).list(ctx.companyId);
     } catch {
       res.status(503).json({ error: "Tethr couldn't check whose chat this is. Try again." });
       return;
     }
+    const member = roster.find((a) => a.threadId === ctx.threadId) ?? null;
+    const leadOf = (agent: typeof member) => (agent?.leadTag ? (roster.find((a) => a.tag === agent.leadTag) ?? null) : null);
     // Phase 26.6: the learner's chat with no agent behind it gets no tools.
     if (!member && sealedThreadTag(ctx.companyId, ctx.threadId)) {
       res.status(403).json({ error: "The learner isn't on the team any more." });
@@ -191,7 +200,7 @@ export function tethrRoutes(db: Db) {
       const listCfg = getIntegrations(ctx.companyId);
       // A tool that is its own connector (Google Ads' changes) is listed only while
       // that connector can change things, and only to an agent given it.
-      const listLead = member?.leadTag ? await teamService(db).get(ctx.companyId, member.leadTag).catch(() => null) : null;
+      const listLead = leadOf(member);
       const nativeOk = (name: string) => {
         const connector = nativeConnectorOf(name);
         if (!connector) return true;
@@ -240,15 +249,17 @@ export function tethrRoutes(db: Db) {
     // autonomy and spending cap, exactly as the PreToolUse gate decided.
     const connector = classified.connector ?? TETHR_TOOLS_LABEL;
     // An agent goes by its own settings (a sub-agent by its lead's); tethr by Integrations.
-    const callLead = member?.leadTag ? await teamService(db).get(ctx.companyId, member.leadTag).catch(() => null) : null;
-    const settings = member ? effectiveSettings(cfg, settingsOwner(member, callLead), connector) : { mode: modeFor(cfg, connector), autonomy: autonomyFor(cfg, connector) };
+    const settings = member ? effectiveSettings(cfg, settingsOwner(member, leadOf(member)), connector) : { mode: modeFor(cfg, connector), autonomy: autonomyFor(cfg, connector) };
     const autonomy = settings.autonomy;
     const spend = connector !== TETHR_TOOLS_LABEL && (classified.cls === "money" || classified.cls === "write") ? await checkSpend(ctx.companyId, classified, args, autonomy) : null;
     if (spend) classified = spend.classified;
-    const decision = decide(classified, { mode: settings.mode, shell: cfg.shell, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote });
+    // Someone else owns the account, or changed this last: it runs only on an approval, as the gate decided.
+    const held = await holdFor(db, ctx.companyId, { cfg, roster, classified, toolName: fullName, toolInput: args, actor: member });
+    const decision = decide(classified, { mode: settings.mode, shell: cfg.shell, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote, held });
     const hash = inputHash(fullName, args);
     // The gate held it for a person and they approved it: the grant it just used lets it run here, once.
-    const approved = decision.action === "ask" && connector !== TETHR_TOOLS_LABEL ? !!(await claimApprovedCall(db, ctx.companyId, ctx.threadId, hash)) : false;
+    const approvedCard = decision.action === "ask" && connector !== TETHR_TOOLS_LABEL ? await claimApprovedCall(db, ctx.companyId, ctx.threadId, hash) : null;
+    const approved = !!approvedCard;
     // The study tools exist only in the learner's rooms; the learner gets only its room's tools.
     const room = member?.sandbox ? (ctx.room ?? "desk") : null;
     const refusal =
@@ -281,17 +292,31 @@ export function tethrRoutes(db: Db) {
       details: { tool: name, ok: result.isError !== true, file: result.file ?? null, ...(result.meta ?? {}) },
     }).catch(() => {});
     if (connector !== TETHR_TOOLS_LABEL && classified.cls !== "read") {
-      await recordChange(ctx.companyId, {
-        connector,
-        tool: name,
-        summary: classified.summary,
-        cls: classified.cls,
-        how: approved ? "approved" : "auto",
-        by: member?.tag ?? "@tethr",
-        amount: spend?.amount ?? null,
-        hash,
-        ok: result.isError !== true,
-      }).catch(() => {});
+      const approvedBy = approvedCard
+        ? await approverOf(db, approvedCard)
+            .then((reviewer) => (reviewer ? personName(db, ctx.companyId, reviewer) : null))
+            .catch(() => null)
+        : null;
+      await actionRan(
+        db,
+        ctx.companyId,
+        {
+          connector,
+          tool: name,
+          summary: classified.summary,
+          cls: classified.cls,
+          how: approved ? "approved" : "auto",
+          by: member?.tag ?? "@tethr",
+          team: teamOf(member),
+          amount: spend?.amount ?? null,
+          hash,
+          ok: result.isError !== true,
+          approvedBy,
+          threadId: ctx.threadId,
+          runId: ctx.runId,
+        },
+        result.change ?? null,
+      ).catch(logFailure("logging a connector change", { tool: name }));
     }
     res.json({ content: [{ type: "text", text: result.text }], isError: result.isError === true });
   });
@@ -1019,6 +1044,7 @@ export function tethrRoutes(db: Db) {
     const jev = await jevHealth();
     const jevNote =
       jev === "ok" ? "Jev is connected." : jev === "missing" ? "Jev isn't set up yet: add TYPESAFE_API_KEY on the Environment page." : `Jev: ${jevHealthText(jev)}`;
+    const roster = await teamService(db).list(companyId);
     res.json({
       defaultMode: cfg.defaultMode,
       internalAddresses: cfg.internalAddresses,
@@ -1045,6 +1071,9 @@ export function tethrRoutes(db: Db) {
           kinds: kindsForConnector(label),
           // tethr can read this account's planned spend (the cap is checked against the account).
           readsAccount: !!spendAdapterFor(label),
+          // The agent that owns this connection (facts/owners.ts), and the agents that could.
+          owner: ((o) => (o ? { tag: o.tag, name: o.name, explicit: o.explicit } : null))(connectionOwner(cfg, roster, label)),
+          couldOwn: roster.filter((a) => canOwn(a, label)).map((a) => a.tag),
         };
       }),
       discoveredAt: cfg.discovered?.at ?? null,
@@ -1067,13 +1096,16 @@ export function tethrRoutes(db: Db) {
         plannedError = err instanceof Error ? err.message.slice(0, 200) : "couldn't read the account";
       }
     }
+    const setBy = await budgetSetBy(db, companyId, label).catch(() => null);
     res.json({
       label,
+      // The approved monthly budget: one per connection, for tethr and every agent that uses it.
       cap: autonomyFor(cfg, label).spend.monthlyCapUsd,
+      capSetBy: setBy ? { by: setBy.by, at: setBy.at.toISOString() } : null,
       planned,
       plannedError,
       spentThisMonth: spentThisMonth(companyId, label),
-      recent: recentChanges(companyId, label, 20),
+      recent: recentConnectorChanges(companyId, label, 20),
     });
   });
 
@@ -1199,6 +1231,7 @@ export function tethrRoutes(db: Db) {
   router.use(tethrDecisionRoutes(db));
   router.use(tethrInboxRoutes(db));
   router.use(tethrLearningRoutes(db));
+  router.use(tethrFactsRoutes(db));
 
   router.put("/tethr/:companyId/integrations", async (req, res) => {
     const companyId = req.params.companyId as string;
@@ -1215,7 +1248,18 @@ export function tethrRoutes(db: Db) {
       patch.connectors = Object.fromEntries(Object.entries(patch.connectors).map(([label, p]) => [label, { ...current.connectors[label], ...p }])) as typeof patch.connectors;
     }
     if (patch.assistant) patch.assistant = { ...current.assistant, ...patch.assistant };
+    // An owner is an agent on the team that has the connection (a lead or a solo agent).
+    const named = Object.entries(patch.connectors ?? {}).filter(([, p]) => typeof p.owner === "string");
+    if (named.length) {
+      const roster = await teamService(db).list(companyId);
+      const bad = named.find(([label, p]) => !roster.some((a) => a.tag === p.owner && canOwn(a, label)));
+      if (bad) {
+        res.status(400).json({ error: `${bad[1].owner} can't own ${bad[0]}: the owner is a lead or solo agent that has it as one of its tools.` });
+        return;
+      }
+    }
     const cfg = await updateIntegrations(companyId, patch);
+    await recordIntegrationsChanges(db, companyId, current, cfg, actor.actorId).catch(logFailure("recording Integrations changes"));
     await logActivity(db, {
       companyId,
       actorType: "user",

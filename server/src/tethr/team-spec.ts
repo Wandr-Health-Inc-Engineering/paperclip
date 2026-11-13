@@ -683,13 +683,14 @@ export function reportBody(text: string): string {
 
 // ---- what an agent may not touch -------------------------------------------------
 
-/** The team tools: tethr's (main and side chats), and a lead's for its own sub-team. */
-export const TEAM_TOOL_NAMES = ["team_list", "create_agent", "assign_task", "update_agent"] as const;
+/** The team tools: tethr's (main and side chats), and a lead's for its own sub-team.
+ * set_budget is a lead's too: the approved budget of a connection it runs (phase 30). */
+export const TEAM_TOOL_NAMES = ["team_list", "create_agent", "assign_task", "update_agent", "set_budget"] as const;
 
 /** Phase 27: tethr tools every agent on the team has, whatever its connectors:
  * they're how it reaches a person (a question as a card, a connection it's missing),
  * plus skill_view, so it can load a skill tethr or the learner saved (read only). */
-export const AGENT_ALWAYS_TOOLS = ["ask", "need_connection", "delete_files", "checklist", "skill_view"] as const;
+export const AGENT_ALWAYS_TOOLS = ["ask", "need_connection", "delete_files", "checklist", "skill_view", "record_decision"] as const;
 const isAlwaysTool = (name: string) => (AGENT_ALWAYS_TOOLS as readonly string[]).includes(name);
 
 /** Claude Code's MCP server name for an Integrations connector label. */
@@ -729,8 +730,9 @@ export function agentToolRefusal(agent: { tag: string; connectors: string[]; lea
   if (toolName === "Bash") return `Tethr approval gate: blocked. ${agent.tag} can't use the shell.`;
   const teamTool = TEAM_TOOL_NAMES.find((name) => toolName === `mcp__tethr__${name}`);
   if (teamTool) {
-    return agent.lead
-      ? null
+    if (agent.lead) return null;
+    return teamTool === "set_budget"
+      ? `Tethr approval gate: blocked. Only tethr and team leads set a connection's budget; ${agent.tag} can't use set_budget.`
       : `Tethr approval gate: blocked. Only tethr and team leads create agents or hand out work; ${agent.tag} can't use ${teamTool}.`;
   }
   if (AGENT_ALWAYS_TOOLS.some((name) => toolName === `mcp__tethr__${name}`)) return null;

@@ -84,6 +84,18 @@ export function reportSlackText(r: AgentReport, summary: string | null): string 
   return `*${r.agent.name}* · ${reportHeadline(r)}${summary ? `\n${summary}` : ""}${link}`;
 }
 
+/**
+ * What the agent's turn changed, from the change feed, for the note its report
+ * sends (phase 30): the reader shouldn't depend on the agent remembering to say
+ * it. These are tethr's own records of what ran, not the agent's words.
+ */
+async function changedInTurn(db: Db, r: Pick<AgentReport, "companyId" | "runId">): Promise<string> {
+  if (!r.runId) return "";
+  const { changeSummaries, recentChanges } = await import("./facts/changes.js");
+  const changes = await recentChanges(db, r.companyId, { runId: r.runId, limit: 20 }).catch(() => []);
+  return changes.length ? ` In that turn it changed, by tethr's record: ${changeSummaries(changes).join("; ")}.` : "";
+}
+
 export async function deliverAgentReport(db: Db, r: AgentReport, deps: { post?: SlackPoster } = {}): Promise<{ cardRunId: string }> {
   const split = splitSlackSummary(r.text);
   const body = reportBody(split.body);
@@ -114,7 +126,7 @@ export async function deliverAgentReport(db: Db, r: AgentReport, deps: { post?: 
     .returning();
 
   await chats
-    .addNote(r.companyId, threadId, `${headline}${summary ? `: ${summary}` : ""}. The full report is in ${r.agent.tag}'s chat and on its card in this chat.`)
+    .addNote(r.companyId, threadId, `${headline}${summary ? `: ${summary}` : ""}.${await changedInTurn(db, r)} The full report is in ${r.agent.tag}'s chat and on its card in this chat.`)
     .catch(logFailure("agent report note", { tag: r.agent.tag }));
   if (lead) {
     // A report the lead didn't ask for in a task (a first task, a scheduled
