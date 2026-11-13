@@ -20,6 +20,7 @@ import { paceSchedule, STUDY_CEILING } from "./learning-pace.js";
 import { applyContext, observationDigest } from "./observe.js";
 import { studyTitle } from "./rooms.js";
 import { learningStore } from "./store.js";
+import type { ReplaceChange } from "../memory/notes.js";
 import type { NoteChange } from "./studies.js";
 import {
   ACTIVE_STUDY,
@@ -273,11 +274,15 @@ async function runTidy(db: Db, companyId: string, sage: TeamAgent, study: Study)
   // Noted first: a tidy that fails or is stopped waits a day, not until the next scheduled run.
   await learningStore.update(companyId, (s) => ({ ...s, tidyTriedAt: new Date().toISOString() }));
   const { notesService } = await import("../memory/notes.js");
+  // First, every note against the ones saved after it: an older figure a newer note states differently is marked.
+  await notesService(db).sweepConflicts(companyId).catch(logFailure("checking notes against newer ones before a tidy", { companyId }));
   const notes = [...(await notesService(db).list(companyId, { where: "core", limit: 200 })), ...(await notesService(db).list(companyId, { where: "kept", limit: TIDY_NOTES }))];
   if (notes.length < 2) return void (await finishStudy(db, companyId, study.id, "nothing", "There's too little in memory to tidy yet."));
-  const listing = notes.map(
-    (n) => `[${n.id}] (${n.pinned ? "pinned, " : ""}${n.inCore ? "in every turn" : "kept"}; ${n.target}; saved by ${n.savedBy} on ${n.updatedAt.toISOString().slice(0, 10)}) ${n.text}`,
-  );
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  const listing = notes.map((n) => {
+    const stale = n.staleSince ? `; may be out of date since ${day(n.staleSince)}: ${n.staleReason ?? "something newer was recorded"}` : "";
+    return `[${n.id}] (${n.pinned ? "pinned, " : ""}${n.inCore ? "in every turn" : "kept"}; ${n.target}; saved by ${n.savedBy} on ${day(n.updatedAt)}${stale}) ${n.text}`;
+  });
   await setStatus(companyId, study.id, "applying");
   const applied = await step(db, companyId, sage, study.id, "apply", study.depth, tidyPrompt(notes.length), STEP_WAIT.apply, { "notes.md": listing.join("\n") });
   const after = getStudy(companyId, study.id);
@@ -369,9 +374,14 @@ export async function tidyDue(db: Db, companyId: string, now = new Date()): Prom
   return counts.core + counts.kept >= TIDY_MIN_NOTES;
 }
 
-/** Apply one tidy change (on approval of a card too): merge, rewrite or retire, through the notes table. */
-export async function applyNoteChange(db: Db, companyId: string, change: Pick<NoteChange, "action" | "ids" | "text">): Promise<void> {
-  const { notesService } = await import("../memory/notes.js");
+/**
+ * Apply one change to memory notes (on approval of a `memory_change` card too):
+ * the tidy's merge, rewrite or retire, or a newer note replacing an older one
+ * (phase 30, the memory tool's `replaces`), through the notes table.
+ */
+export async function applyNoteChange(db: Db, companyId: string, change: Pick<NoteChange, "action" | "ids" | "text"> | ReplaceChange): Promise<void> {
+  const { applyReplaceChange, notesService } = await import("../memory/notes.js");
+  if (change.action === "replace") return applyReplaceChange(db, companyId, change);
   const notes = notesService(db);
   const [first, ...rest] = change.ids;
   if (!first) throw new StudyError("That change names no note.");
@@ -503,6 +513,7 @@ function tidyPrompt(count: number): string {
     "Memory has no ceiling, so this isn't about making room. It's about keeping it true and easy to use:",
     "- merge notes that say the same thing into one (tidy_note action merge: the ids, the first keeps the merged text);",
     "- rewrite a stale status note (a campaign's id or daily spend, what's paused this week) into the lasting fact behind it, or retire it if nothing lasting is left (tidy_note rewrite or retire);",
+    "- a note marked \"may be out of date\" states a figure that a newer note in the list states differently: rewrite it to what the newer note says, merge the two, or retire it. Never keep the older figure as if it were current;",
     "- leave everything else alone. Pinned notes stay as they are.",
     `At most ${TIDY_CHANGES} changes. A note a person saved (saved by a name, not an @tag) goes to them as a card. One fact per note, in a sentence or two; never a person's health details or a key.`,
     "Then call finish_study with a summary in 2 or 3 short sentences. No verdicts are needed.",

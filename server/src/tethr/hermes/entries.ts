@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { noteMarks } from "../memory/truth.js";
 
 // tethr's long-term memory as entries (phase 25), in Hermes's own format so the
 // same files work whether Hermes holds them or tethr does (the built-in store):
@@ -25,6 +26,10 @@ export interface MemoryOp {
   action: "add" | "patch" | "remove";
   content?: string;
   old_text?: string;
+  /** add only: the older note this one takes the place of (its id, or a quoted part of its text). */
+  replaces?: string;
+  /** add only: why it replaces it, in a line. */
+  why?: string;
 }
 
 /** Split a store file into entries (as Hermes does: trimmed, empties and repeats dropped). */
@@ -81,7 +86,9 @@ export function validateOps(raw: unknown): MemoryOp[] {
     if ((action === "add" || action === "patch") && !content) throw new MemoryOpError(`Change ${i + 1}: ${action} needs content.`);
     if ((action === "patch" || action === "remove") && !oldText?.trim()) throw new MemoryOpError(`Change ${i + 1}: ${action} needs old_text.`);
     if (content && content.includes("§")) throw new MemoryOpError(`Change ${i + 1}: content can't contain "§".`);
-    return { action, ...(content ? { content } : {}), ...(oldText ? { old_text: oldText } : {}) };
+    const replaces = action === "add" && typeof o.replaces === "string" ? o.replaces.trim() : "";
+    const why = action === "add" && typeof o.why === "string" ? oneLine(o.why).trim() : "";
+    return { action, ...(content ? { content } : {}), ...(oldText ? { old_text: oldText } : {}), ...(replaces ? { replaces } : {}), ...(replaces && why ? { why } : {}) };
   });
 }
 
@@ -142,6 +149,8 @@ export interface MemoryEntryView {
   threadId?: string;
   /** The growth-map area tethr put it in (phase 26.9). */
   area?: string;
+  /** Something newer says otherwise (phase 30): since when, and why. */
+  stale?: { since: string; reason: string };
 }
 
 export interface MemorySnapshot {
@@ -156,16 +165,23 @@ function bullet(text: string): string {
   return `- ${oneLine(text)}`;
 }
 
+/** An entry as the model reads it: the bullet, then its date, who saved it and how current it is known to be. */
+function datedBullet(entry: MemoryEntryView, timeZone?: string): string {
+  return `${bullet(entry.text)}${noteMarks({ text: entry.text, savedBy: entry.savedBy, savedAt: entry.savedAt, stale: entry.stale }, timeZone)}`;
+}
+
 /** The "## Memory" block of the chat's CLAUDE.md, rebuilt every turn. CLAUDE.md
  * is ONE file for every chat of the company, and turns run side by side, so
  * `opts` must be company-level facts (never what one thread's agent may use). */
-export function renderMemoryBlock(snapshot: MemorySnapshot, opts: { tools: boolean }): string {
+export function renderMemoryBlock(snapshot: MemorySnapshot, opts: { tools: boolean; timeZone?: string }): string {
   const guidance = opts.tools
     ? [
         "- Save what's worth keeping with the memory tool (tethr tools): decisions, how things work, who's who, each person's preferences. Not chat, not task progress, not goal numbers (those live in Goals).",
         '- "company" is for the business; "people" is for each person (name them in the entry).',
         "- Memory has no ceiling. Below are the notes kept in every turn; every other note is kept too, and the ones about a message come with it under \"From long-term memory\". Search all of it with recall before saying you don't know or asking again.",
         "- One fact per note, in a sentence or two. When something changes, patch its note; saying a known fact again updates it.",
+        "- Each note ends with when it was saved and by whom. A note is what was true then: one marked \"figure as of\" or \"may be out of date\" is history, so check the live numbers (or ask) before you quote its figure.",
+        "- When a newer fact takes the place of an older note, add the new note with `replaces` (a quoted part of the old one). The old note is retired, not lost.",
         "- Never save passwords, keys, card numbers or anyone's health information.",
         "- If you don't have the memory tool in this chat, say what's worth saving in your answer or report instead.",
       ]
@@ -176,10 +192,10 @@ export function renderMemoryBlock(snapshot: MemorySnapshot, opts: { tools: boole
     ...guidance,
     "",
     `### ${TARGET_LABEL.company}`,
-    ...(snapshot.stores.company.entries.length ? snapshot.stores.company.entries.map((e) => bullet(e.text)) : ["- (nothing saved yet)"]),
+    ...(snapshot.stores.company.entries.length ? snapshot.stores.company.entries.map((e) => datedBullet(e, opts.timeZone)) : ["- (nothing saved yet)"]),
     "",
     `### ${TARGET_LABEL.people}`,
-    ...(snapshot.stores.people.entries.length ? snapshot.stores.people.entries.map((e) => bullet(e.text)) : ["- (nothing saved yet)"]),
+    ...(snapshot.stores.people.entries.length ? snapshot.stores.people.entries.map((e) => datedBullet(e, opts.timeZone)) : ["- (nothing saved yet)"]),
   ];
   if (snapshot.skills.length) {
     lines.push("", "### Skills you've saved", "Procedures that worked. Load one with skill_view before doing that job again.");

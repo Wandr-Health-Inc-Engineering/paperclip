@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, timestamp, boolean, integer, index, customType } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, boolean, integer, index, customType, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { companies } from "./companies.js";
 
 // Every note tethr ever saved (2026-11-10, Mark: "I don't want a cap like this.
@@ -42,6 +42,17 @@ export const tethrMemoryNotes = pgTable(
     lastRecalledAt: timestamp("last_recalled_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // Memory that stays true (phase 30). A note that may be out of date: since when,
+    // why, and the newer note that says otherwise (null when a recorded change did).
+    // Cleared when the note is changed, replaced, retired or confirmed by a person.
+    staleSince: timestamp("stale_since", { withTimezone: true }),
+    staleReason: text("stale_reason"),
+    staleNoteId: uuid("stale_note_id").references((): AnyPgColumn => tethrMemoryNotes.id, { onDelete: "set null" }),
+    // A retired note that a newer one replaced: who replaced it, with which note, when and why.
+    replacedBy: text("replaced_by"),
+    replacedByNoteId: uuid("replaced_by_note_id").references((): AnyPgColumn => tethrMemoryNotes.id, { onDelete: "set null" }),
+    replacedAt: timestamp("replaced_at", { withTimezone: true }),
+    replacedReason: text("replaced_reason"),
     search: tsvector("search").generatedAlwaysAs(sql`to_tsvector('english', "text")`),
   },
   (table) => ({
