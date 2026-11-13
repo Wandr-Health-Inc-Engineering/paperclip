@@ -11,6 +11,7 @@ import { MINUTE } from "../time.js";
 import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "./child-env.js";
 import {
   claimHoldNotice,
+  cliTimeZone,
   holdOn,
   isOnlyALimitMessage,
   liftExpiredHolds,
@@ -517,7 +518,7 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
   // sentence is all there is.
   const said = [input.text.slice(-LIMIT_TAIL_CHARS), input.crash ?? ""].join("\n");
   const cliSaidOnlyALimit = input.wroteNothing && !input.hadSteps && isOnlyALimitMessage(input.text);
-  const limit = (input.failed || cliSaidOnlyALimit) && !input.result?.timedOut ? limitFrom(input.result, said, input.events, { timeZone, now }) : null;
+  const limit = (input.failed || cliSaidOnlyALimit) && !input.result?.timedOut ? limitFrom(input.result, said, input.events, { timeZone: cliTimeZone(timeZone), now }) : null;
   if (limit) {
     const { hold } = await recordHold(companyId, picked.brain, limit, now);
     const turn = turnOf(input);

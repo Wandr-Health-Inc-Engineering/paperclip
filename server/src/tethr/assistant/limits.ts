@@ -27,7 +27,7 @@ export interface TurnOutcome {
 }
 
 export interface LimitOptions {
-  /** The setup time zone: a reset time with no zone of its own is read in it. */
+  /** The zone a reset time with no zone of its own is read in (callers pass `cliTimeZone(...)`). */
   timeZone: string;
   now?: Date;
 }
@@ -55,6 +55,17 @@ function validZone(zone: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The zone the Claude CLI's clock is in. The CLI says when a limit resets in the
+ * time of the computer it runs on ("resets 3:45pm"), and tethr runs it on this
+ * one, so a reset time with no zone of its own is read in this computer's zone,
+ * not in the zone the company picked in setup (they differ on a hosted server,
+ * or before setup is done). TETHR_CLI_TIME_ZONE overrides it.
+ */
+export function cliTimeZone(fallback: string): string {
+  return validZone(process.env.TETHR_CLI_TIME_ZONE) ?? validZone(Intl.DateTimeFormat().resolvedOptions().timeZone) ?? fallback;
 }
 
 function wallClock(at: Date, timeZone: string): WallClock {

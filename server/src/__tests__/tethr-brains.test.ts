@@ -128,6 +128,11 @@ describe("a usage limit, read from a finished turn", () => {
     expect(limitFrom(null, "You've hit your session limit · resets 3:45pm", [], { timeZone: "America/Los_Angeles", now: NOW })?.resetsAt).toBe(zonedTime("America/Los_Angeles", 2026, 11, 13, 15, 45).toISOString());
     // A zone in the message wins over the setup one.
     expect(limitFrom(null, "You've hit your session limit · resets 8pm (UTC)", [], opts)?.resetsAt).toBe("2026-11-13T20:00:00.000Z");
+    // The wording the CLI really printed (seen 2026-11-12): a named window, and the zone in brackets.
+    expect(limitFrom(null, "You've hit your 5-hour limit · resets 11:50pm (America/Los_Angeles)", [], opts)).toEqual({
+      kind: "session",
+      resetsAt: zonedTime("America/Los_Angeles", 2026, 11, 13, 23, 50).toISOString(),
+    });
   });
 
   it("knows the per-model variants", () => {
