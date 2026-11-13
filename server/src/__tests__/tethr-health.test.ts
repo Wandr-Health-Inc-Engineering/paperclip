@@ -5,11 +5,23 @@ import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { companies, createDb, tethrRouteRuns } from "@paperclipai/db";
+import { companies, createDb, tethrNotifications, tethrRouteRuns } from "@paperclipai/db";
+import { forbidden } from "../errors.ts";
 import { TURN_CUT_OFF_ERROR } from "../tethr/assistant/restart.ts";
 import { clearHolds, recordHold } from "../tethr/assistant/limits.ts";
 import { MAC_BRAIN } from "../tethr/assistant/logins.ts";
-import { runBackup } from "../tethr/backup.ts";
+import { runBackup, scheduledBackup } from "../tethr/backup.ts";
+import {
+  __resetAlertThrottle,
+  backupFailedAlert,
+  chatFailuresAlert,
+  checksBadAlert,
+  raiseAlert,
+  serverErrorAlert,
+  setAlertSlackPosterForTests,
+  storeAlert,
+} from "../tethr/health/alerts.ts";
+import { __resetHealthWatch, alertOnHealth, BAD_TICKS_BEFORE_ALERT, checkHealthAndAlert } from "../tethr/health/watch.ts";
 import {
   agentsCheck,
   backupCheck,
@@ -24,12 +36,13 @@ import {
   storesCheck,
   type HealthCheck,
 } from "../tethr/health/checks.ts";
-import { __resetHealthCache, chatTurnCounts, checksFrom, deepHealthCheck, type DeepHealth, type HealthFacts } from "../tethr/observability.ts";
+import { __resetHealthCache, chatTurnCounts, checksFrom, deepHealthCheck, reportServerError, type DeepHealth, type HealthFacts } from "../tethr/observability.ts";
 import { instanceStores } from "../tethr/reset.ts";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { connectStores, disconnectStores } from "../tethr/store-mirror.ts";
 import { setThrottle } from "../tethr/throttle.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
+import { reportTethrRouteErrors } from "../routes/tethr-errors.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 // Phase 34, second half: health that sees the chat, alerts that reach people,
@@ -132,6 +145,29 @@ describe("each health check: ok, warn and bad", () => {
   });
 });
 
+describe("what an alert says", () => {
+  it("is built from counts, a check's own sentence, a store's file name or an error's class", () => {
+    expect(chatFailuresAlert(4)).toMatchObject({ kind: "chat_failures", title: "tethr's chat turns are failing", bell: true });
+    expect(chatFailuresAlert(4).body).toContain("4 chat turns failed in the last 10 minutes.");
+    expect(backupFailedAlert()).toMatchObject({ kind: "backup_failed", title: "tethr's backup didn't run" });
+    expect(storeAlert("tethr-chats.json", "restored")).toMatchObject({ kind: "store_restored", bell: false });
+    expect(storeAlert("tethr-chats.json", "restored").body).toContain("tethr-chats.json couldn't be read, so tethr restored it");
+    expect(storeAlert("tethr-paused.json", "lost")).toMatchObject({ kind: "store_lost", bell: false });
+    const slack = slackCheck({ botToken: true, socketMode: true, socketConnected: false, starting: false, signingSecret: false });
+    const drive = driveCheck({ configured: true, reachable: false });
+    expect(checksBadAlert([slack])).toMatchObject({ kind: "check_bad", title: "tethr health: Slack is failing", body: `Slack: ${slack.detail}` });
+    expect(checksBadAlert([slack, drive])).toMatchObject({ title: "tethr health: 2 checks are failing", body: `Slack: ${slack.detail}\nDrive folder: ${drive.detail}` });
+  });
+
+  it("never passes on free text: a made-up store name or error class is cut down to a label", () => {
+    expect(storeAlert("Jane Doe's order <!channel>", "lost").body).toContain("one of its files couldn't be read");
+    const alert = serverErrorAlert("POST /tethr/:companyId/chats <!channel> `rm -rf` & more");
+    expect(alert.body).toContain("Where: POST /tethr/:companyId/chats channel rm -rf  more.");
+    expect(alert.body).not.toMatch(/[<>`&!]/);
+    expect(serverErrorAlert("x".repeat(300)).body.length).toBeLessThan(220);
+  });
+});
+
 const support = await getEmbeddedPostgresTestSupport();
 const describePg = support.supported ? describe : describe.skip;
 
@@ -177,6 +213,7 @@ describePg("health on a real database", () => {
   }, 120_000);
 
   afterAll(async () => {
+    setAlertSlackPosterForTests(null);
     disconnectStores();
     await tempDb?.cleanup();
     for (const [name, value] of Object.entries(savedEnv)) {
@@ -186,9 +223,17 @@ describePg("health on a real database", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  const posts: Array<{ channel?: string; text: string }> = [];
+  const bells = () => db.select().from(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
+
   beforeEach(async () => {
     __resetHealthCache();
+    __resetAlertThrottle();
+    __resetHealthWatch();
+    posts.length = 0;
+    setAlertSlackPosterForTests(async (post) => void posts.push(post));
     await db.delete(tethrRouteRuns);
+    await db.delete(tethrNotifications);
   });
 
   it("answers 200 with every check when nothing is bad, to anyone who asks", async () => {
@@ -301,5 +346,142 @@ describePg("health on a real database", () => {
     } finally {
       await db.delete(companies).where(eq(companies.id, other!.id));
     }
+  });
+
+  // ---- alerts ---------------------------------------------------------------------
+
+  it("an alert is one Slack post to tethr's channel and one bell, once per kind per hour", async () => {
+    const t0 = Date.now();
+    expect(await raiseAlert(db, backupFailedAlert(), t0)).toBe(true);
+    expect(await raiseAlert(db, backupFailedAlert(), t0 + 20 * MINUTE)).toBe(false);
+    expect(posts).toEqual([{ channel: "C0BGK29482J", text: `*tethr's backup didn't run*\n${backupFailedAlert().body}` }]);
+    expect((await bells()).map((n) => ({ kind: n.kind, title: n.title, href: n.href }))).toEqual([{ kind: "system", title: "tethr's backup didn't run", href: "/tethr-settings" }]);
+    // Another kind isn't held back by the first; the same kind goes out again after the hour.
+    expect(await raiseAlert(db, chatFailuresAlert(3), t0 + 20 * MINUTE)).toBe(true);
+    expect(await raiseAlert(db, backupFailedAlert(), t0 + 61 * MINUTE)).toBe(true);
+    expect(posts).toHaveLength(3);
+    expect(await bells()).toHaveLength(3);
+  });
+
+  it("a server error reaches Slack and the bell without the error's own words", async () => {
+    const secret = "Jane Doe asked about her malaria prescription";
+    expect(await reportServerError(db, companyId, { errorClass: "heartbeat:@ads", message: `@ads heartbeat failed: ${secret}`, agentTag: "@ads" })).toBe(true);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.text).toContain("*tethr hit a server error*");
+    expect(posts[0]!.text).toContain("Where: heartbeat:@ads.");
+    const [bell] = await bells();
+    expect(`${posts[0]!.text} ${bell!.title} ${bell!.body}`).not.toContain("Jane");
+    // A second one within the hour is logged, not posted.
+    expect(await reportServerError(db, companyId, { errorClass: "heartbeat:@books", message: "again" })).toBe(false);
+    expect(posts).toHaveLength(1);
+  });
+
+  it("a tethr route that throws alerts with its pattern, never the address; a refusal doesn't alert", async () => {
+    const router = express.Router();
+    router.get("/tethr/:companyId/boom", () => {
+      throw new Error("could not parse the note about Jane Doe");
+    });
+    router.get("/tethr/:companyId/closed", () => {
+      throw forbidden("No access");
+    });
+    router.use(reportTethrRouteErrors(db));
+    const probe = express();
+    probe.use("/api", router);
+    probe.use(((err, _req, res, _next) => void res.status(err.status ?? 500).json({ error: "failed" })) as express.ErrorRequestHandler);
+
+    expect((await request(probe).get(`/api/tethr/${companyId}/closed?note=secret`)).status).toBe(403);
+    expect(posts).toHaveLength(0);
+    expect((await request(probe).get(`/api/tethr/${companyId}/boom?note=secret`)).status).toBe(500);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.text).toContain("Where: GET /tethr/:companyId/boom.");
+    expect(posts[0]!.text).not.toContain(companyId);
+    expect(posts[0]!.text).not.toMatch(/Jane|secret/);
+  });
+
+  it("three chat turns failing in ten minutes alert once, with a count and nothing from the turns", async () => {
+    const recent = new Date(Date.now() - 2 * MINUTE);
+    await addTurn({ status: "failed", error: "The model call failed.", updatedAt: recent });
+    await addTurn({ status: "failed", error: "The model call failed.", updatedAt: recent });
+    expect(await checkHealthAndAlert(db)).toEqual([]);
+    await addTurn({ status: "failed", error: "The model call failed: Jane Doe's order.", updatedAt: recent });
+    await addTurn({ status: "failed", error: "The model call failed.", updatedAt: new Date(Date.now() - 20 * MINUTE) });
+    expect(await checkHealthAndAlert(db)).toEqual(["chat_failures"]);
+    expect(await checkHealthAndAlert(db)).toEqual([]);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.text).toContain("3 chat turns failed in the last 10 minutes.");
+    const [bell] = await bells();
+    expect(`${posts[0]!.text} ${bell!.body}`).not.toMatch(/Jane|private question|model call/);
+  });
+
+  it("a check that stays bad alerts once, waits out the throttle, and can alert again after it recovers", async () => {
+    const reading = (...bad: string[]): DeepHealth => ({
+      ok: bad.length === 0,
+      status: bad.length ? "bad" : "ok",
+      db: true,
+      lastHeartbeatAgeSec: null,
+      checkedAt: NOW.toISOString(),
+      checks: ["slack", "drive", "chat"].map((key) => ({ key, name: key === "slack" ? "Slack" : key === "drive" ? "Drive folder" : "Chat turns", status: bad.includes(key) ? "bad" : "ok", detail: `${key} sentence.` })),
+    });
+    let t = Date.now();
+    const tick = (health: DeepHealth) => alertOnHealth(db, health, 0, (t += MINUTE));
+
+    // A blip isn't news: bad for fewer minutes than the bar says nothing.
+    for (let i = 1; i < BAD_TICKS_BEFORE_ALERT; i++) expect(await tick(reading("slack"))).toEqual([]);
+    expect(await tick(reading("slack"))).toEqual(["check_bad"]);
+    expect(posts.at(-1)!.text).toBe("*tethr health: Slack is failing*\nSlack: slack sentence.");
+    expect(await tick(reading("slack"))).toEqual([]);
+
+    // A second check goes bad within the hour: held back, not dropped. It goes out when the hour is up.
+    for (let i = 0; i < BAD_TICKS_BEFORE_ALERT + 2; i++) expect(await tick(reading("slack", "drive"))).toEqual([]);
+    expect(posts).toHaveLength(1);
+    t += HOUR;
+    expect(await tick(reading("slack", "drive"))).toEqual(["check_bad"]);
+    expect(posts.at(-1)!.text).toBe("*tethr health: 2 checks are failing*\nSlack: slack sentence.\nDrive folder: drive sentence.");
+
+    // Recovered, then bad again: it is news again. The chat check never alerts this way (it has its own).
+    expect(await tick(reading())).toEqual([]);
+    t += HOUR;
+    for (let i = 1; i < BAD_TICKS_BEFORE_ALERT; i++) expect(await tick(reading("slack", "chat"))).toEqual([]);
+    expect(await tick(reading("slack", "chat"))).toEqual(["check_bad"]);
+    expect(posts.at(-1)!.text).toBe("*tethr health: Slack is failing*\nSlack: slack sentence.");
+    expect(posts).toHaveLength(3);
+  });
+
+  it("a backup that fails alerts; one that works doesn't", async () => {
+    const alert = () => void raiseAlert(db, backupFailedAlert());
+    await scheduledBackup(alert);
+    expect(posts).toHaveLength(0);
+    // A file where the backup folder should be: the archive can't be written.
+    const blocked = path.join(dir, "not-a-folder");
+    fs.writeFileSync(blocked, "x");
+    setEnv("TETHR_BACKUP_DIR", blocked);
+    try {
+      await scheduledBackup(alert);
+      await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      setEnv("TETHR_BACKUP_DIR", path.join(dir, "backups"));
+    }
+    expect(posts.map((p) => p.text.split("\n")[0])).toEqual(["*tethr's backup didn't run*"]);
+    expect((await bells()).map((n) => n.title)).toEqual(["tethr's backup didn't run"]);
+  });
+
+  it("a store restored from its mirror posts once to Slack; the bell is the store's own", async () => {
+    const pace = instanceStores().find((s) => s.name === "tethr-pace.json")!;
+    const file = process.env[pace.envVar]!;
+    const { editStore, readStore } = await import("../tethr/store-file.ts");
+    await editStore<{ level: string }, void>(pace, (data) => {
+      data[companyId] = { level: "normal" };
+      return { value: undefined, changed: true };
+    });
+    fs.writeFileSync(file, "{broken");
+    expect(readStore(pace)).toEqual({});
+    await editStore(pace, () => ({ value: undefined, changed: false }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(readStore(pace)).toEqual({ [companyId]: { level: "normal" } });
+    expect(posts.map((p) => p.text.split("\n")[0])).toEqual(["*tethr restored one of its files*"]);
+    expect(posts[0]!.text).toContain("tethr-pace.json couldn't be read, so tethr restored it from its copy in the database.");
+    // One bell: the store's own, not a second one from the alert.
+    expect((await bells()).map((n) => n.title)).toEqual(["tethr restored one of its files"]);
   });
 });

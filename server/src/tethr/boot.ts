@@ -84,8 +84,10 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   await foldInterviewsIntoMainChats(db).catch(() => {});
   // Phase 34: once an hour, the stores and memory files into one archive beside the
   // database backups, and a copy off the machine when TETHR_BACKUP_COPY_DIR is set.
+  // A backup that didn't run reaches people (health/alerts.ts: one Slack post and one bell an hour).
   const { startBackups } = await import("./backup.js");
-  startBackups();
+  const { backupFailedAlert, raiseAlert } = await import("./health/alerts.js");
+  startBackups(() => void raiseAlert(db, backupFailedAlert()));
   // Start Slack Socket Mode if configured (SLACK_APP_TOKEN) — lets tag/DM reach
   // a local server with no public URL. No-op when the token is unset.
   const { startSlackSocketMode } = await import("./slack.js");
@@ -109,6 +111,10 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // Phase 32: a brain that ran out of usage is held until its reset; holds lift once a minute.
   const { startLimitWatch } = await import("./assistant/brains.js");
   startLimitWatch(db);
+  // Phase 34: once a minute tethr reads its own health; chat turns that keep failing and a check
+  // that stays bad reach Slack and the bell.
+  const { startHealthWatch } = await import("./health/watch.js");
+  startHealthWatch(db);
 }
 
 /**

@@ -82,6 +82,7 @@ import { recordIntegrationsChanges } from "../tethr/facts/settings-feed.js";
 import { tethrFactsRoutes } from "./tethr-facts.js";
 import { tethrActivityRoutes } from "./tethr-activity.js";
 import { tethrStoresRoutes } from "./tethr-stores.js";
+import { reportTethrRouteErrors } from "./tethr-errors.js";
 import { isCutOffTurn } from "../tethr/assistant/restart.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
@@ -2779,6 +2780,9 @@ export function tethrRoutes(db: Db) {
     }).catch(() => {});
     res.json(result);
   });
+
+  // Last: an error any tethr route threw reaches people, then goes on to core's handler.
+  router.use(reportTethrRouteErrors(db));
 
   return router;
 }

@@ -220,10 +220,21 @@ async function refreshMirror(): Promise<void> {
   await mirrorAllMemoryFiles(builtinMemoryRoot());
 }
 
-/** Once an hour (never under tests): the mirror refreshed, one archive, the copy off the machine. */
-export function startBackups(): void {
+/** One scheduled backup: the mirror refreshed, one archive, the copy off the machine. A failure is logged and handed to `onFailure`; it never throws. */
+export async function scheduledBackup(onFailure: () => void = () => {}): Promise<void> {
+  try {
+    await refreshMirror();
+    await runBackup();
+  } catch (err) {
+    logFailure("the hourly tethr backup")(err);
+    onFailure();
+  }
+}
+
+/** Once an hour (never under tests). `onFailure` hears about a backup that didn't run (boot raises the alert). */
+export function startBackups(onFailure?: () => void): void {
   if (process.env.VITEST) return;
-  const run = () => void refreshMirror().then(() => runBackup()).catch(logFailure("the hourly tethr backup"));
+  const run = () => void scheduledBackup(onFailure);
   setTimeout(run, 2 * MINUTE).unref();
   setInterval(run, HOUR).unref();
 }
