@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/shared";
 import { editStore, readStore, storeRef } from "./store-file.js";
 import type { ConnectorMode } from "./assistant/policy.js";
+import { labelOfServer, providerOfServer, serversOfLabel, splitMcpTool } from "./connections/labels.js";
 import { GOOGLE_ADS_WRITE_TOOLS } from "./native-connectors.js";
 
 // Integrations config for the chat assistant (phase 18): per-connector modes
@@ -354,7 +355,8 @@ export function denyRulesFor(cfg: IntegrationsConfig): string[] {
   for (const [label, setting] of Object.entries(cfg.connectors)) {
     if (setting.mode !== "off") continue;
     if (label === "Google Ads") rules.push(...GOOGLE_ADS_WRITE_TOOLS.map((t) => `mcp__tethr__${t}`));
-    else rules.push(label === "Tethr tools" ? "mcp__tethr" : `mcp__claude_ai_${label.replace(/ /g, "_")}`);
+    // Every server that provides this connection: the claude.ai connector and a company entry of that name.
+    else rules.push(...serversOfLabel(label).map((server) => `mcp__${server}`));
   }
   // A default of "off" for unlisted connectors is enforced by the gate (decide()).
   return rules;
@@ -393,6 +395,8 @@ function googleAdsLine(cfg: IntegrationsConfig): string {
   return "- Google Ads: reports only (google_ads_report). For a change, hand the person a checklist with the exact settings.";
 }
 
+const isConnection = (server: string) => providerOfServer(server) === "company" || server.startsWith("claude_ai_");
+
 /** Remember tool names seen on real turns (cheap discovery for the Integrations page). */
 export async function recordDiscoveredTools(companyId: string, toolNames: string[]): Promise<void> {
   if (!toolNames.length) return;
@@ -400,12 +404,11 @@ export async function recordDiscoveredTools(companyId: string, toolNames: string
   const connectors: Record<string, string[]> = { ...(cfg.discovered?.connectors ?? {}) };
   let changed = false;
   for (const t of toolNames) {
-    if (!t.startsWith("mcp__claude_ai_")) continue;
-    const rest = t.slice("mcp__claude_ai_".length);
-    const sep = rest.indexOf("__");
-    if (sep <= 0) continue;
-    const label = rest.slice(0, sep).replace(/_/g, " ");
-    const name = rest.slice(sep + 2);
+    const mcp = splitMcpTool(t);
+    // A claude.ai connector or a company connection; not tethr's own tools, not a stray MCP server of the login's.
+    if (!mcp || !isConnection(mcp.server)) continue;
+    const label = labelOfServer(mcp.server, mcp.name);
+    const name = mcp.name;
     const list = connectors[label] ?? [];
     if (!list.includes(name)) {
       connectors[label] = [...list, name].sort();

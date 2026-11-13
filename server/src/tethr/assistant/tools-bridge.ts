@@ -101,6 +101,17 @@ export function buildMcpConfig(opts: { nodePath: string; bridgeScript: string; t
   };
 }
 
+/**
+ * A turn's whole MCP config: tethr's own tools (when they are on) and the
+ * company's connections (connections/company.ts). Null when there is nothing to
+ * add. A company connection's key lives only in this file.
+ */
+export function buildTurnMcpConfig(opts: { nodePath: string; bridgeScript: string | null; token: string; url: string; companyServers: Record<string, unknown> }) {
+  const own = opts.bridgeScript ? buildMcpConfig({ ...opts, bridgeScript: opts.bridgeScript }).mcpServers : {};
+  const mcpServers = { ...own, ...opts.companyServers };
+  return Object.keys(mcpServers).length ? { mcpServers } : null;
+}
+
 /** The per-turn MCP config (it holds the turn's token: owner-only, removed after the turn). */
 export async function writeMcpConfig(runId: string, config: unknown): Promise<string> {
   const dir = path.join(assistantHome(), "mcp");

@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { writeAtomic } from "../atomic.js";
 import { loginsRoot } from "./logins.js";
+import type { TethrModelJob } from "@paperclipai/shared";
 import type { SandboxRoom } from "./sandbox.js";
 import { assistantHome } from "./workspace.js";
 
@@ -36,6 +37,10 @@ export interface HookTokenContext {
   room?: SandboxRoom;
   /** The study a plan, research or apply turn belongs to. */
   studyId?: string;
+  /** Phase 33: the kind of work this turn is, and the brain it runs on ("login:mac", "login:<id>",
+   * "key"): the gate asks whose connections that login's are (connections/owners.ts). */
+  job?: TethrModelJob;
+  brain?: string;
 }
 
 const tokens = new Map<string, HookTokenContext & { expiresAt: number | null }>();
@@ -70,6 +75,8 @@ export function resolveHookToken(token: string | undefined | null): HookTokenCon
     ...(entry.slack ? { slack: entry.slack } : {}),
     ...(entry.room ? { room: entry.room } : {}),
     ...(entry.studyId ? { studyId: entry.studyId } : {}),
+    ...(entry.job ? { job: entry.job } : {}),
+    ...(entry.brain ? { brain: entry.brain } : {}),
   };
 }
 

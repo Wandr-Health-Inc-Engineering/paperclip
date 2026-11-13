@@ -16,6 +16,7 @@ import { roomDir } from "../learn/rooms.js";
 import { recordSkillUse } from "../learn/skill-use.js";
 import { sandboxRefusal } from "./sandbox.js";
 import { teamService, type TeamAgent } from "../team.js";
+import { connectionRefusal, personalConnectionOf } from "../connections/owners.js";
 import { readableRoots, workspaceDir } from "./workspace.js";
 
 // The approval gate's server side (phase 18). The hook script POSTs Claude Code's
@@ -93,6 +94,15 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   if (member) {
     const refusal = agentToolRefusal(member, toolName, c.connector);
     if (refusal) return preDecision("deny", refusal);
+  }
+  // Phase 33: a connector that comes from a person's Claude login is theirs. Only their
+  // own turns use it, or an agent they lent it to. If that can't be checked, nothing runs.
+  const turn = { threadId: ctx.threadId, runId: ctx.runId, brain: ctx.brain, job: ctx.job, agent: member };
+  try {
+    const notTheirs = await connectionRefusal(db, ctx.companyId, toolName, turn);
+    if (notTheirs) return preDecision("deny", notTheirs);
+  } catch {
+    return preDecision("deny", "Tethr approval gate: couldn't check whose connection this is, so this was not done. Try again.");
   }
   // A web page whose name resolves to this Mac or its network is blocked like
   // a literal localhost address (tethr answers loopback requests as Mark). Looked
@@ -218,6 +228,8 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
       held,
       // Read here, where the account was just checked: an amount tethr couldn't read is never "inside the budget".
       spend: spend ? { amountUsd: spend.amount, withinBudget: spend.withinCap && spend.amount !== null && !held } : null,
+      // A person's own connection: they may decide what goes out through it (card-rights.ts).
+      connectionOwnerMemberId: (await personalConnectionOf(db, ctx.companyId, toolName, turn))?.ownerMemberId ?? null,
       ...(member ? { actor: { agentId: member.agentId, tag: member.tag } } : {}),
     });
     return preDecision(

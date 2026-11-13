@@ -7,6 +7,7 @@ import { getDefaultCompanyGoal } from "../services/goals.js";
 import { issueService } from "../services/issues.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
 import { routineService } from "../services/routines.js";
+import { logFailure } from "./best-effort.js";
 import { goalsService } from "./goals.js";
 import { stableThreadId } from "./ids.js";
 import { findConnection, needResolver } from "./connections.js";
@@ -659,8 +660,19 @@ export function teamService(db: Db) {
         goalId,
       },
     }).catch(() => {});
+    await lendOwnConnections(companyId, agent, actor);
     if (spec.firstTask) await assign(companyId, agent.tag, spec.firstTask, { agentId: lead?.agentId ?? router.agent.id });
     return agent;
+  }
+
+  /**
+   * Phase 33: a person who gives an agent its tools (made it, approved its card, changed its tools)
+   * lends it their own personal connections among them. Best effort: the agent exists either way.
+   */
+  async function lendOwnConnections(companyId: string, agent: Pick<TeamAgent, "tag" | "connectors">, actor: Actor): Promise<void> {
+    if (!actor.userId) return;
+    const { lendOnGrant } = await import("./connections/owners.js");
+    await lendOnGrant(db, companyId, agent, actor.userId).catch(logFailure("lending a person's connections to an agent", { tag: agent.tag }));
   }
 
   async function update(companyId: string, tag: string, patch: TeamPatch, actor: Actor): Promise<TeamAgent> {
@@ -733,6 +745,7 @@ export function teamService(db: Db) {
     }).catch(() => {});
     const updated = (await get(companyId, agent.tag))!;
     await feedChanges(companyId, agent, updated, actor);
+    if (patch.connectors) await lendOwnConnections(companyId, updated, actor);
     return updated;
   }
 

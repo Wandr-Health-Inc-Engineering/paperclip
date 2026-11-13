@@ -87,12 +87,19 @@ function withinBudgetOf(output: OutputRow): boolean | null {
   return typeof spend?.withinBudget === "boolean" ? spend.withinBudget : null;
 }
 
+/** A card that would act through a person's own connection says whose (written by the gate). */
+function connectionOwnerOf(output: OutputRow): string | null {
+  const owner = (output.meta as { connectionOwnerMemberId?: unknown } | null)?.connectionOwnerMemberId;
+  return typeof owner === "string" && owner ? owner : null;
+}
+
 function factsOfOutput(output: OutputRow, roster: TeamAgent[], put: PutTo): CardFacts {
   const agent = roster.find((a) => a.agentId === output.agentId) ?? null;
   return {
     kind: output.kind,
     sensitivity: output.sensitivity,
-    ownerMemberId: agent?.owner?.memberId ?? null,
+    // tethr's own card through a person's connection (their mail in their own chat) is that person's to decide.
+    ownerMemberId: agent?.owner?.memberId ?? connectionOwnerOf(output),
     askedByMemberId: output.routeRunId ? (put.byRun.get(output.routeRunId) ?? null) : null,
     withinBudget: withinBudgetOf(output),
   };

@@ -21,6 +21,7 @@ import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposal
 import { describePatch, teamConnectorLabels, teamService, type TeamAgent, type TeamPatch } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { refuse, requirePerson, requireRight } from "./tethr-people.js";
+import { loansView } from "./tethr-connections.js";
 import { firstNameOf } from "../tethr/company.js";
 import { canChangeAgent } from "../tethr/rights.js";
 import { cardRightsService } from "../tethr/card-rights.js";
@@ -203,6 +204,8 @@ export function tethrTeamRoutes(db: Db): Router {
       modelChoice: modelChoiceFor(companyId, agent, all),
       // Phase 32: where its work runs, once agents' work was moved off this Mac's login.
       runsOn: agentRunsOn(companyId, agent),
+      // Phase 33: the personal connections lent to it, and whose each is.
+      loans: await loansView(db, companyId, agent.tag),
       paused: agent.paused,
       // Whom it answers to, and who could be picked (a sub-agent answers to its lead's person).
       owner: agent.owner ? { memberId: agent.owner.memberId, name: agent.owner.name, title: agent.owner.title, chosen: agent.owner.chosen } : null,

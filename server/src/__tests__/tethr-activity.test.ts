@@ -367,6 +367,8 @@ describePg("live map: the team's activity", () => {
     expect(new Set(a.events.map((e) => e.id)).size).toBe(a.events.length);
     expect(texts(a.events)).toEqual([
       "tethr asked Sam Rivera to approve a message to someone outside in Gmail",
+      // Phase 33: the person who approved @mailer lent it their own Gmail, which is news on a team of more than one.
+      "Sam Rivera lent Gmail (from This Mac's login) to @mailer",
       "tethr gave Sam Rivera a checklist",
       "@mailer asked Dana Lee a question",
       "@keyword-scout told @paid-ads it couldn't finish WD-8",
@@ -390,7 +392,8 @@ describePg("live map: the team's activity", () => {
     const steps = a.events.filter((e) => e.kind === "step");
     // The budget tool call is the change; the held email is the card; the refusal is its own step.
     expect(steps.some((e) => e.id === `step:${taskTurn.id}:tu_150`)).toBe(false);
-    expect(a.events.filter((e) => e.kind === "change")).toHaveLength(1);
+    // (Besides the loan of Gmail to @mailer, which is a change of its own.)
+    expect(a.events.filter((e) => e.kind === "change" && !e.text.includes(" lent "))).toHaveLength(1);
     expect(steps.some((e) => e.id === `step:${mainTurn.id}:tu_60`)).toBe(false);
     expect(find(a, `card.made:${cardId}`)).toMatchObject({ kind: "card.made", tone: "waiting", from: "tethr", to: `person:${sam.id}`, cardId, runId: mainTurn.id });
     expect(find(a, `step:${mainTurn.id}:tu_65`)).toMatchObject({ tone: "bad", to: "station:approvals" });
@@ -406,7 +409,7 @@ describePg("live map: the team's activity", () => {
     expect(find(a, `step:${mainTurn.id}:tu_10`)).toMatchObject({ from: "tethr", to: "station:web", tone: "neutral" });
     expect(find(a, `step:${mainTurn.id}:tu_30`)).toMatchObject({ to: "connection:Gmail" });
     expect(find(a, `step:${taskTurn.id}:tu_130`)).toMatchObject({ from: "agent:@paid-ads", to: "connection:Google Ads" });
-    const change = a.events.find((e) => e.kind === "change")!;
+    const change = a.events.find((e) => e.kind === "change" && !e.text.includes(" lent "))!;
     expect(change).toMatchObject({ from: "agent:@paid-ads", to: "connection:Google Ads", tone: "ok", runId: taskTurn.id });
     const report = a.events.find((e) => e.kind === "report")!;
     // A sub-agent reports to its lead, and its task turn was started by the lead's side of the map.

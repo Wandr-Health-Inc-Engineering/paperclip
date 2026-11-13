@@ -101,10 +101,12 @@ import { actedBy, callerOf, deciderOf, meView, type Caller } from "../tethr/iden
 import { canAnswer, canChangeAgent, canChangeMessage } from "../tethr/rights.js";
 import { cardRightsService, type AskedItem } from "../tethr/card-rights.js";
 import { cardVisibilityService } from "../tethr/card-visibility.js";
+import { connectionRefusal } from "../tethr/connections/owners.js";
 import { tethrSetupRoutes } from "./tethr-setup.js";
 import { tethrTeamRoutes } from "./tethr-team.js";
 import { tethrModelRoutes } from "./tethr-model.js";
 import { tethrBrainRoutes } from "./tethr-brains.js";
+import { connectionOwnersView, tethrConnectionRoutes } from "./tethr-connections.js";
 import { tethrMemoryRoutes } from "./tethr-memory.js";
 import { tethrGrowthMapRoutes } from "./tethr-growth-map.js";
 import { tethrDecisionRoutes } from "./tethr-decisions.js";
@@ -321,7 +323,12 @@ export function tethrRoutes(db: Db) {
     const approved = !!approvedCard;
     // The study tools exist only in the learner's rooms; the learner gets only its room's tools.
     const room = member?.sandbox ? (ctx.room ?? "desk") : null;
+    // Phase 33: the same person check as the hook (tethr's own tools are the company's, so it passes them).
+    const notTheirs = await connectionRefusal(db, ctx.companyId, fullName, { threadId: ctx.threadId, runId: ctx.runId, brain: ctx.brain, job: ctx.job, agent: member }).catch(
+      () => "Tethr approval gate: couldn't check whose connection this is, so this was not done. Try again.",
+    );
     const refusal =
+      notTheirs ??
       (member && room ? sandboxRefusal(member.tag, fullName, room) : null) ??
       (!room && STUDY_TOOL_SET.has(name) ? `Tethr approval gate: blocked. ${name} is only for the learner's study.` : null) ??
       (member ? agentToolRefusal(member, fullName, connector) : null) ??
@@ -1229,6 +1236,8 @@ export function tethrRoutes(db: Db) {
     const jevNote =
       jev === "ok" ? "Jev is connected." : jev === "missing" ? "Jev isn't set up yet: add TYPESAFE_API_KEY on the Environment page." : `Jev: ${jevHealthText(jev)}`;
     const roster = await teamService(db).list(companyId);
+    // Phase 33: whose each connection is. An agent's key learns nothing about people's logins.
+    const whose = getActorInfo(req).actorType === "user" ? await connectionOwnersView(db, companyId, await callerOf(req, db, companyId), labels) : null;
     res.json({
       defaultMode: cfg.defaultMode,
       internalAddresses: cfg.internalAddresses,
@@ -1258,8 +1267,16 @@ export function tethrRoutes(db: Db) {
           // The agent that owns this connection (facts/owners.ts), and the agents that could.
           owner: ((o) => (o ? { tag: o.tag, name: o.name, explicit: o.explicit } : null))(connectionOwner(cfg, roster, label)),
           couldOwn: roster.filter((a) => canOwn(a, label)).map((a) => a.tag),
+          // The company's, or a person's (and then which logins have it, whose they are, and who it is lent to).
+          provider: whose?.byLabel[label]?.provider ?? null,
+          viaCompanyKey: whose?.byLabel[label]?.viaCompanyKey ?? false,
+          logins: whose?.byLabel[label]?.logins ?? [],
+          // The agents that have it as a tool: who it could be lent to.
+          usedBy: roster.filter((a) => a.connectors.includes(label)).map((a) => a.tag),
         };
       }),
+      // For admins: what each person has connected, by name only.
+      people: whose?.people ?? [],
       discoveredAt: cfg.discovered?.at ?? null,
     });
   });
@@ -1420,6 +1437,7 @@ export function tethrRoutes(db: Db) {
   router.use(tethrFactsRoutes(db));
   router.use(tethrActivityRoutes(db));
   router.use(tethrStoresRoutes(db));
+  router.use(tethrConnectionRoutes(db));
 
   router.put("/tethr/:companyId/integrations", async (req, res) => {
     const companyId = req.params.companyId as string;

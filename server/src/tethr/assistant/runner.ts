@@ -31,7 +31,10 @@ import { TETHR_TOOL_DEFS, TETHR_TOOLS_LABEL } from "./tethr-tools.js";
 
 /** Tethr tools other than the team tools (a lead without "Tethr tools" gets only the team ones). */
 const NON_TEAM_TETHR_TOOLS = TETHR_TOOL_DEFS.map((d) => d.name).filter((n) => !(TEAM_TOOL_NAMES as readonly string[]).includes(n));
-import { buildMcpConfig, ensureToolsBridge, removeMcpConfig, writeMcpConfig } from "./tools-bridge.js";
+import { buildTurnMcpConfig, ensureToolsBridge, removeMcpConfig, writeMcpConfig } from "./tools-bridge.js";
+import { companyEntries, companyMcpServers } from "../connections/company.js";
+import { claudeAiServer } from "../connections/labels.js";
+import { noteSeenOnLogin } from "../connections/loans.js";
 import { claudeMdExcludesFor, ensureWorkspace, readableRoots } from "./workspace.js";
 import { switchesContextText } from "./switches.js";
 import { connectionsContextText } from "../connections.js";
@@ -191,6 +194,9 @@ const state: QueueState = {
   stopped: new Set(),
   preparing: new Set(),
 };
+
+/** Company work: an agent's turn, or any kind of work that isn't a person's chat (brains.ts says the same). */
+const companyWorkOf = (job: TethrModelJob, agent: unknown): boolean => !!agent || job !== "chat";
 
 /** Cards in a chat that aren't turns of the conversation (never replayed as one; a person may dismiss them). */
 export const CARD_SOURCES: ReadonlySet<string> = new Set(["tethr-agent-report", "tethr-agent-joined", "tethr-lesson", "tethr-inbox", "tethr-idea", "tethr-study-card"]);
@@ -558,15 +564,19 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       ({ personaPath, skillDir } = await ensurePersona());
       const hookScript = await ensureHookScript();
       if (tethrTools) bridgeScript = await ensureToolsBridge();
+      // Phase 33: where the company has its own connection, its work never sees a person's connector of that name.
+      const shadowed = companyWorkOf(job, member) ? companyEntries().map((entry) => `mcp__${claudeAiServer(entry.label)}`) : [];
       const deny = [
         ...denyRulesFor(cfg),
         ...(member ? agentDenyRules(member.connectors, teamConnectorLabels(companyId), { lead: member.lead, otherTethrTools: NON_TEAM_TETHR_TOOLS }) : []),
         ...(room ? roomDenyRules(room, TETHR_TOOL_DEFS.map((d) => d.name)) : []),
+        ...shadowed,
       ];
       settingsPath = await writeSettingsFile(
         companyId,
         buildSettings({ nodePath: process.execPath, hookScript, deny, claudeMdExcludes: claudeMdExcludesFor(ws.dir) }),
-        member ? `agent-${member.tag}${room ? `-${room}` : ""}` : undefined,
+        // Its own file where its rules differ from a person's chat, so two turns starting together never swap them.
+        member ? `agent-${member.tag}${room ? `-${room}` : ""}` : shadowed.length ? "company-work" : undefined,
       );
     } catch (err) {
       await finish(runId, {
@@ -682,13 +692,16 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       ...(slackTarget ? { slack: slackTarget } : {}),
       ...(room ? { room } : {}),
       ...(study ? { studyId: study.studyId } : {}),
+      job,
+      brain: brainKey(picked.brain),
     });
-    // Tethr's own tools (score_list, keyword_ideas) as the MCP server "tethr".
-    // Best-effort: without it the turn still runs, just without those tools.
-    let mcpConfigPath: string | null = null;
-    if (bridgeScript) {
-      mcpConfigPath = await writeMcpConfig(runId, buildMcpConfig({ nodePath: process.execPath, bridgeScript, token, url: selfApiUrl() })).catch(() => null);
-    }
+    // Tethr's own tools (score_list, keyword_ideas) as the MCP server "tethr", and the
+    // company's own connections (phase 33). Best-effort: without it the turn still runs,
+    // just without those tools. A sealed room and a private turn get no company connection.
+    const companyServers =
+      room || style === PRIVATE_TURN ? {} : companyMcpServers((label) => modeFor(cfg, label) !== "off" && (!member || member.connectors.includes(label)));
+    const mcpConfig = buildTurnMcpConfig({ nodePath: process.execPath, bridgeScript, token, url: selfApiUrl(), companyServers });
+    const mcpConfigPath = mcpConfig ? await writeMcpConfig(runId, mcpConfig).catch(() => null) : null;
     const mirror = mirrorDir();
     const turn = newTurnState();
     const eventCtx = {
@@ -863,6 +876,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       }
     }
     void recordDiscoveredTools(companyId, [...turn.toolNames]).catch(() => {});
+    // Phase 33: a claude.ai connector belongs to the login the turn ran on.
+    if (picked.brain.kind === "login") void noteSeenOnLogin(companyId, picked.brain.loginId, [...turn.toolNames]).catch(() => {});
     // Phase 25: the finished turn goes into Hermes, so recall can find it later.
     if (style.savesSession && status === "done") indexTurnSoon(db, runId, companyId);
 

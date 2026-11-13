@@ -96,6 +96,8 @@ export function instanceStores(): StoreRef[] {
     // Phase 32: the Claude logins, which brain runs what, and the holds. A login's folder
     // (its sign-in) stays on disk; only tethr's record of it goes.
     pick("TETHR_LOGINS_FILE", "tethr-logins.json"),
+    // Phase 33: what each login has connected, and the connections lent to agents.
+    pick("TETHR_CONNECTION_OWNERS_FILE", "tethr-connection-owners.json"),
   ];
 }
 
