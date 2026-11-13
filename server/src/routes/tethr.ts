@@ -48,7 +48,7 @@ import { handlePostToolUse, handlePreToolUse } from "../tethr/assistant/hook-han
 import { runTethrTool, TETHR_TOOL_DEFS, TETHR_TOOLS_LABEL, TETHR_TOOLS_SERVER } from "../tethr/assistant/tethr-tools.js";
 import { classify, decide, kindsForConnector } from "../tethr/assistant/policy.js";
 import { AGENT_ALWAYS_TOOLS, agentToolRefusal, TEAM_TOOL_NAMES, TeamInputError } from "../tethr/team-spec.js";
-import { answerQuestion, answerText, closeQuestionsAnsweredInChat, getQuestion, QuestionInputError, questionsByRun } from "../tethr/assistant/questions.js";
+import { answerQuestion, answerText, closeQuestionsAnsweredInChat, getQuestion, QUESTION_LIMITS, QuestionInputError, questionsByRun } from "../tethr/assistant/questions.js";
 import { checklistDismissedNote, checklistDoneText, ChecklistInputError, checklistsByRun, dismissChecklist, getChecklist, setChecklistStep } from "../tethr/assistant/checklists.js";
 import { settleConnectionCard, stillMissing, withAccess } from "../tethr/team-needs.js";
 import { connectionCardsOnCreationTurns, needsYouOnReportCards } from "../tethr/needs-you.js";
@@ -83,6 +83,7 @@ import { tethrFactsRoutes } from "./tethr-facts.js";
 import { tethrActivityRoutes } from "./tethr-activity.js";
 import { tethrStoresRoutes } from "./tethr-stores.js";
 import { reportTethrRouteErrors } from "./tethr-errors.js";
+import { CARD_NOTE_MAX, CHAT_MESSAGE_MAX, refuseTooLong } from "../tethr/message-size.js";
 import { isCutOffTurn } from "../tethr/assistant/restart.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
@@ -562,6 +563,7 @@ export function tethrRoutes(db: Db) {
       res.status(400).json({ error: "request is required" });
       return;
     }
+    if (refuseTooLong(res, requestText, CHAT_MESSAGE_MAX, "message")) return;
     const threadId = req.body?.threadId ? String(req.body.threadId) : null;
     if (threadId && !UUID_RE.test(threadId)) {
       res.status(400).json({ error: "threadId isn't a chat id" });
@@ -695,6 +697,7 @@ export function tethrRoutes(db: Db) {
     if (!caller) return;
     const actor = getActorInfo(req);
     const typed = String(req.body?.request ?? "").trim();
+    if (refuseTooLong(res, typed, CHAT_MESSAGE_MAX, "message")) return;
     const files = await validateAttachments(workspaceDir().dir, req.body?.attachments);
     if (!Array.isArray(files)) {
       res.status(400).json({ error: files.error });
@@ -890,6 +893,7 @@ export function tethrRoutes(db: Db) {
     if (!caller) return;
     const actor = getActorInfo(req);
     const typed = String(req.body?.text ?? "").trim();
+    if (refuseTooLong(res, typed, CHAT_MESSAGE_MAX, "message")) return;
     const files = await validateAttachments(workspaceDir().dir, req.body?.attachments);
     if (!Array.isArray(files)) {
       res.status(400).json({ error: files.error });
@@ -924,6 +928,7 @@ export function tethrRoutes(db: Db) {
     assertCompanyAccess(req, companyId);
     const caller = await requireRight(req, res, db, companyId, "work", "answer a question");
     if (!caller) return;
+    if (refuseTooLong(res, req.body?.comment, QUESTION_LIMITS.comment, "comment")) return;
     const actor = getActorInfo(req);
     const userId = actor.actorType === "user" ? actor.actorId : null;
     let question;
@@ -1479,6 +1484,7 @@ export function tethrRoutes(db: Db) {
     }
     const caller = await requireRight(req, res, db, companyId, "work", "decide a card");
     if (!caller) return;
+    if (refuseTooLong(res, req.body?.note, CARD_NOTE_MAX, "note")) return;
     if (!(await mayDecide(caller, companyId, req.params.id as string, res))) return;
     try {
       const updated = await gating.decide({

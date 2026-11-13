@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 import express from "express";
+import pino from "pino";
+import { pinoHttp } from "pino-http";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
@@ -28,6 +31,8 @@ import {
   storeAlert,
 } from "../tethr/health/alerts.ts";
 import { __resetHealthWatch, alertOnHealth, BAD_TICKS_BEFORE_ALERT, checkHealthAndAlert } from "../tethr/health/watch.ts";
+import { REQUEST_LOG_REDACTION, shapeOf, withoutQueryValues } from "../tethr/log-safety.ts";
+import { CARD_NOTE_MAX, CHAT_MESSAGE_MAX, tooLongReason } from "../tethr/message-size.ts";
 import {
   agentsCheck,
   backupCheck,
@@ -208,6 +213,90 @@ describe("Slack never reads a model's or a person's words as markup", () => {
     }
     // With no public address set, no link is tethr's own.
     expect(safeSlackText("<https://tethr.example.com/queue/o1|Review it in tethr>")).toBe("&lt;https://tethr.example.com/queue/o1|Review it in tethr&gt;");
+  });
+});
+
+describe("what the request log keeps", () => {
+  /** A logger set up like the server's, writing to memory. */
+  function capture() {
+    const lines: string[] = [];
+    const sink = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    });
+    return { lines, logger: pino({ redact: REQUEST_LOG_REDACTION }, sink) };
+  }
+
+  it("keeps a body as its shape: names, kinds and sizes, never the values", () => {
+    expect(shapeOf({ key: "SLACK_BOT_TOKEN", value: "xoxb-1", count: 3, on: true, none: null, tags: ["a", "b", "c", "d"], apiKey: "sk-live", login: { password: "hunter2", name: "Jane" } })).toEqual({
+      key: "[text, 15 characters]",
+      value: "[text, 6 characters]",
+      count: "[number]",
+      on: "[boolean]",
+      none: null,
+      tags: ["[text, 1 characters]", "[text, 1 characters]", "[text, 1 characters]", "[and 1 more]"],
+      apiKey: "[Redacted]",
+      login: { password: "[Redacted]", name: "[text, 4 characters]" },
+    });
+    expect(shapeOf("just text")).toBe("[text, 9 characters]");
+    expect(shapeOf({ a: { b: { c: { d: { e: "deep" } } } } })).toEqual({ a: { b: { c: { d: "[object]" } } } });
+  });
+
+  it("a refused request logs no cookie, no sign-in header and nothing the body or the query said", async () => {
+    const { lines, logger } = capture();
+    const probe = express();
+    probe.use(express.json());
+    // The same keys the server's logger writes a failed request under.
+    probe.use(pinoHttp({ logger, customProps: (req, res) => (res.statusCode >= 400 ? { reqBody: (req as express.Request).body, reqQuery: (req as express.Request).query } : {}) }));
+    probe.put("/api/tethr/c1/env", (_req, res) => {
+      res.setHeader("set-cookie", "session=made-by-the-server");
+      res.status(400).json({ error: "That name isn't allowed." });
+    });
+    await request(probe)
+      .put("/api/tethr/c1/env?search=Jane%20Doe")
+      .set("Cookie", "better-auth.session=cookie-value-1")
+      .set("Authorization", "Bearer agent-key-1")
+      .set("X-Slack-Signature", "v0=signature-1")
+      .send({ key: "SLACK_BOT_TOKEN", value: "xoxb-the-real-token", note: "Jane Doe asked about her order", apiKey: "sk-live-1" });
+
+    const entry = JSON.parse(lines.at(-1)!);
+    expect(entry.reqBody).toEqual({ key: "[text, 15 characters]", value: "[text, 19 characters]", note: "[text, 30 characters]", apiKey: "[Redacted]" });
+    expect(entry.reqQuery).toEqual({ search: "[text, 8 characters]" });
+    expect(entry.req.headers).toMatchObject({ cookie: "[Redacted]", authorization: "[Redacted]", "x-slack-signature": "[Redacted]" });
+    expect(entry.res.headers["set-cookie"]).toBe("[Redacted]");
+    const log = lines.join("");
+    for (const kept of ["cookie-value-1", "agent-key-1", "signature-1", "xoxb-the-real-token", "asked about her order", "sk-live-1", "made-by-the-server"]) expect(log).not.toContain(kept);
+  });
+
+  it("a failed database query keeps its statement and drops the values it ran with", () => {
+    expect(withoutQueryValues("Failed query: insert into notes values ($1)\nparams: Jane Doe,her order")).toBe("Failed query: insert into notes values ($1)\nparams: [Redacted]");
+    expect(withoutQueryValues("Failed query: x\nparams: line one\nline two\n    at run (file.ts:1:1)")).toBe("Failed query: x\nparams: [Redacted]\n    at run (file.ts:1:1)");
+    expect(withoutQueryValues("Something else broke")).toBe("Something else broke");
+
+    const { lines, logger } = capture();
+    const failed = Object.assign(new Error("Failed query: insert into notes values ($1)\nparams: Jane Doe,her order"), { query: "insert into notes values ($1)", params: ["Jane Doe", "her order"] });
+    logger.error({ err: failed }, "request failed");
+    const entry = JSON.parse(lines.at(-1)!);
+    expect(entry.err.message).toBe("Failed query: insert into notes values ($1)\nparams: [Redacted]");
+    expect(entry.err.params).toBe("[Redacted]");
+    expect(lines.join("")).not.toContain("Jane Doe");
+  });
+
+  it("is what the server's own logger is built with", () => {
+    const source = fs.readFileSync(new URL("../middleware/logger.ts", import.meta.url), "utf8");
+    expect(source).toContain("redact: REQUEST_LOG_REDACTION,");
+  });
+});
+
+describe("how much a person can send in one go", () => {
+  it("says plainly when a text is too long, and lets one at the limit through", () => {
+    expect(tooLongReason("x".repeat(CHAT_MESSAGE_MAX), CHAT_MESSAGE_MAX, "message")).toBeNull();
+    expect(tooLongReason("x".repeat(CHAT_MESSAGE_MAX + 1), CHAT_MESSAGE_MAX, "message")).toBe(
+      "That message is too long: 40,001 characters, and the most is 40,000. Shorten it, or attach the long part as a file.",
+    );
+    expect(tooLongReason(undefined, CARD_NOTE_MAX, "note")).toBeNull();
   });
 });
 
@@ -637,5 +726,35 @@ describePg("health on a real database", () => {
       await routeInboundKickoff(db, { requestText: "resume agents", channel: "D0ADMIN", threadTs: "2.4", isDM: true, userId: "UADMIN001" });
       expect(isAgentsPaused(companyId)).toBe(false);
     });
+  });
+
+  // ---- the size of a message -------------------------------------------------------
+
+  it("refuses a chat message, an answer or a note that is too long, before anything is started", async () => {
+    const person = express();
+    person.use(express.json({ limit: "1mb" }));
+    person.use((req, _res, next) => {
+      (req as unknown as { actor: unknown }).actor = { type: "board", source: "local_implicit", userId: "local-board", isInstanceAdmin: true };
+      next();
+    });
+    person.use("/api", tethrRoutes(db));
+    const url = (p: string) => `/api/tethr/${companyId}${p}`;
+    const long = "x".repeat(CHAT_MESSAGE_MAX + 1);
+    const tooLong = /^That (message|comment|note) is too long: [\d,]+ characters, and the most is [\d,]+\./;
+    const anId = "00000000-0000-4000-8000-000000000001";
+
+    for (const [path, body] of [
+      ["/chats", { request: long }],
+      [`/chats/${companyId}/messages`, { text: long }],
+      ["/route", { request: long }],
+      [`/questions/${anId}/answer`, { choice: "approve", comment: "x".repeat(2_001) }],
+      [`/outputs/${anId}/decide`, { decision: "reject", note: "x".repeat(CARD_NOTE_MAX + 1) }],
+    ] as const) {
+      const res = await request(person).post(url(path)).send(body);
+      expect(res.status, path).toBe(413);
+      expect(res.body.error, path).toMatch(tooLong);
+    }
+    // Nothing was queued for any of them.
+    expect(await db.select().from(tethrRouteRuns)).toEqual([]);
   });
 });
