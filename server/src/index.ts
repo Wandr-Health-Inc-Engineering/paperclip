@@ -40,7 +40,7 @@ import { createFeedbackTraceShareClientFromConfig } from "./services/feedback-sh
 import { buildRuntimeApiCandidateUrls, choosePrimaryRuntimeApiUrl } from "./runtime-api.js";
 import { createPluginWorkerManager } from "./services/plugin-worker-manager.js";
 import { createStorageServiceFromConfig } from "./storage/index.js";
-import { maybeAutoSeed } from "./tethr/boot.js";
+import { maybeAutoSeed, prepareTethr } from "./tethr/boot.js";
 import { printStartupBanner } from "./startup-banner.js";
 import { getBoardClaimWarningUrl, initializeBoardClaimChallenge } from "./board-claim.js";
 import { maybePersistWorktreeRuntimePorts } from "./worktree-config.js";
@@ -620,6 +620,8 @@ export async function startServer(): Promise<StartedServer> {
     resolveSession,
     pluginWorkerManager,
   });
+  // Tethr: stores restored from their mirror before anything is served (see DECISIONS.md).
+  await prepareTethr(db as any);
   // Tethr: seed the Wandr Growth company on first boot (see DECISIONS.md).
   void maybeAutoSeed(db as any);
   const server = createServer(app as unknown as Parameters<typeof createServer>[0]);

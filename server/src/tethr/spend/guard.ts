@@ -2,7 +2,7 @@ import { parseMcpTool, type Classified } from "../assistant/policy.js";
 import type { ConnectorAutonomy } from "../integrations.js";
 import { spendAdapterFor } from "./adapters.js";
 import { formatMoney, monthlyAmountOf } from "./amount.js";
-import { spentThisMonth } from "./log.js";
+import { spendCountUnknown, spentThisMonth } from "./log.js";
 
 // The spending check the gate makes before deciding (hook-handler.ts, and the
 // tools endpoint for tethr's own tools). It settles whether a call spends more
@@ -23,7 +23,17 @@ function toolOf(c: Classified): string {
   return parseMcpTool(c.tool)?.name ?? c.tool;
 }
 
+/** Why spending asks while tethr's own record of the month is lost. */
+export const SPEND_COUNT_UNKNOWN_NOTE = "tethr lost its record of what it spent this month, so spending asks until an admin clears that on the Integrations page";
+
 export async function checkSpend(companyId: string, c: Classified, input: Record<string, unknown>, autonomy: ConnectorAutonomy): Promise<SpendCheck> {
+  const check = await assessSpend(companyId, c, input, autonomy);
+  // Fail safe: with the month's count unknown, nothing that spends runs on its own.
+  if (check.classified.cls !== "money" || !spendCountUnknown(companyId)) return check;
+  return { ...check, withinCap: false, spendNote: SPEND_COUNT_UNKNOWN_NOTE };
+}
+
+async function assessSpend(companyId: string, c: Classified, input: Record<string, unknown>, autonomy: ConnectorAutonomy): Promise<SpendCheck> {
   const cap = autonomy.spend.monthlyCapUsd;
   const capText = (currency: string) => (cap !== null ? `the cap is ${formatMoney(cap, currency)} a month` : "no monthly cap is set");
   const adapter = spendAdapterFor(c.connector);

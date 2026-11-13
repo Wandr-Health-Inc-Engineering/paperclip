@@ -1,8 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
 import type { TethrJobChoice } from "@paperclipai/shared";
-import { serialize, writeAtomic } from "./atomic.js";
+import { editStore, lostFor, readStore, storeRef } from "./store-file.js";
 
 // Chat-first Console (phase 17, Mark's model): one ongoing MAIN chat with
 // @tethr, plus SIDE chats he opens on purpose for a focused task or side
@@ -72,32 +69,18 @@ interface ChatsFile {
 
 const TITLE_MAX = 60;
 
-function configPath(): string {
-  if (process.env.TETHR_CHATS_FILE) return process.env.TETHR_CHATS_FILE;
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-chats.json");
-}
+export const CHATS_STORE = storeRef("TETHR_CHATS_FILE", "tethr-chats.json");
 
 function readFile(): ChatsFile {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(configPath(), "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as ChatsFile) : {};
-  } catch {
-    return {};
-  }
+  return readStore<CompanyChats>(CHATS_STORE);
 }
 
-/** Serialized read-modify-write of the file (atomic write). `fn` mutates the
- * freshly read data and says whether anything changed. Concurrent turns and
- * approvals never drop each other's updates, and a reader never sees a
- * half-written file (which used to read as {} and wipe everything). */
+/** Serialized read-modify-write of the file (atomic write, mirrored). `fn`
+ * mutates the freshly read data and says whether anything changed. Concurrent
+ * turns and approvals never drop each other's updates, and a file that can't be
+ * read is kept aside and restored, never read as {} (store-file.ts). */
 function mutate<T>(fn: (data: ChatsFile) => { value: T; changed: boolean }): Promise<T> {
-  const file = configPath();
-  return serialize(file, async () => {
-    const data = readFile();
-    const { value, changed } = fn(data);
-    if (changed) await writeAtomic(file, JSON.stringify(data, null, 2));
-    return value;
-  });
+  return editStore<CompanyChats, T>(CHATS_STORE, fn);
 }
 
 /** The main chat's thread id: the company id (see header). */
@@ -238,13 +221,27 @@ export function linkSlackThread(companyId: string, sourceKey: string, threadId: 
   });
 }
 
-/** Has this thread's session read connector data? (See CompanyChats.tainted.) */
-export function isTainted(companyId: string, threadId: string): boolean {
+function recordedTaint(companyId: string, threadId: string): boolean {
   return Boolean(readFile()[companyId]?.tainted?.[threadId]);
 }
 
+/** The taint record was lost (the file couldn't be read and nothing restored it):
+ * a thread counts as tainted unless it was started over since. */
+function taintUnknown(companyId: string, threadId: string): boolean {
+  const loss = lostFor(CHATS_STORE, companyId);
+  if (!loss) return false;
+  const restarted = readFile()[companyId]?.restartedAt?.[threadId];
+  return !restarted || restarted <= loss.at;
+}
+
+/** Has this thread's session read connector data? (See CompanyChats.tainted.)
+ * Fails safe: while the record is lost, every thread reads as tainted. */
+export function isTainted(companyId: string, threadId: string): boolean {
+  return recordedTaint(companyId, threadId) || taintUnknown(companyId, threadId);
+}
+
 export function markTainted(companyId: string, threadId: string): Promise<void> {
-  if (isTainted(companyId, threadId)) return Promise.resolve();
+  if (recordedTaint(companyId, threadId)) return Promise.resolve();
   return mutate((data) => {
     const c = data[companyId] ?? { sideChats: [] };
     if (c.tainted?.[threadId]) return { value: undefined, changed: false };

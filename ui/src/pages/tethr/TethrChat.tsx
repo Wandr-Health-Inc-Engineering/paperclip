@@ -55,6 +55,7 @@ import { agentForThread } from "@/lib/tethr-team";
 import { TeamSection } from "./chat/team";
 import { ChatAvatar } from "./chat/avatar";
 import { QueuedTray, waitingBehind } from "./chat/queue";
+import { SendAgain } from "./chat/send-again";
 import { NeedsYouPill, useNeedsYou } from "./chat/needs-you";
 import { FileThisButton, InboxCard, LessonCard, UrgencyRow } from "./chat/cards";
 import { ApprovalCard, DecidedLine, QuestionCard } from "./chat/decision-cards";
@@ -1010,7 +1011,8 @@ function SessionTurn({
         <StreamingMarkdown text={run.resultText} live={running} className="tethr-chat-md" onShown={onTextShown} />
       ) : null}
       {!running && (tools.length || run.runMeta) ? <StepsSummary hops={tools} ranOn={run.runMeta ? ranOnLine(run.runMeta, run.durationMs) : null} /> : null}
-      {run.status === "failed" ? (
+      {run.status === "failed" && run.cutOff ? <SendAgain companyId={companyId} run={run} /> : null}
+      {run.status === "failed" && !run.cutOff ? (
         <p className="text-[13.5px] text-[var(--tethr-bad)]">{run.error || "Something went wrong."}</p>
       ) : null}
       {run.status === "stopped" ? <p className="text-[12.5px] tethr-text-3">Stopped.</p> : null}

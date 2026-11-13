@@ -5,9 +5,8 @@ import path from "node:path";
 import { count, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, companies, goals, issues, projectGoals, projects, routines, tethrMemories, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
 import { companyService } from "../services/companies.js";
-import { serialize, writeAtomic } from "./atomic.js";
+import { editStore, storePath, type StoreRef } from "./store-file.js";
 import { assistantHome, workspaceDir } from "./assistant/workspace.js";
 import { mirrorDir } from "./mirror.js";
 
@@ -57,9 +56,13 @@ export function resetAllowed(): boolean {
   return process.env.TETHR_ALLOW_RESET === "true";
 }
 
-function storeFiles(): string[] {
-  const root = resolvePaperclipInstanceRoot();
-  const pick = (env: string, name: string) => process.env[env] || path.resolve(root, name);
+/**
+ * Every instance-folder store tethr keeps. This one list feeds the wipe below,
+ * the restore from the mirror at boot (store-mirror.ts) and the backup
+ * (backup.ts): a new store adds its line here.
+ */
+export function instanceStores(): StoreRef[] {
+  const pick = (envVar: string, name: string): StoreRef => ({ envVar, name });
   return [
     pick("TETHR_CHATS_FILE", "tethr-chats.json"),
     pick("TETHR_INTEGRATIONS_FILE", "tethr-integrations.json"),
@@ -159,18 +162,11 @@ export async function planReset(db: Db, prefixes: string[], now = new Date()): P
   const transcriptDirs = touchShared
     ? [workspaceDir().dir, ...sandboxMoves.map((m) => m.from)].map((cwd) => transcriptDirFor(cwd)).filter((d) => fs.existsSync(d))
     : [];
-  return { companies: out, stores: storeFiles().filter((f) => fs.existsSync(f)), driveMoves, archiveDir, transcriptDirs, sandboxMoves, keptCompanies: kept };
+  return { companies: out, stores: instanceStores().map(storePath).filter((f) => fs.existsSync(f)), driveMoves, archiveDir, transcriptDirs, sandboxMoves, keptCompanies: kept };
 }
 
-async function dropKeys(file: string, ids: string[]): Promise<boolean> {
-  return serialize(file, async () => {
-    let data: Record<string, unknown>;
-    try {
-      data = JSON.parse(await fsp.readFile(file, "utf8")) as Record<string, unknown>;
-    } catch {
-      return false;
-    }
-    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+function dropKeys(store: StoreRef, ids: string[]): Promise<boolean> {
+  return editStore<unknown, boolean>(store, (data) => {
     let changed = false;
     for (const id of ids) {
       if (id in data) {
@@ -178,8 +174,7 @@ async function dropKeys(file: string, ids: string[]): Promise<boolean> {
         changed = true;
       }
     }
-    if (changed) await writeAtomic(file, JSON.stringify(data, null, 2));
-    return changed;
+    return { value: changed, changed };
   });
 }
 
@@ -217,9 +212,10 @@ export async function runReset(db: Db, prefixes: string[], now = new Date()): Pr
     }
   }
   const ids = plan.companies.map((c) => c.id);
-  for (const file of plan.stores) {
+  for (const store of instanceStores().filter((s) => plan.stores.includes(storePath(s)))) {
+    const file = storePath(store);
     try {
-      if (await dropKeys(file, ids)) result.storesCleaned.push(path.basename(file));
+      if (await dropKeys(store, ids)) result.storesCleaned.push(path.basename(file));
     } catch (err) {
       result.errors.push(`couldn't clean ${path.basename(file)}: ${err instanceof Error ? err.message : String(err)}`);
     }

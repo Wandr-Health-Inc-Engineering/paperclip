@@ -1,8 +1,4 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
-import { serialize, writeAtomic } from "../atomic.js";
+import { editStore, readStore, storePath, storeRef } from "../store-file.js";
 import type { AreaId } from "./areas.js";
 
 // What the growth map keeps (phase 26.9), per company, in the instance-dir
@@ -56,20 +52,14 @@ interface FileShape {
   [companyId: string]: CompanyMapState;
 }
 
+export const GROWTH_MAP_STORE = storeRef("TETHR_GROWTH_MAP_FILE", "tethr-growth-map.json");
+
 export function growthMapFile(): string {
-  if (process.env.TETHR_GROWTH_MAP_FILE) return process.env.TETHR_GROWTH_MAP_FILE;
-  // A test that didn't pick a file never touches the real instance's record.
-  if (process.env.VITEST) return path.join(os.tmpdir(), `tethr-growth-map-test-${process.pid}.json`);
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-growth-map.json");
+  return storePath(GROWTH_MAP_STORE);
 }
 
 function readFile(): FileShape {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(growthMapFile(), "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as FileShape) : {};
-  } catch {
-    return {};
-  }
+  return readStore<CompanyMapState>(GROWTH_MAP_STORE);
 }
 
 export function getMapState(companyId: string): CompanyMapState {
@@ -78,13 +68,10 @@ export function getMapState(companyId: string): CompanyMapState {
 
 /** Serialized read-modify-write of one company's record (atomic write). */
 export function updateMapState(companyId: string, fn: (s: CompanyMapState) => CompanyMapState): Promise<CompanyMapState> {
-  const file = growthMapFile();
-  return serialize(file, async () => {
-    const data = readFile();
+  return editStore<CompanyMapState, CompanyMapState>(GROWTH_MAP_STORE, (data) => {
     const next = fn({ ...(data[companyId] ?? {}) });
     data[companyId] = next;
-    await writeAtomic(file, JSON.stringify(data, null, 2));
-    return next;
+    return { value: next, changed: true };
   });
 }
 

@@ -286,6 +286,7 @@ UI on :3100). Re-seed (idempotent, instance admins only; a local curl in local_t
 | `TETHR_BUNDLE_PATH` | path to the `/tethr` spec bundle; seeder imports real agent markdown (else vendored specs) |
 | `TETHR_AUTOSEED=false` | skip auto-seed at startup |
 | `TETHR_SEED_SPECIALISTS=true` | seed the archived specialists (CEO/Tinkr/Patch/Filer/Rank/Tank) + growth workflows on boot and `/seed` again, and skip the fresh-start archive (default off: only @tethr, phase 18) |
+| `TETHR_BACKUP_COPY_DIR` | a folder that syncs elsewhere: each hour the newest database backup and the newest archive of tethr's own files are copied there (phase 34). Empty = backups stay on this computer |
 | `DATABASE_URL` | external Postgres instead of embedded (cloud) |
 | `PAPERCLIP_STORAGE_PROVIDER` / `PAPERCLIP_STORAGE_S3_*` | `local_disk` (default) → `s3` for cloud file bytes |
 | `PAPERCLIP_MIGRATION_AUTO_APPLY=true` | run migrations on boot (deploy) |
@@ -2892,6 +2893,84 @@ no contents) + a "Google Drive" toggle panel on TethrDrive.tsx; backfill route
 (20; inert-under-test guard, `TETHR_MIRROR_ALLOW_TEST=1` temp-dir hatch). **V2 (cloud) = the
 old service-account plan** — scope `drive` + read/list/move API functions — still pending
 Mark's Google setup.
+
+## Stores that survive, and work that survives a restart (phase 34, 2026-11-12)
+
+The first half of Phase 34 (`tasks/enhancement-2026-11-12.md`, Finding 5). About twenty of tethr's stores are
+JSON files in the instance folder, outside Postgres and every backup; a file that couldn't be parsed was read
+as empty and then overwritten, and a restart failed every queued and running turn. Migration **0104**
+(`tethr_store_mirror`, `tethr_turn_slack_targets`). DECISIONS "Phase 34 decisions".
+- **tethr is one process per instance folder.** The per-file lock (`atomic.ts serialize`) is in-process; two
+  servers on one folder would overwrite each other's stores.
+- **One reader and writer for every store** (`server/src/tethr/store-file.ts`; `company-store.ts` is built
+  on it): `storeRef(envVar, name)`, `readStore` (sync), `editStore` (one serialized read-modify-write, atomic
+  write, then the mirror), `writeStore` (for a module that holds its own `serialize` section, like
+  `seed/fresh-start.ts`). No store parses its own file any more.
+  - A missing or empty file is an empty store. A file that is there but isn't a JSON object is **never read
+    as empty**: it is moved aside as `<name>.corrupt-<time>` (kept, never deleted), a `<name>.lost` marker is
+    written beside it, an error is logged, the bell rings once in every company, and the store is restored
+    from its mirror when the mirror holds it (a file written since the loss is kept as
+    `<name>.replaced-<time>`). `editStore` restores first, so a change never lands on an empty stand-in.
+  - While the marker stands the store is lost (`lostFor(ref, companyId)`). **Three stores fail safe:** the
+    pause switch reads as paused (`throttle.ts`; a person's Resume clears it for that company), the chat
+    taint record reads every thread as tainted unless it was started over since (`chats.ts`; `markTainted`
+    still records real reads), and the month's spend count is unknown so anything that spends asks
+    (`spend/log.ts spendCountUnknown`, `spend/guard.ts`). Cleared per company by an instance admin on the
+    Integrations page (`clearStoreLoss`); a restore removes the marker. While a restore is still owed the
+    mirror row is not overwritten.
+  - **Under tests every store without its env var uses its own temp file per process** (cleared on first
+    use), so a suite never reads or writes the real instance. The mirror is off unless a test calls
+    `connectStores(db)`.
+- **A new store makes two calls:** define it with `companyStore(envVar, fileName)` (or `storeRef` +
+  `editStore`), and add its `pick(envVar, fileName)` line to **`instanceStores()` in `reset.ts`**. That one
+  list feeds the wipe, the boot restore, the mirror and the backup; `tethr-stores.test.ts` fails when a
+  defined store isn't in it.
+- **The mirror** (`store-mirror.ts`, table `tethr_store_mirror`: key = the store's file name, value = its
+  whole content): written after every store write; a failure is logged and the next write (and the hourly
+  backup) tries again. The files stay the working copy; the mirror is what the database backup carries.
+  - **Boot** (`boot.ts prepareTethr`, **awaited in `server/src/index.ts` before anything is served or
+    scheduled**; never under tests): every store whose file is missing, empty or unreadable is restored from
+    its row, then every store file is sent to the mirror (an install from before the mirror is covered from
+    its first boot). A file that can be read is never changed. A store file deleted by hand comes back at
+    the next boot; to empty a store, write `{}`.
+  - **The built-in memory files and learned skills** (`hermes/memory-mirror.ts`): one row per file, key
+    `file:memory/<company>/<path>`, value `{ text }`; a company's rows are made to match its folder after
+    every change tethr makes there (`memory-layer.ts mirrorBuiltin`), and boot writes back a mirrored file
+    that is missing. Dated side copies aren't mirrored. Hermes's own profile folder is outside this.
+- **Backups** (`backup.ts`, started from boot, never under tests): once an hour, and on `POST
+  /tethr/admin/backup`, one zip `tethr-stores-<time>.zip` (the store files under `stores/`, the built-in
+  memory folder under `memory/`, `manifest.json` with sizes and SHA-256) beside core's database backups
+  (`TETHR_BACKUP_DIR` overrides), kept seven days, never deleting the newest. With **`TETHR_BACKUP_COPY_DIR`**
+  set, the newest database backup and the newest archive are copied there (the folder must already exist: a
+  synced folder that isn't mounted is never created), and only tethr's own old copies are pruned. Status is
+  read from the folders (`backupStatus`). Integrations → **Backups** (`settings/BackupCard.tsx`,
+  `lib/tethr-backup.ts`): last backup time and place, the copy, a plain warning while nothing has left the
+  computer, Back up now, and each lost store with "I've checked, carry on".
+  - Routes (`routes/tethr-stores.ts`, **instance admins only**): `GET|POST /tethr/admin/backup`,
+    `GET /tethr/:c/stores/lost`, `POST /tethr/:c/stores/:name/clear`.
+- **Turns that survive a restart** (`assistant/restart.ts`, called by boot in place of the old reaper):
+  - A **person's message that was still waiting** (a `queued` row with no `sourceKey`) goes back in its
+    chat's queue, oldest first, and runs (`runner.resume`), once the server answers on its own address.
+  - A **person's message that was running** is failed with `TURN_CUT_OFF_ERROR`; the runs route marks it
+    `cutOff` and the chat shows **Send again** (`chat/send-again.tsx`, `POST /tethr/:c/chat-turns/:runId/
+    resend`, people only, once: the claim is one conditional update).
+  - A turn that would have answered in **Slack** posts one line there saying it was cut off; a waiting Slack
+    message still answers in Slack. The reply target is kept in `tethr_turn_slack_targets` while a turn is
+    open (the runner writes it on enqueue and drops it when the turn answers).
+  - **Turns tethr started itself fail closed** (tasks, check-ins, approval follow-ups, private turns, study
+    steps): their prompt or their waiter lived in memory only. Never requeue a `chat-system` or
+    `tethr-study` row.
+- **Schedules missed while the server was off** (`missed-schedules.ts`, in `prepareTethr`): core's scheduler
+  fires an overdue trigger once at its first tick, however old. Before that tick, each overdue schedule of
+  a tethr agent is sorted: missed within six hours stays due (core runs it once); older, or its agent is
+  paused, or the agents are paused, moves to its next time without running (activity
+  `tethr_schedule_skipped`). A paused routine is never touched. It runs at boot only: a Mac that slept keeps
+  its process, so core's own tick still fires an old miss on wake.
+- Tests: `tethr-stores.test.ts` (28: the reader and each fail-safe, the mirror, boot from a realistic set
+  of files with every file byte-for-byte unchanged, memory files, the archive, retention and the copy, admin
+  guards, restart with a fake Claude and a fake Slack, the missed-schedule chain through core's tick),
+  `tethr-chats.test.ts` (the corrupt-file case), UI `lib/tethr-backup.test.ts` (4),
+  `settings/BackupCard.test.tsx` (4), `chat/send-again.test.tsx` (2).
 
 ## Brand lock — "Smoked Glass" (any UI work; reskinned 2026-11-07)
 

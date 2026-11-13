@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { JevDecisionsCard } from "./settings/JevDecisionsCard";
 import { LearnerCard } from "./settings/LearnerCard";
+import { BackupCard } from "./settings/BackupCard";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Cog, GitCommitHorizontal, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -220,6 +221,8 @@ export function TethrSettings() {
       <LearnerCard companyId={selectedCompanyId} />
 
       <OverseerRosterCard companyId={selectedCompanyId} />
+
+      <BackupCard companyId={selectedCompanyId} />
 
       <section className="space-y-3">
         <button

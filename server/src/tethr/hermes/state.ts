@@ -1,8 +1,4 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
-import { serialize, writeAtomic } from "../atomic.js";
+import { editStore, readStore, storeRef } from "../store-file.js";
 
 // What tethr keeps about its memory layer (phase 25), per company, in the
 // instance-dir tethr-memory.json: which store holds memory, Hermes's profile
@@ -54,20 +50,10 @@ interface FileShape {
   [companyId: string]: CompanyMemoryState;
 }
 
-function configPath(): string {
-  if (process.env.TETHR_MEMORY_FILE) return process.env.TETHR_MEMORY_FILE;
-  // A test that didn't pick a file never touches the real instance's record.
-  if (process.env.VITEST) return path.join(os.tmpdir(), `tethr-memory-test-${process.pid}.json`);
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-memory.json");
-}
+export const MEMORY_STATE_STORE = storeRef("TETHR_MEMORY_FILE", "tethr-memory.json");
 
 function readFile(): FileShape {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(configPath(), "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as FileShape) : {};
-  } catch {
-    return {};
-  }
+  return readStore<CompanyMemoryState>(MEMORY_STATE_STORE);
 }
 
 export function getMemoryState(companyId: string): CompanyMemoryState {
@@ -76,13 +62,10 @@ export function getMemoryState(companyId: string): CompanyMemoryState {
 
 /** Serialized read-modify-write of one company's record (atomic write). */
 export function updateMemoryState(companyId: string, fn: (s: CompanyMemoryState) => CompanyMemoryState): Promise<CompanyMemoryState> {
-  const file = configPath();
-  return serialize(file, async () => {
-    const data = readFile();
+  return editStore<CompanyMemoryState, CompanyMemoryState>(MEMORY_STATE_STORE, (data) => {
     const next = fn({ ...(data[companyId] ?? {}) });
     data[companyId] = next;
-    await writeAtomic(file, JSON.stringify(data, null, 2));
-    return next;
+    return { value: next, changed: true };
   });
 }
 

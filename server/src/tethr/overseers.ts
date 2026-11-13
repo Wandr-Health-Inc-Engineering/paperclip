@@ -1,7 +1,4 @@
-import fs from "node:fs";
-import fsp from "node:fs/promises";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
+import { editStore, readStore, storeRef } from "./store-file.js";
 
 // The overseer roster: who gets buzzed for each role. Agents route by their
 // overseerRole (tech | exec | growth) — a new tech agent alerts Frank, a growth
@@ -21,10 +18,7 @@ interface RosterFile {
   [companyId: string]: Partial<OverseerRoster>;
 }
 
-function rosterConfigPath(): string {
-  if (process.env.TETHR_OVERSEERS_FILE) return process.env.TETHR_OVERSEERS_FILE;
-  return path.resolve(resolvePaperclipInstanceRoot(), "tethr-overseers.json");
-}
+export const OVERSEERS_STORE = storeRef("TETHR_OVERSEERS_FILE", "tethr-overseers.json");
 
 /** Defaults, filled from env when set. Names describe the role until Mark sets
  * real people (tech = Frank, exec = Alec, growth = Mark, per his setup). */
@@ -38,12 +32,7 @@ function envDefault(role: OverseerRole): OverseerPerson {
 }
 
 function readFile(): RosterFile {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(rosterConfigPath(), "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as RosterFile) : {};
-  } catch {
-    return {};
-  }
+  return readStore<Partial<OverseerRoster>>(OVERSEERS_STORE);
 }
 
 /** The full roster for a company — stored overrides layered over env defaults. */
@@ -61,18 +50,17 @@ export function getRoster(companyId: string): OverseerRoster {
 }
 
 export async function setRoster(companyId: string, roster: Partial<OverseerRoster>): Promise<OverseerRoster> {
-  const all = readFile();
-  const next: Partial<OverseerRoster> = { ...(all[companyId] ?? {}) };
-  for (const role of OVERSEER_ROLES) {
-    const incoming = roster[role];
-    if (incoming) {
-      next[role] = { name: String(incoming.name ?? "").trim(), slackId: String(incoming.slackId ?? "").trim() };
+  await editStore<Partial<OverseerRoster>, void>(OVERSEERS_STORE, (all) => {
+    const next: Partial<OverseerRoster> = { ...(all[companyId] ?? {}) };
+    for (const role of OVERSEER_ROLES) {
+      const incoming = roster[role];
+      if (incoming) {
+        next[role] = { name: String(incoming.name ?? "").trim(), slackId: String(incoming.slackId ?? "").trim() };
+      }
     }
-  }
-  all[companyId] = next;
-  const p = rosterConfigPath();
-  await fsp.mkdir(path.dirname(p), { recursive: true });
-  await fsp.writeFile(p, JSON.stringify(all, null, 2), "utf8");
+    all[companyId] = next;
+    return { value: undefined, changed: true };
+  });
   return getRoster(companyId);
 }
 

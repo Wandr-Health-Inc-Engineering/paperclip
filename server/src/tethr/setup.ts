@@ -1,7 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
-import { resolvePaperclipInstanceRoot } from "../home-paths.js";
-import { serialize, writeAtomic } from "./atomic.js";
+import { editStore, readStore, storeRef } from "./store-file.js";
 import { PACE_LABEL, PACE_UPLIFT, type GrowthPace } from "./goal-pace.js";
 import type { IdeasLevel } from "./pace.js";
 
@@ -87,17 +84,10 @@ export function defaultSetup(): SetupState {
   };
 }
 
-function filePath(): string {
-  return process.env.TETHR_SETUP_FILE || path.resolve(resolvePaperclipInstanceRoot(), "tethr-setup.json");
-}
+export const SETUP_STORE = storeRef("TETHR_SETUP_FILE", "tethr-setup.json");
 
 function readAll(): Record<string, Partial<SetupState>> {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath(), "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readStore<Partial<SetupState>>(SETUP_STORE);
 }
 
 export function getSetup(companyId: string): SetupState {
@@ -115,21 +105,16 @@ export function getSetup(companyId: string): SetupState {
 
 /** Serialized read-modify-write; returns the new state. */
 export async function updateSetup(companyId: string, change: (s: SetupState) => SetupState): Promise<SetupState> {
-  const file = filePath();
-  return serialize(file, async () => {
-    const all = readAll();
+  return editStore<Partial<SetupState>, SetupState>(SETUP_STORE, (all) => {
     const next = change(getSetup(companyId));
     all[companyId] = next;
-    await writeAtomic(file, JSON.stringify(all, null, 2));
-    return next;
+    return { value: next, changed: true };
   });
 }
 
 /** Drop companies from the store (the fresh-start wipe). */
 export async function forgetSetup(companyIds: string[]): Promise<void> {
-  const file = filePath();
-  await serialize(file, async () => {
-    const all = readAll();
+  await editStore<Partial<SetupState>, void>(SETUP_STORE, (all) => {
     let changed = false;
     for (const id of companyIds) {
       if (id in all) {
@@ -137,7 +122,7 @@ export async function forgetSetup(companyIds: string[]): Promise<void> {
         changed = true;
       }
     }
-    if (changed) await writeAtomic(file, JSON.stringify(all, null, 2));
+    return { value: undefined, changed };
   });
 }
 

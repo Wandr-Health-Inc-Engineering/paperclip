@@ -7,6 +7,7 @@ import { assistantHome, memoryPath } from "../assistant/workspace.js";
 import { HEALTH_REFUSAL, injectionReason, personalHealthReason } from "../screen.js";
 import { findHermes, HermesError, profileHome, readProfileConfig, runHelper } from "./bridge.js";
 import { SKILL_CATEGORY } from "./helper.js";
+import { mirrorMemoryFiles } from "./memory-mirror.js";
 import {
   applyOps,
   entryHash,
@@ -47,11 +48,18 @@ function testWithoutDirs(): boolean {
   return Boolean(process.env.VITEST) && !(process.env.TETHR_ASSISTANT_HOME && process.env.TETHR_WORKSPACE_DIR);
 }
 
+/** Where the built-in store keeps its folders (a test that didn't pick a home gets its own). */
+export function builtinMemoryRoot(): string {
+  return process.env.VITEST && !process.env.TETHR_ASSISTANT_HOME ? path.join(os.tmpdir(), `tethr-memory-builtin-${process.pid}`) : path.join(assistantHome(), "memory");
+}
+
 /** The built-in store: one folder per company (an instance can hold several). */
 function builtinDir(companyId: string): string {
-  const root = process.env.VITEST && !process.env.TETHR_ASSISTANT_HOME ? path.join(os.tmpdir(), `tethr-memory-builtin-${process.pid}`) : path.join(assistantHome(), "memory");
-  return path.join(root, companyId);
+  return path.join(builtinMemoryRoot(), companyId);
 }
+
+/** The built-in files changed: their rows in the stores' mirror follow (phase 34). */
+const mirrorBuiltin = (companyId: string) => mirrorMemoryFiles(builtinMemoryRoot(), companyId);
 
 const builtinFile = (companyId: string, target: MemoryTarget) => path.join(builtinDir(companyId), TARGET_FILE[target]);
 
@@ -216,6 +224,7 @@ export async function changeMemory(companyId: string, target: MemoryTarget, ops:
       return applied;
     });
     if (!result.ok) throw new MemoryChangeError(result.error);
+    await mirrorBuiltin(companyId);
     added = ops.filter((o) => o.action === "add").map((o) => o.content!);
     patched = result.patched;
     const used = usedChars(readEntries(companyId, target));
@@ -275,6 +284,7 @@ export async function copyHermesIntoBuiltin(companyId: string): Promise<void> {
     await serialize(file, () => writeAtomic(file, formatEntries(entries)));
     base[target] = entries.map(entryHash);
   }
+  await mirrorBuiltin(companyId);
   await updateMemoryState(companyId, (s) => ({ ...s, offBase: base }));
 }
 
@@ -314,6 +324,7 @@ export async function mergeBuiltinIntoHermes(companyId: string): Promise<{ moved
     }
     await fsp.rename(file, `${file}.moved-${stamp()}`).catch(() => {});
   }
+  await mirrorBuiltin(companyId);
   await recordNotMoved(companyId, failed);
   await updateMemoryState(companyId, (s) => ({ ...s, offBase: undefined }));
   return { moved, notMoved: failed.length };
@@ -467,6 +478,7 @@ export async function saveSkill(companyId: string, skill: { name: string; descri
     await fsp.mkdir(path.dirname(file), { recursive: true });
     await writeAtomic(file, skillMarkdown(skill.name, skill.description, skill.body));
     skillListings.clear();
+    await mirrorBuiltin(companyId);
     await writeMemoryCopy(companyId);
     return;
   }
@@ -484,6 +496,7 @@ export async function deleteSkill(companyId: string, name: string): Promise<void
   if (memoryBackend(companyId) === "builtin") {
     await fsp.rm(path.join(builtinSkillsDir(companyId), name), { recursive: true, force: true });
     skillListings.clear();
+    await mirrorBuiltin(companyId);
     await writeMemoryCopy(companyId);
     return;
   }

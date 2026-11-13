@@ -7,6 +7,45 @@ import type { Db } from "@paperclipai/db";
 // server entry without knowing every table Tethr touches.
 
 /**
+ * Phase 34. Awaited by server startup BEFORE anything is served or scheduled:
+ * the instance stores (and the built-in memory files) are restored from their
+ * mirror in Postgres when a file is missing or unreadable, and every store file
+ * is sent to the mirror. A file that can be read is never changed. Then the
+ * schedules missed while the server was off are sorted (missed-schedules.ts),
+ * before core's scheduler makes its first tick. Never throws: a failure here is
+ * logged and the server starts anyway.
+ */
+export async function prepareTethr(db: Db): Promise<void> {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") return;
+  const { logger } = await import("../middleware/logger.js");
+  try {
+    await restoreAndMirrorStores(db);
+  } catch (err) {
+    logger.error({ err }, "[tethr] preparing the stores at boot failed");
+  }
+  try {
+    const { sortMissedSchedules } = await import("./missed-schedules.js");
+    await sortMissedSchedules(db);
+  } catch (err) {
+    logger.error({ err }, "[tethr] sorting the schedules missed while the server was off failed");
+  }
+}
+
+/** The stores' boot step (a test calls it to stand in for a restart). */
+export async function restoreAndMirrorStores(db: Db): Promise<{ restored: string[]; lost: string[]; mirrored: string[]; memoryFilesRestored: number }> {
+  const { instanceStores } = await import("./reset.js");
+  const { prepareStores } = await import("./store-mirror.js");
+  const prepared = await prepareStores(db, instanceStores());
+  const { builtinMemoryRoot } = await import("./hermes/memory-layer.js");
+  const { mirrorAllMemoryFiles, restoreMemoryFiles } = await import("./hermes/memory-mirror.js");
+  const { companies } = await import("@paperclipai/db");
+  const companyIds = new Set((await db.select({ id: companies.id }).from(companies)).map((c) => c.id));
+  const memoryFilesRestored = await restoreMemoryFiles(builtinMemoryRoot(), (id) => companyIds.has(id));
+  await mirrorAllMemoryFiles(builtinMemoryRoot());
+  return { ...prepared, memoryFilesRestored };
+}
+
+/**
  * Startup auto-seed. The seed module is loaded lazily (and never under test)
  * so core tests that mock @paperclipai/db with a partial export list are not
  * forced to know about every table the seeder touches.
@@ -43,6 +82,10 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // The goals interview now runs in the main chat; fold an older side-chat one in.
   const { foldInterviewsIntoMainChats } = await import("./main-chat.js");
   await foldInterviewsIntoMainChats(db).catch(() => {});
+  // Phase 34: once an hour, the stores and memory files into one archive beside the
+  // database backups, and a copy off the machine when TETHR_BACKUP_COPY_DIR is set.
+  const { startBackups } = await import("./backup.js");
+  startBackups();
   // Start Slack Socket Mode if configured (SLACK_APP_TOKEN) — lets tag/DM reach
   // a local server with no public URL. No-op when the token is unset.
   const { startSlackSocketMode } = await import("./slack.js");
@@ -66,11 +109,11 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
 }
 
 /**
- * A route run only makes progress inside a live process. Any run still in
- * `routing`/`working` at boot was interrupted by a restart or crash (the
- * subscription backend's slow multi-hop runs are especially exposed to this), so
- * it would otherwise hang forever at "working" in the Console. Mark such runs
- * failed with a clear reason. Best-effort — never blocks boot.
+ * A route run only makes progress inside a live process. Any run still open at
+ * boot was interrupted by a restart or crash. Phase 34 (assistant/restart.ts):
+ * a person's message that was still waiting runs again, a turn that was running
+ * is marked cut off (with "Send again" for a person's own message), and the
+ * rest fail with a clear reason. Best-effort — never blocks boot.
  */
 /**
  * Heal outputs approved through the (now retired) core Inbox. Its Approve
@@ -120,21 +163,8 @@ async function healInboxApprovedOutputs(db: Db): Promise<void> {
 
 async function reapOrphanedRouteRuns(db: Db): Promise<void> {
   try {
-    const { tethrRouteRuns } = await import("@paperclipai/db");
-    const { inArray } = await import("drizzle-orm");
-    const reaped = await db
-      .update(tethrRouteRuns)
-      .set({
-        status: "failed",
-        error: "Interrupted — the server restarted while this run was in progress.",
-        updatedAt: new Date(),
-      })
-      .where(inArray(tethrRouteRuns.status, ["routing", "working", "queued", "running"]))
-      .returning({ id: tethrRouteRuns.id });
-    if (reaped.length) {
-      const { logger } = await import("../middleware/logger.js");
-      logger.info({ count: reaped.length }, "tethr: reaped orphaned route runs at boot");
-    }
+    const { recoverTurnsAfterRestart } = await import("./assistant/restart.js");
+    await recoverTurnsAfterRestart(db);
   } catch {
     // best-effort cleanup — a failure here must not block startup
   }
