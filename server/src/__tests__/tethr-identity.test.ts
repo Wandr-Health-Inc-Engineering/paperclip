@@ -9,6 +9,7 @@ import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclip
 import { activityLog, authUsers, companyMemberships, createDb, tethrAgentProfiles, tethrMembers, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { askQuestion, getQuestion } from "../tethr/assistant/questions.ts";
+import { createChecklist, getChecklist } from "../tethr/assistant/checklists.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { fromLine } from "../tethr/identity.ts";
 import { getIntegrations } from "../tethr/integrations.ts";
@@ -254,6 +255,11 @@ describePg("identity and rights on the server", () => {
     // Signed in with access, on nobody's row: not on the team yet.
     expect((await api("stranger").get(url("/me")).expect(200)).body).toMatchObject({ role: "viewer", onTeam: false, member: null });
     await api("agent").get(url("/me")).expect(403);
+
+    // A board API key acts as the person who owns it.
+    const key = await appFor({ ...session("u-alec", "operator"), source: "board_key", keyId: "key-1" });
+    expect((await request(key).get(url("/me")).expect(200)).body).toMatchObject({ role: "member", member: { id: alec.id } });
+    await request(key).put(url("/integrations")).send({}).expect(403);
   });
 
   it("ties a sign-in to a person by the email core holds, never by a name or a claimed email", async () => {
@@ -415,6 +421,18 @@ describePg("identity and rights on the server", () => {
     expect(getIntegrations(companyId)).toMatchObject({ defaultMode: before.defaultMode, shell: before.shell, team: { newAgents: before.team.newAgents } });
     expect(isAgentsPaused(companyId)).toBe(false);
     await api("admin").put(url("/integrations")).send({ connectors: { Gmail: { mode: "ask" } } }).expect(200);
+    const log = await db.select().from(activityLog).where(eq(activityLog.action, "tethr_integrations_updated"));
+    expect(log.at(-1)!.details).toMatchObject({ byMemberId: mark.id, byName: "Mark Karam" });
+  });
+
+  it("anyone on the team saves and rewords notes; taking one out is an admin's", async () => {
+    const added = await api("alec").post(url("/memory/entries")).send({ target: "company", operations: [{ action: "add", content: "Partner payouts go out on the 15th of each month." }] });
+    expect(added.status).toBe(200);
+    const removal = await api("alec").post(url("/memory/entries")).send({ target: "company", operations: [{ action: "remove", old_text: "Partner payouts go out on the 15th" }] });
+    expect(removal.status).toBe(403);
+    expect(removal.body.error).toBe("Only an admin can remove a note.");
+    await api("alec").post(url("/memory/tidy")).send({}).expect(403);
+    expect((await api("admin").post(url("/memory/entries")).send({ target: "company", operations: [{ action: "remove", old_text: "Partner payouts go out on the 15th" }] })).status).toBe(200);
   });
 
   it("an agent's settings and pausing are its person's or an admin's; the approved budget and its person stay an admin's", async () => {
@@ -527,6 +545,15 @@ describePg("identity and rights on the server", () => {
     const runs = (await api("alec").get(url(`/chats/${companyId}/runs`)).expect(200)).body as Array<{ id: string; questions: Array<{ id: string; decide: { can: boolean; waitingOn: string | null } }> }>;
     expect(runs.find((r) => r.id === sent.body.routeRunId)!.questions.find((q) => q.id === toBea.id)!.decide).toEqual({ can: false, waitingOn: "Bea Lind" });
     await api("bea").post(url(`/questions/${toBea.id}/answer`)).send({ choice: "reject" }).expect(200);
+
+    // A checklist follows the same rule: the asking agent's person ticks it, not a bystander.
+    const list = await createChecklist(companyId, { title: "Set up the campaign", why: null, steps: [{ do: "Open Google Ads", detail: null, copy: null }, { do: "Create the campaign", detail: null, copy: null }], threadId: ads.threadId, runId: null, agentTag: adsTag });
+    const step = list.steps[0]!.id;
+    await api("bea").post(url(`/checklists/${list.id}/steps/${step}`)).send({ done: true }).expect(403);
+    await api("bea").post(url(`/checklists/${list.id}/dismiss`)).send({}).expect(403);
+    expect(getChecklist(companyId, list.id)!.steps[0]!.done).toBe(false);
+    await api("alec").post(url(`/checklists/${list.id}/steps/${step}`)).send({ done: true }).expect(200);
+    expect(getChecklist(companyId, list.id)!.steps[0]!.done).toBe(true);
   });
 
   // ---- who is speaking ---------------------------------------------------------------

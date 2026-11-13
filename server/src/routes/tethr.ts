@@ -93,7 +93,7 @@ import { workerService } from "../tethr/worker.js";
 import { toolsetForSubagent } from "../tethr/tools/index.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { isInstanceAdmin, personHasRight, refuse, requireRight } from "./tethr-people.js";
-import { callerOf, deciderOf, meView, type Caller } from "../tethr/identity.js";
+import { actedBy, callerOf, deciderOf, meView, type Caller } from "../tethr/identity.js";
 import { canAnswer, canChangeAgent, canChangeMessage } from "../tethr/rights.js";
 import { cardRightsService, type AskedItem } from "../tethr/card-rights.js";
 import { tethrSetupRoutes } from "./tethr-setup.js";
@@ -1312,7 +1312,8 @@ export function tethrRoutes(db: Db) {
       res.status(403).json({ error: "Only a person can change integrations" });
       return;
     }
-    if (!(await requireRight(req, res, db, companyId, "integrations"))) return;
+    const caller = await requireRight(req, res, db, companyId, "integrations");
+    if (!caller) return;
     const patch = sanitizeIntegrationsPatch((req.body ?? {}) as Record<string, unknown>);
     const current = getIntegrations(companyId);
     // Each connector's patch fills in from what it has now (the default mode included), so changing only its autonomy or its owner keeps its mode.
@@ -1341,7 +1342,7 @@ export function tethrRoutes(db: Db) {
       action: "tethr_integrations_updated",
       entityType: "company",
       entityId: companyId,
-      details: { patch },
+      details: { patch, ...actedBy(caller) },
     }).catch(() => {});
     const { recheckConnections } = await import("../tethr/team-needs.js");
     await recheckConnections(db, companyId).catch(() => {});
