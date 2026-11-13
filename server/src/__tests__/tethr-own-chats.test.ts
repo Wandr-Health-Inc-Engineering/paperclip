@@ -611,4 +611,85 @@ describePg("own chats on the server", () => {
     for (const c of [adsCard, booksCard]) await api("mark").post(url(`/outputs/${c.id}/decide`)).send({ decision: "reject" }).expect(200);
     expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, adsCard.id)))[0]!.status).toBe("rejected");
   });
+
+  // ---- people notes that are personal -------------------------------------------------
+
+  it("gives a note about one person to tethr only in that person's own turns, and lists it only to them and to admins", async () => {
+    const { notesService } = await import("../tethr/memory/notes.ts");
+    const { runTethrTool } = await import("../tethr/assistant/tethr-tools.ts");
+    const { workspaceDir } = await import("../tethr/assistant/workspace.ts");
+    const notes = notesService(db);
+    const shared = (await notes.add(companyId, { target: "people", text: "Everyone on the team prefers tables for comparisons of suppliers.", by: "Mark Karam" })).note;
+    const alecs = (await notes.add(companyId, { target: "people", text: "Alec likes answers in three short bullets about suppliers.", by: "Alec Rivera", memberId: alec.id })).note;
+    const beas = (await notes.add(companyId, { target: "people", text: "Bea wants supplier answers with the numbers first.", by: "Bea Lind", memberId: bea.id })).note;
+    // One person's note never sits in the file every chat loads, pinned or not.
+    expect([alecs.inCore, beas.inCore]).toEqual([false, false]);
+    await expect(notes.pin(companyId, alecs.id, true)).rejects.toThrow(/can't be kept in every turn/);
+
+    // Their own turn carries their notes; nobody else's turn does, and an agent's chat never.
+    await say("alec", await mainOf("alec"), "Which supplier should we pick?");
+    expect(prompts.at(-1)).toContain("About the person writing");
+    expect(prompts.at(-1)).toContain("Alec likes answers in three short bullets");
+    expect(prompts.at(-1)).not.toContain("Bea wants supplier answers");
+    await say("bea", await mainOf("bea"), "Which supplier should we pick?");
+    expect(prompts.at(-1)).toContain("Bea wants supplier answers");
+    expect(prompts.at(-1)).not.toContain("Alec likes answers");
+    await say("mark", companyId, "Which supplier should we pick?");
+    expect(prompts.at(-1)).not.toContain("Alec likes answers");
+    expect(prompts.at(-1)).not.toContain("Bea wants supplier answers");
+    await say("alec", adsThread, "Which supplier should we pick?");
+    expect(prompts.at(-1)).not.toContain("Alec likes answers");
+
+    // The Memory page: the shared notes for everyone, a person's own for them and for admins.
+    type Listed = { notes: Array<{ id: string; about: { name: string | null; you: boolean } | null }> };
+    const listed = async (who: AppName, query = "where=kept") => ((await api(who).get(url(`/memory/notes?${query}`)).expect(200)).body as Listed).notes;
+    const idsOf = async (who: AppName, query?: string) => (await listed(who, query)).map((n) => n.id);
+    expect(await idsOf("alec")).toEqual(expect.arrayContaining([alecs.id]));
+    expect(await idsOf("alec")).not.toContain(beas.id);
+    expect(await idsOf("bea")).not.toContain(alecs.id);
+    expect(await idsOf("mark")).toEqual(expect.arrayContaining([alecs.id, beas.id]));
+    expect((await listed("alec")).find((n) => n.id === alecs.id)!.about).toMatchObject({ name: "Alec Rivera", you: true });
+    expect((await listed("mark")).find((n) => n.id === beas.id)!.about).toMatchObject({ name: "Bea Lind", you: false });
+    // Searching doesn't find another person's note either, and an agent's key sees none of them.
+    expect(await idsOf("bea", "where=all&q=bullets")).not.toContain(alecs.id);
+    expect(await idsOf("alec", "where=all&q=bullets")).toContain(alecs.id);
+    expect(await idsOf("agent")).not.toContain(alecs.id);
+
+    // Only its person or an admin changes it.
+    const refused = await api("bea").patch(url(`/memory/notes/${alecs.id}`)).send({ text: "Alec likes long answers." });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("That note is about someone else: only they or an admin can change it.");
+    await api("bea").post(url(`/memory/notes/${alecs.id}/retire`)).send({}).expect(403);
+    await api("bea").delete(url(`/memory/notes/${alecs.id}`)).expect(403);
+    await api("alec").patch(url(`/memory/notes/${alecs.id}`)).send({ text: "Alec likes answers in two short bullets about suppliers." }).expect(200);
+    // A member saves a note about themselves, never about someone else.
+    await api("bea").post(url("/memory/notes")).send({ text: "Alec is slow to answer.", memberId: alec.id }).expect(409);
+    const own = (await api("bea").post(url("/memory/notes")).send({ text: "Bea reads mail in the morning only.", memberId: bea.id }).expect(200)).body.note;
+    expect(own).toMatchObject({ memberId: bea.id, target: "people", inCore: false });
+
+    // tethr saves a note as the speaker's own, in their own turn; recall finds it for them alone.
+    const beasMain = await mainOf("bea");
+    const runId = await say("bea", beasMain, "Remember I like supplier quotes in euros.");
+    const tool = (name: string, args: Record<string, unknown>, threadId: string, run: string) => runTethrTool(name, args, { workspaceDir: workspaceDir().dir, db, companyId, threadId, runId: run });
+    const saved = await tool("memory", { target: "people", personal: true, operations: [{ action: "add", content: "Bea likes supplier quotes in euros." }] }, beasMain, runId);
+    expect(saved.isError).toBeFalsy();
+    expect((await notes.personalFor(companyId, bea.id)).map((n) => n.text)).toContain("Bea likes supplier quotes in euros.");
+    const marksRun = await say("mark", companyId, "What do we know about quotes?");
+    expect((await tool("recall", { query: "supplier quotes euros" }, companyId, marksRun)).text).not.toContain("euros.");
+    expect((await tool("recall", { query: "supplier quotes euros" }, beasMain, runId)).text).toContain("Bea likes supplier quotes in euros.");
+    // In an agent's chat there is nobody a personal note could be about.
+    const agentRun = await say("alec", adsThread, "Remember this about me.");
+    expect((await tool("memory", { target: "people", personal: true, operations: [{ action: "add", content: "Alec works late." }] }, adsThread, agentRun)).isError).toBe(true);
+
+    // "Is about": an admin makes a shared note one person's (it leaves every turn's file), or shares it again.
+    await api("alec").patch(url(`/memory/notes/${shared.id}`)).send({ aboutMemberId: alec.id }).expect(409);
+    const moved = (await api("mark").patch(url(`/memory/notes/${shared.id}`)).send({ aboutMemberId: alec.id }).expect(200)).body.note;
+    expect(moved).toMatchObject({ memberId: alec.id, inCore: false });
+    expect(await idsOf("bea", "where=all")).not.toContain(shared.id);
+    const back = (await api("mark").patch(url(`/memory/notes/${shared.id}`)).send({ aboutMemberId: null }).expect(200)).body.note;
+    expect(back.memberId).toBeNull();
+    expect(await idsOf("bea", "where=all")).toContain(shared.id);
+    // Its own person may retire it.
+    await api("alec").post(url(`/memory/notes/${alecs.id}/retire`)).send({}).expect(200);
+  });
 });

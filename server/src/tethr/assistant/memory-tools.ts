@@ -52,12 +52,13 @@ export const MEMORY_TOOL_DEFS: McpToolDef[] = [
   {
     name: "memory",
     description:
-      "Save, change or remove what tethr remembers between conversations. Memory has no ceiling: every note is kept and searchable; the most useful ones are in every turn, and the rest come back when a message is about them. target \"company\" = facts about the business (decisions, how things work, who handles what, products, partners, budgets); \"people\" = each person's preferences and style (name them). One or more changes: add {content}, patch {old_text, content} (the note containing that text), remove {old_text}. Give `area` when the note is about one growth-map area. One fact per note, in a sentence or two; saying a known fact again updates that note. When a fact changed (a new budget, a new plan), add the new note with `replaces` (a quoted part of the old note, or its id) and `why` in a line: the old note is retired, not deleted. That applies at once when the person said so in this turn or the change was made in this turn; otherwise a person approves it on a card. The reply says what happened to each change; read it. Never passwords, keys, card numbers or anyone's health information.",
+      "Save, change or remove what tethr remembers between conversations. Memory has no ceiling: every note is kept and searchable; the most useful ones are in every turn, and the rest come back when a message is about them. target \"company\" = facts about the business (decisions, how things work, who handles what, products, partners, budgets); \"people\" = each person's preferences and style (name them); with `personal: true` the notes are about the person writing to you in this turn, only they and the admins see them, and you get them only in that person's own turns. One or more changes: add {content}, patch {old_text, content} (the note containing that text), remove {old_text}. Give `area` when the note is about one growth-map area. One fact per note, in a sentence or two; saying a known fact again updates that note. When a fact changed (a new budget, a new plan), add the new note with `replaces` (a quoted part of the old note, or its id) and `why` in a line: the old note is retired, not deleted. That applies at once when the person said so in this turn or the change was made in this turn; otherwise a person approves it on a card. The reply says what happened to each change; read it. Never passwords, keys, card numbers or anyone's health information.",
     inputSchema: {
       type: "object",
       properties: {
         target: { type: "string", enum: [...MEMORY_TARGETS] },
         area: { type: "string", enum: [...AREA_IDS], description: "The growth-map area the added or changed notes are about." },
+        personal: { type: "boolean", description: "target people only: these notes are about the person writing to you in this turn (their preferences, how they like answers). They stay theirs." },
         operations: {
           type: "array",
           items: {
@@ -246,24 +247,29 @@ type MemoryCtx = TethrToolContext & { db: Db; companyId: string };
 async function changeNote(
   ctx: MemoryCtx,
   member: TeamAgent | null,
-  input: { target: MemoryTarget; area: string | undefined; op: MemoryOp; evidence: TurnEvidence },
+  input: { target: MemoryTarget; area: string | undefined; op: MemoryOp; evidence: TurnEvidence; speaker: string | null; personal: boolean },
 ): Promise<string> {
   const notes = notesService(ctx.db);
   const by = member?.tag ?? "@tethr";
   const { target, area, op } = input;
+  // The speaker's own notes can be changed in their own turn; nobody else's are ever found.
+  const view = { memberId: input.speaker };
   if (op.action === "patch") {
-    const n = await notes.patch(ctx.companyId, { target, oldText: op.old_text, text: op.content!, by, area, agentTag: member?.tag });
-    return n.inCore ? "changed (in every turn)" : "changed (kept)";
+    const n = await notes.patch(ctx.companyId, { target, oldText: op.old_text, text: op.content!, by, area, agentTag: member?.tag, view });
+    return n.memberId ? "changed (theirs: it comes with their own turns)" : n.inCore ? "changed (in every turn)" : "changed (kept)";
   }
   if (op.action === "remove") {
-    await notes.remove(ctx.companyId, { target, oldText: op.old_text, agentTag: member?.tag });
+    await notes.remove(ctx.companyId, { target, oldText: op.old_text, agentTag: member?.tag, view });
     return "removed";
   }
+  if (input.personal && !input.speaker) throw new NoteError("a personal note needs a person's own turn in tethr's chat: there is nobody here it could be about");
+  if (input.personal && target !== "people") throw new NoteError('a personal note goes in target "people"');
   const r = await notes.add(ctx.companyId, {
     target,
     text: op.content!,
     area,
     by,
+    memberId: input.personal ? input.speaker : null,
     threadId: ctx.threadId,
     runId: ctx.runId,
     agentTag: member?.tag,
@@ -278,12 +284,19 @@ async function changeNote(
   return addReply(r, await stageReplaceCard(ctx, { agentId, tag: by }, { ...r, needsApproval: r.needsApproval }));
 }
 
+/** The person whose turn this is in tethr's own chats (their own notes are theirs to see and change); nobody in an agent's chat. */
+async function speakerOf(ctx: { db?: Db; companyId?: string; threadId?: string; runId?: string | null; privateTurn?: boolean }, member: unknown): Promise<string | null> {
+  if (member || !ctx.db || !ctx.companyId || !ctx.threadId || ctx.privateTurn) return null;
+  return (await ownChatsService(ctx.db).turnPerson(ctx.companyId, ctx.threadId, ctx.runId ?? null))?.memberId ?? null;
+}
+
 /**
  * The memory tool's changes, one by one. Each is reported as what it did; one
  * that's refused says so and the rest still run, so the reply never hides a
  * change that was made or claims one that wasn't.
  */
-async function changeNotes(ctx: MemoryCtx, member: TeamAgent | null, target: MemoryTarget, area: string | undefined, ops: MemoryOp[]): Promise<TethrToolResult> {
+async function changeNotes(ctx: MemoryCtx, member: TeamAgent | null, target: MemoryTarget, area: string | undefined, ops: MemoryOp[], personal: boolean): Promise<TethrToolResult> {
+  const speaker = await speakerOf(ctx, member);
   // What this turn holds decides whether a newer note may take an older one's place at once.
   const evidence = ops.some((op) => op.action === "add")
     ? await turnEvidence(ctx.db, { companyId: ctx.companyId, threadId: ctx.threadId, runId: ctx.runId, privateTurn: ctx.privateTurn, sealed: member?.sandbox === true })
@@ -292,7 +305,7 @@ async function changeNotes(ctx: MemoryCtx, member: TeamAgent | null, target: Mem
   let refused = 0;
   for (const op of ops) {
     try {
-      said.push(await changeNote(ctx, member, { target, area, op, evidence }));
+      said.push(await changeNote(ctx, member, { target, area, op, evidence, speaker, personal }));
     } catch (err) {
       if (!isRefusal(err)) throw err;
       refused += 1;
@@ -324,7 +337,7 @@ export async function runMemoryTool(name: string, a: Record<string, unknown>, ct
       const ops = validateOps(a.operations);
       if (a.area !== undefined && !isAreaId(a.area)) return { text: `memory: area must be one of ${AREA_IDS.join(", ")}.`, isError: true };
       if (!ctx.db) return { text: "memory isn't available here.", isError: true };
-      return await changeNotes({ ...ctx, db: ctx.db, companyId }, member, target as MemoryTarget, isAreaId(a.area) ? a.area : undefined, ops);
+      return await changeNotes({ ...ctx, db: ctx.db, companyId }, member, target as MemoryTarget, isAreaId(a.area) ? a.area : undefined, ops, a.personal === true);
     }
     if (name === "recall") {
       const sources = await recallSources(ctx.db, companyId, member, { threadId: ctx.threadId, runId: ctx.runId });
@@ -338,7 +351,7 @@ export async function runMemoryTool(name: string, a: Record<string, unknown>, ct
       if (!query) return { text: "recall: give a query (or a session_id from a result).", isError: true };
       const limit = Math.max(1, Math.min(10, Number(a.limit) || 5));
       // Saved notes first (all of them, wherever they are), then past conversations (Hermes).
-      const noteHits = ctx.db ? await notesService(ctx.db).search(companyId, query.slice(0, 300), { limit }) : [];
+      const noteHits = ctx.db ? await notesService(ctx.db).search(companyId, query.slice(0, 300), { limit, view: { memberId: await speakerOf({ ...ctx, companyId }, member) } }) : [];
       if (noteHits.length && ctx.db) await notesService(ctx.db).markRecalled(companyId, noteHits);
       const hits = memoryBackend(companyId) === "hermes" ? await searchPast(companyId, query.slice(0, 300), { sources, limit }) : [];
       if (!hits.length && !noteHits.length) return { text: `Nothing tethr remembers matches "${query}". Try other words, or ask.`, meta: { hits: 0 } };
