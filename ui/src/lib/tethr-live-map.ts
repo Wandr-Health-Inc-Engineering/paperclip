@@ -74,9 +74,12 @@ const PORT_R = 12;
 const SATELLITE_R = { min: 4, max: 5.5 } as const;
 const MAX_STEP = 34;
 const PORT_STEP = 13;
-const PORT_GAP = 92;
-const PORT_CLEAR = 152;
 const EDGE = 6;
+/** Between the orbit and the ports' ring: as much as the panel's width leaves, within these. */
+const PORT_GAP = { min: 56, max: 92 } as const;
+/** From a port's centre outward: its own half, a gap, its label, the panel's edge. */
+const PORT_LABEL = { offset: 21, width: 96 } as const;
+const PORT_REACH = PORT_LABEL.offset + PORT_LABEL.width + EDGE;
 
 const LABEL = { maxW: 116, minW: 44, h1: 15, h2: 28, row: 17, pad: 8, gap: 4 } as const;
 /** A label's box is its line box: two labels may share a pixel of leading, never more. */
@@ -147,7 +150,7 @@ const round = (n: number) => Math.round(n * 10) / 10;
 
 /** The map's height for its panel's width. */
 export function mapHeight(width: number): number {
-  return Math.round(clamp(width * 0.76, 440, 640));
+  return Math.round(clamp(width * 0.78, 450, 660));
 }
 
 /** Whether the panel is wide enough for a map at all. */
@@ -194,7 +197,7 @@ function ringRadius(size: Size, centre: Point, shape: MapShape, hasPorts: boolea
   const above = centre.y - 70;
   // Below the lower arc: a lead's sub-agents, then labels that may stack a few rows deep.
   const below = size.height - centre.y - 110;
-  const side = size.width / 2 - (hasPorts ? PORT_CLEAR : shape.sideClear);
+  const side = size.width / 2 - (hasPorts ? PORT_GAP.min + PORT_REACH : shape.sideClear);
   return Math.round(clamp(Math.min(above, below, side), 96, 236));
 }
 
@@ -221,10 +224,11 @@ function boxAt(want: Want, w: number, lines: 1 | 2, row: number): Rect {
   return { x: round(x), y: round(y + outward * row * LABEL.row), w, h };
 }
 
-/** What a label must keep clear of: the nodes (round) and everything already written (boxes). */
+/** What a label must keep clear of: the nodes (round), the ports and "+n" marks, and the labels already written. */
 interface Taken {
   circles: Circle[];
-  boxes: Rect[];
+  marks: Rect[];
+  labels: Rect[];
 }
 
 /** From where the label would have sat, straight out to where it sits. */
@@ -258,7 +262,7 @@ function placeLabels(wants: Want[], taken: Taken, bounds: Rect, lines: 1 | 2, mi
       const box = boxAt(want, w, two ? 2 : 1, row);
       const inside = box.x >= bounds.x && box.y >= bounds.y && box.x + box.w <= bounds.x + bounds.w && box.y + box.h <= bounds.y + bounds.h;
       const apart = (other: Rect) => !overlaps(box, other, LABEL.gap, LABEL_SHARED_LEADING);
-      const free = placed.every(apart) && taken.boxes.every(apart) && !taken.circles.some((c) => circleTouches(c, box, 3));
+      const free = placed.every(apart) && taken.labels.every(apart) && !taken.marks.some((m) => overlaps(box, m, 2)) && !taken.circles.some((c) => circleTouches(c, box, 3));
       return inside && free;
     });
     if (!fit) {
@@ -393,10 +397,11 @@ const chordOf = (nodes: PlacedNode[], ringR: number) => (nodes.length > 1 ? 2 * 
 
 /** Lay the map out for a panel of this size. */
 export function layoutMap(model: MapModel, size: Size, shape: MapShape = TEAM_SHAPE): MapLayout {
-  const centre: Point = { x: round(size.width / 2), y: round(size.height * 0.46) };
+  // A little above the middle: the lower arc carries sub-agents and deeper labels, and the key sits under it.
+  const centre: Point = { x: round(size.width / 2), y: round(size.height * 0.445) };
   const slots = portSlots(model.ports);
   const ringR = ringRadius(size, centre, shape, slots.length > 0);
-  const outerR = slots.length ? ringR + PORT_GAP : null;
+  const outerR = slots.length ? ringR + clamp(size.width / 2 - ringR - PORT_REACH, PORT_GAP.min, PORT_GAP.max) : null;
   const bounds: Rect = { x: EDGE, y: EDGE, w: size.width - 2 * EDGE, h: size.height - 2 * EDGE };
 
   const centreNode: PlacedNode = { id: model.centre.id, kind: "centre", x: centre.x, y: centre.y, r: CENTRE_R, angle: 0, name: model.centre.name, sub: model.centre.sub, label: null };
@@ -411,17 +416,19 @@ export function layoutMap(model: MapModel, size: Size, shape: MapShape = TEAM_SH
   // Everything a label must keep clear of: every node, the ports and the "+n" marks.
   const taken: Taken = {
     circles: [{ ...centre, r: CENTRE_R + 6 }, ...upper, ...lower, ...dots],
-    boxes: [...ports.map(portBox), ...more.map(moreBox)],
+    marks: [...ports.map(portBox), ...more.map(moreBox)],
+    labels: [],
   };
   const labels = new Map<string, LabelBox>();
   const keep = (boxes: Map<string, LabelBox>) => {
     for (const [id, box] of boxes) {
       labels.set(id, box);
-      taken.boxes.push(box);
+      taken.labels.push(box);
     }
   };
   if (shape.centreLabel) keep(placeGroup([{ id: centreNode.id, anchor: { x: centre.x + CENTRE_R + 12, y: centre.y }, h: "start", v: "middle", name: centreNode.name, sub: centreNode.sub }], taken, bounds));
-  keep(placeGroup(ports.map((p) => ({ id: p.id, anchor: { x: p.x, y: p.y + 14 }, h: "middle", v: "top", name: p.name, sub: p.sub })), taken, bounds));
+  // A port's label sits beside it, on the side away from the centre, so the ports' ring runs through ports only.
+  keep(placeGroup(ports.map((p): Want => ({ id: p.id, anchor: { x: p.x + Math.sign(p.x - centre.x) * PORT_LABEL.offset, y: p.y }, h: p.x < centre.x ? "end" : "start", v: "middle", name: p.name, sub: p.sub })), taken, bounds));
   keep(placeGroup(upper.map((n) => ringWant(n, centre, ringR + n.r + LABEL.pad)), taken, bounds, chordOf(upper, ringR)));
   keep(placeGroup(lower.map((n, i) => ringWant(n, centre, satellites[i]!.reach)), taken, bounds, chord));
 
@@ -521,8 +528,11 @@ export function cardCorner(layout: MapLayout, selectedId: string | null): "left"
   return shown.some((r) => overlaps(r, left)) ? "right" : "left";
 }
 
-/** Whether the small legend fits in the lower-left corner without covering a node or a label. */
-export function legendFits(layout: MapLayout, legend: Size = { width: 212, height: 86 }): boolean {
+/** The map's key: three short lines in a small card. */
+export const KEY_SIZE: Size = { width: 224, height: 76 };
+
+/** Whether the key fits in the lower-left corner without covering a node or a label. */
+export function legendFits(layout: MapLayout, legend: Size = KEY_SIZE): boolean {
   const corner: Rect = { x: CARD.inset, y: layout.size.height - CARD.inset - legend.height, w: legend.width, h: legend.height };
-  return !layout.nodes.some((n) => overlaps(squareOf(n, n.r + 2), corner) || (n.label && overlaps(n.label, corner)));
+  return !layout.nodes.some((n) => overlaps(squareOf(n, n.r), corner, 6) || (n.label && overlaps(n.label, corner, 6)));
 }

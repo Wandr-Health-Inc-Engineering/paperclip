@@ -6,7 +6,7 @@ import { tethrApi, tethrKeys } from "@/api/tethr";
 import { StatusDot } from "@/components/tethr/primitives";
 import { Link, useNavigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
-import { allPaused, clockTime, eventHref, liveArrangement, liveChips, liveFigures, mapAlt, namesOf, statesOf, stripTicks, teamModel, type LiveChip } from "@/lib/tethr-live-events";
+import { allPaused, beforeArrival, clockTime, eventHref, liveArrangement, liveChips, liveFigures, mapAlt, namesOf, statesOf, stripTicks, teamModel, type LiveChip } from "@/lib/tethr-live-events";
 import { cardCorner, layoutMap, legendFits, mapHeight, type MapLayout } from "@/lib/tethr-live-map";
 import { LiveCard, LiveKey } from "./live-card";
 import { useDemoActivity, useDeviceFlag, useNow, usePlayback, useReducedMotion, useReplay, useWidth } from "./live-hooks";
@@ -114,7 +114,7 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
   }, [replay, stop]);
 
   const shown = replay ? replay.events : live.shown;
-  const states = replay ? replay.states : statesOf(nodes);
+  const states = replay ? replay.states : beforeArrival(statesOf(nodes), live.arriving);
   const names = useMemo(() => namesOf(nodes), [nodes]);
   const hrefOf = preview ? undefined : (event: ActivityEvent) => eventHref(event, companyId, nodes);
   const feed = (

@@ -43,6 +43,16 @@ export function statesOf(nodes: ActivityNodes): LiveStates {
   return states;
 }
 
+/**
+ * The states to draw while pulses are on their way: a node whose work has
+ * started lights up when its pulse lands, not before.
+ */
+export function beforeArrival(states: LiveStates, arriving: ReadonlySet<string>): LiveStates {
+  if (!arriving.size) return states;
+  const held = [...arriving].filter((id) => states[id]?.state === "working");
+  return held.length ? { ...states, ...Object.fromEntries(held.map((id) => [id, { ...states[id]!, state: "idle" as const, since: null }])) } : states;
+}
+
 /** The status dot a node wears, or none: idle is a hairline only. */
 export function dotOf(live: NodeLive | undefined): StatusTone | null {
   if (!live) return null;
@@ -99,7 +109,7 @@ const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
 export function agentLine(a: ActivityAgent, nodes: ActivityNodes, now: number): string {
   if (a.paused) return "paused";
   if (a.state === "working") return elapsedShort(a.since, now) || "working";
-  if (a.state === "held") return a.why ? a.why.charAt(0).toLowerCase() + a.why.slice(1) : "held";
+  if (a.state === "held") return a.waitsOn?.kind === "connection" ? `needs ${a.waitsOn.label}` : "held";
   if (a.state === "waiting") {
     const person = a.waitsOn?.kind === "person" ? nodes.people.find((p) => p.id === (a.waitsOn as { id: string }).id) : undefined;
     return person ? `needs ${firstName(person.name)}` : "needs a person";

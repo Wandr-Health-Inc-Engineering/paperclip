@@ -32,7 +32,9 @@ export function teamNodeView(nodes: ActivityNodes, states: LiveStates, now: numb
     const dot = dotOf(state);
     const working = state?.state === "working";
     if (node.id === TETHR_NODE) {
-      return { look: "tethr", face: <Nebula still={!working} className="text-[40px] text-foreground" />, dot: null, working, sub: timed ? tethrLine(nodes, now) : node.sub, aria: tethrAria(nodes, now) };
+      // Its line follows what the map shows: the clock only while its turn is drawn as running.
+      const shown = { ...nodes, tethr: { ...nodes.tethr, running: working && timed } };
+      return { look: "tethr", face: <Nebula still={!working} className="text-[40px] text-foreground" />, dot: null, working, sub: tethrLine(shown, now), aria: tethrAria(nodes, now) };
     }
     const person = people.get(node.id);
     if (person) {
@@ -57,7 +59,8 @@ export function teamNodeView(nodes: ActivityNodes, states: LiveStates, now: numb
         face: sub ? dot ? <StatusDot tone={dot} /> : null : <Icon className="shrink-0" style={{ width: size, height: size }} />,
         dot,
         working,
-        sub: timed ? agentLine(agent, nodes, now) : node.sub,
+        // While its pulse is still on the way (or in a replay) it reads as at rest: when it runs.
+        sub: timed && state?.state === agent.state ? agentLine(agent, nodes, now) : node.sub,
         aria: agentAria(agent, nodes, now),
         dim: agent.paused,
       };

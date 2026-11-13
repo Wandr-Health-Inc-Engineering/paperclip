@@ -39,6 +39,8 @@ export interface ActivePulse {
   from: string;
   to: string;
   tone: ActivityTone;
+  /** It has reached its node (the ripple is what's left of it). */
+  landed?: boolean;
 }
 
 export function LiveMap({

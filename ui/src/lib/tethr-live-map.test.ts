@@ -254,7 +254,13 @@ describe("live map layout: where things sit", () => {
     const ports = byKind("port");
     expect(ports.map((p) => Math.sign(p.x - layout.centre.x))).toEqual([-1, 1]);
     for (const p of ports) expect(Math.hypot(p.x - layout.centre.x, p.y - layout.centre.y)).toBeCloseTo(layout.outerR!, 0);
-    expect(layout.outerR).toBeGreaterThan(layout.ringR + 60);
+    expect(layout.outerR).toBeGreaterThanOrEqual(layout.ringR + 56);
+    // Each label sits beside its port, on the side away from the centre.
+    const [left, right] = ports;
+    expect(left!.label!.x + left!.label!.w).toBeLessThan(left!.x);
+    expect(left!.label!.align).toBe("end");
+    expect(right!.label!.x).toBeGreaterThan(right!.x);
+    expect(right!.label!.align).toBe("start");
     expect(layout.portArcs).toHaveLength(2);
     const many = layoutMap(model({ people: 2, agents: 4, ports: 8 }), sized(808));
     const drawn = many.nodes.filter((n) => n.kind === "port");
@@ -361,10 +367,10 @@ describe("live map layout: the card, the phone and the chat's shape", () => {
   it("has no map under 640px, and a height that follows the width", () => {
     expect(mapFits(639)).toBe(false);
     expect(mapFits(640)).toBe(true);
-    expect(mapHeight(640)).toBe(486);
-    expect(mapHeight(808)).toBe(614);
-    expect(mapHeight(1400)).toBe(640);
-    expect(mapHeight(300)).toBe(440);
+    expect(mapHeight(640)).toBe(499);
+    expect(mapHeight(808)).toBe(630);
+    expect(mapHeight(1400)).toBe(660);
+    expect(mapHeight(300)).toBe(450);
   });
 
   it("lays the chat's stations around the ring with the connections along the bottom", () => {
@@ -395,6 +401,7 @@ import {
   agentLine,
   allPaused,
   applyEvent,
+  beforeArrival,
   budgetLine,
   chatFeed,
   chatMap,
@@ -495,11 +502,22 @@ describe("live map rules: what each node shows", () => {
     expect(["neutral", "working", "waiting", "bad", "ok"].map((t) => toneDot(t as never))).toEqual(["idle", "live", "warn", "bad", "ok"]);
   });
 
+  it("lights a node when its pulse lands, not before", () => {
+    const states = statesOf(NODES);
+    expect(beforeArrival(states, new Set())).toBe(states);
+    const waitingFor = beforeArrival(states, new Set(["agent:@paid-ads", "agent:@mailer", "station:files"]));
+    expect(waitingFor["agent:@paid-ads"]).toMatchObject({ state: "idle", since: null });
+    // Only work that is starting is held back; someone waiting on a person stays as they are.
+    expect(waitingFor["agent:@mailer"]).toEqual(states["agent:@mailer"]);
+    expect(waitingFor.tethr).toEqual(states.tethr);
+  });
+
   it("says how long, whom it needs, why it's held, else when it runs", () => {
     const line = (tag: string) => agentLine(NODES.agents.find((a) => a.tag === tag)!, NODES, NOW);
     expect(line("@paid-ads")).toBe("3m 12s");
     expect(line("@mailer")).toBe("needs Sam");
-    expect(line("@search")).toBe("waiting on Search Console");
+    expect(line("@search")).toBe("needs Search Console");
+    expect(agentLine({ ...NODES.agents[0]!, state: "held", why: "Its last turn failed", waitsOn: null }, NODES, NOW)).toBe("held");
     expect(line("@numbers")).toBe("paused");
     expect(line("@keywords")).toBe("on request");
     expect(tethrLine(NODES, NOW)).toBe("40s");

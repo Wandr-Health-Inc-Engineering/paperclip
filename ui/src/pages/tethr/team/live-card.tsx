@@ -7,6 +7,7 @@ import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { nextRunShort } from "@/lib/tethr-cards";
 import { agentLine, dotOf, elapsedShort, money, statesOf } from "@/lib/tethr-live-events";
+import { KEY_SIZE } from "@/lib/tethr-live-map";
 
 // The card in the live map's lower corner (phase 30b). With nothing selected
 // it is the map's key, three lines; with a node selected it says what the Team
@@ -47,8 +48,8 @@ export function LiveKey({ open, onOpen, onClose }: { open: boolean; onOpen: () =
     ],
   ];
   return (
-    <section aria-label="The map's key" className="tethr-live-card tethr-panel flex items-start gap-3 bg-[var(--live-ground)] py-2.5 pl-3 pr-2" data-corner="left">
-      <ul className="space-y-1.5 text-[11.5px] leading-tight text-muted-foreground">
+    <section aria-label="The map's key" className="tethr-live-card tethr-panel bg-[var(--live-ground)] px-3 py-2.5" data-corner="left" style={{ width: KEY_SIZE.width, height: KEY_SIZE.height }}>
+      <ul className="space-y-[5px] text-[11.5px] leading-[15px] text-muted-foreground">
         {lines.map(([glyph, words]) => (
           <li key={words} className="flex items-center gap-2">
             {glyph}
@@ -56,8 +57,8 @@ export function LiveKey({ open, onOpen, onClose }: { open: boolean; onOpen: () =
           </li>
         ))}
       </ul>
-      <button type="button" onClick={onClose} aria-label="Close the key" title="Close" className="tethr-btn tethr-btn-ghost tethr-touch-sized -my-0.5 h-6 w-6 shrink-0 p-0 pointer-coarse:h-9 pointer-coarse:w-9">
-        <X className="h-3.5 w-3.5" />
+      <button type="button" onClick={onClose} aria-label="Close the key" title="Close" className="tethr-btn tethr-btn-ghost tethr-touch-sized absolute right-1 top-1 h-6 w-6 p-0 pointer-coarse:h-9 pointer-coarse:w-9">
+        <X className="h-3 w-3" />
       </button>
     </section>
   );

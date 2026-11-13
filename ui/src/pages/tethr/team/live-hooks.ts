@@ -86,14 +86,21 @@ function useLatest<T>(value: T): RefObject<T> {
 function usePulses(): { pulses: ActivePulse[]; fire: (pulse: ActivePulse) => void; clear: () => void } {
   const [pulses, setPulses] = useState<ActivePulse[]>([]);
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
-  const fire = useCallback((pulse: ActivePulse) => {
-    setPulses((all) => [...all.filter((p) => p.key !== pulse.key), pulse]);
+  const after = useCallback((ms: number, change: (all: ActivePulse[]) => ActivePulse[]) => {
     const timer = setTimeout(() => {
       timers.current.delete(timer);
-      setPulses((all) => all.filter((p) => p !== pulse));
-    }, PLAYBACK.travelMs + PLAYBACK.rippleMs + 120);
+      setPulses(change);
+    }, ms);
     timers.current.add(timer);
   }, []);
+  const fire = useCallback(
+    (pulse: ActivePulse) => {
+      setPulses((all) => [...all.filter((p) => p.key !== pulse.key), pulse]);
+      after(PLAYBACK.travelMs, (all) => all.map((p) => (p.key === pulse.key ? { ...p, landed: true } : p)));
+      after(PLAYBACK.travelMs + PLAYBACK.rippleMs + 120, (all) => all.filter((p) => p.key !== pulse.key));
+    },
+    [after],
+  );
   const clear = useCallback(() => {
     for (const timer of timers.current) clearTimeout(timer);
     timers.current.clear();
@@ -109,7 +116,7 @@ function usePulses(): { pulses: ActivePulse[]; fire: (pulse: ActivePulse) => voi
  * a backlog after being away, show at once. With reduced motion nothing
  * travels: every refresh simply shows.
  */
-export function usePlayback(events: ActivityEvent[] | undefined, layout: MapLayout | null, reduced: boolean): { shown: ActivityEvent[]; pulses: ActivePulse[] } {
+export function usePlayback(events: ActivityEvent[] | undefined, layout: MapLayout | null, reduced: boolean): { shown: ActivityEvent[]; pulses: ActivePulse[]; arriving: ReadonlySet<string> } {
   const [state, setState] = useState<Playback>(NEW_PLAYBACK);
   const { pulses, fire } = usePulses();
   const layoutNow = useLatest(layout);
@@ -136,7 +143,9 @@ export function usePlayback(events: ActivityEvent[] | undefined, layout: MapLayo
   }, [queue, reduced, fire, layoutNow]);
 
   const shown = useMemo(() => (events ? shownEvents(events, state) : []), [events, state]);
-  return { shown, pulses };
+  // Work that has started but whose pulse hasn't landed: the node lights when it does.
+  const arriving = useMemo(() => new Set([...queue.filter((e) => e.tone === "working").map((e) => e.to), ...pulses.filter((p) => p.tone === "working" && !p.landed).map((p) => p.to)]), [queue, pulses]);
+  return { shown, pulses, arriving };
 }
 
 export const REPLAY = { gapMs: 380, holdMs: 1100, maxEvents: 90 } as const;

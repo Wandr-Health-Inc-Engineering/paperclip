@@ -79,7 +79,8 @@ function FeedLine({ row, names, href, onHover }: { row: FeedRow; names: string[]
       <time dateTime={event.at} className="w-[52px] shrink-0 font-mono text-[10.5px] tabular-nums tethr-text-3">
         {clockTime(event.at)}
       </time>
-      <StatusDot tone={toneDot(event.tone)} className="relative -top-px shrink-0 self-center" />
+      {/* Still: the map's own dots are the ones that pulse. */}
+      <StatusDot tone={toneDot(event.tone)} className="relative -top-px shrink-0 animate-none self-center" />
       <span className="min-w-0 flex-1 text-foreground/85">
         {emphasize(event.text, names).map((part, i) =>
           part.strong ? (
