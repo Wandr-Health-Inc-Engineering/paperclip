@@ -1220,6 +1220,34 @@ export interface TethrRecallHit {
   assistant: string;
 }
 
+/** One backup file: its name, when it was written, its size. */
+export interface TethrBackupFile {
+  file: string;
+  at: string;
+  sizeBytes: number;
+}
+
+/** Phase 34: the backup of tethr's own files (the stores, memory files and skills). */
+export interface TethrBackupStatus {
+  dir: string;
+  last: TethrBackupFile | null;
+  /** The folder copies go to (TETHR_BACKUP_COPY_DIR), when set. */
+  copyDir: string | null;
+  lastCopy: TethrBackupFile | null;
+  copyError: string | null;
+  /** Set while nothing has left this computer. */
+  warning: string | null;
+}
+
+/** A store file tethr couldn't read: kept aside, and what stays safe until someone clears it. */
+export interface TethrLostStore {
+  name: string;
+  at: string;
+  copy: string | null;
+  reason: string;
+  meaning: string | null;
+}
+
 export const tethrKeys = {
   overview: (c: string) => ["tethr", c, "overview"] as const,
   agent: (c: string, a: string) => ["tethr", c, "agent", a] as const,
@@ -1263,6 +1291,8 @@ export const tethrKeys = {
     ["tethr", c, "fsdrive", mount, path] as const,
   fsMounts: (c: string) => ["tethr", c, "fsdrive-mounts"] as const,
   throttle: (c: string) => ["tethr", c, "throttle"] as const,
+  backup: () => ["tethr", "backup"] as const,
+  lostStores: (c: string) => ["tethr", c, "stores", "lost"] as const,
 };
 
 /** After a person decides an output (Queue, chat card or bell): refresh every
@@ -1616,6 +1646,12 @@ export const tethrApi = {
     ),
   status: (c: string) => api.get<TethrStatus>(`/tethr/${c}/status`),
   throttle: (c: string) => api.get<ThrottleState>(`/tethr/${c}/throttle`),
+  /** Phase 34 (instance admins): where the hourly backup of tethr's own files stands, and one right now. */
+  backupStatus: () => api.get<TethrBackupStatus>(`/tethr/admin/backup`),
+  runBackup: () => api.post<TethrBackupStatus>(`/tethr/admin/backup`, {}),
+  /** The stores tethr couldn't read and that still fail safe here, and "carry on" for one. */
+  lostStores: (c: string) => api.get<{ lost: TethrLostStore[] }>(`/tethr/${c}/stores/lost`),
+  clearLostStore: (c: string, name: string) => api.post<{ cleared: boolean }>(`/tethr/${c}/stores/${encodeURIComponent(name)}/clear`, {}),
   setThrottle: (c: string, paused: boolean) =>
     api.post<ThrottleState>(`/tethr/${c}/throttle`, { paused }),
   restoreSpecialists: (c: string) =>
