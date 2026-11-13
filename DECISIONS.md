@@ -622,6 +622,65 @@ data in the store files, so every step had to roll out onto them without changin
 - **34.16 `prepareTethr` is awaited in `server/src/index.ts`.** `maybeAutoSeed` is not awaited, so a store
   could be read as missing, or the scheduler could tick, before the restore and the sorting finished.
 
+## Phase 34 decisions, second half (health, alerts, the host)
+
+Plan: `tasks/enhancement-2026-11-12.md`, Finding 5 and Phase 34 items 4 to 6. Another lane was changing the
+chat routes, the notifier and the Integrations page at the same time, so the shared files were touched as
+little as possible.
+
+- **34.17 Health sentences are written for a public address.** The deep health route needs no sign-in (an
+  outside pinger has none), so every check says counts and states only. The Health card shows the same
+  sentences instead of a richer, signed-in version: one set of words, nothing to keep in step.
+- **34.18 Any bad check is a 503; a warning never is.** The pinger is the one alarm that works when Slack
+  doesn't, so a bad Slack connection or a stopped backup must reach it. The price: a pinger says "down" for
+  things that are degraded, not down. Railway's and Docker's own checks stay on `/api/health`, so a
+  degraded tethr never fails a deploy or restarts in a loop.
+- **34.19 "Bad" needs three failures that are at least half the turns.** One failed turn in a busy half
+  hour is a warning. A turn a usage limit stopped is the brains check's business, and one a restart cut off
+  is not the chat failing: neither counts.
+- **34.20 An alert can't carry content, by construction.** There is no `raiseAlert(title, body)` for
+  callers: only builders that take a number, a check, a store's name or an error's class. `reportServerError`
+  keeps its `message` parameter for the one old caller and writes it to the server log only.
+- **34.21 Throttled per kind, and a held-back check waits.** "Once per kind per hour" would drop the second
+  bad check of an hour for good if alerts fired on the change alone. So the watcher keeps what it hasn't
+  announced and sends one post listing every lasting bad check when the hour is up. Server errors do lose
+  the second one of an hour (logged, not posted): the post says so.
+- **34.22 Three minutes bad before a check alerts.** A restart leaves Slack reconnecting and the first
+  backup two minutes away; a network change drops Socket Mode for seconds. The page still shows bad at
+  once; only the alert waits.
+- **34.23 The bell rings for everyone at each company.** Notifications have no recipient in this lane (the
+  other one adds them). When they do, alerts should go to admins only.
+- **34.24 Slack text is made safe at the one place everything is posted.** Escaping at each call site would
+  mean editing a dozen files (several in the other lane) and missing the next one. `postSlackMessage`
+  escapes every `<...>` that isn't tethr's own markup, and is safe on text already escaped. A link under a
+  label is refused for model text (`text (url)`): the address always shows.
+- **34.25 Only decision words decide, and only in a short reply.** The brief asked that "ok" not approve.
+  A bare "no" doesn't reject either (it is as likely an answer to a question), and a long message that opens
+  with "approve" or "confirm" is a message: a card runs exactly what it shows, so a conditional approval
+  must not approve. A card code (the audit's suggestion) was not added: it needs the card's Slack line,
+  which is in the other lane's file.
+- **34.26 The Events address fails closed.** With no signing secret nothing can be checked, so nothing is
+  accepted. Local development never used that address (Socket Mode).
+- **34.27 The log keeps a body's shape for every route, core's too.** Redacting by field name can't know
+  that `value` holds a key or `text` holds a customer's words. Shapes keep what debugging a 400 needs (which
+  fields, what kinds, how long). Core routes lose the values in their failed-request logs: accepted. It is
+  one config line in core's logger; the rules live in tethr's file.
+- **34.28 Size limits refuse; they never cut.** An answer's comment was cut at 2,000 characters without a
+  word. The numbers are the ones already in use (40,000 for a queued edit, 4,000 for a card comment).
+- **34.29 The image carries Playwright's own Chromium.** `documents.ts` calls `chromium.launch()` with no
+  path, which finds only Playwright's download; Debian's `chromium` package would sit unused. It is installed
+  outside `/paperclip` because that path is a volume. The CLI is pinned to the version the approval gate was
+  checked against (2.1.252, confirmed to exist on the registry), not "latest": the gate's rules depend on
+  how the CLI treats paths and hooks.
+- **34.30 The backup schedule was left alone.** After a long sleep or a long time off, the backup check can
+  read bad until the next backup runs (two minutes after a start; on waking, whenever the hourly timer
+  fires, which was not measured). The three-minute rule covers a start. If a Mac that sleeps turns out to
+  alert about backups every morning, make the backup run when the last one is over an hour old instead of
+  on a fixed timer. Reworking the first half's scheduler was out of scope here.
+- **34.31 The core-changes table names every file, wording changes included.** 45 of the 98 are only
+  "Paperclip" → "tethr". They are listed by path anyway: a merge touches each, and "about 46 more" was how
+  the table went stale.
+
 ## Phase 32 decisions (brains for a team, 2026-11-12)
 
 Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29.md`, "Logins", "Limits",

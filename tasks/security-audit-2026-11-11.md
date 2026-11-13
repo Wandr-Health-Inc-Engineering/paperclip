@@ -4,6 +4,20 @@
 fixes"). The mediums, lows and dependency bumps are still open. M3 (clickjacking) and most of M4 (cross-site
 POSTs in local_trusted) were closed by the same changes.
 
+**Status (2026-11-13): also fixed**
+- **M1** (server secrets in the Claude process): phase 32, `assistant/child-env.ts`.
+- **M6** (Slack approvals and controls): phase 31 made pause and resume an admin's; phase 34 made the
+  Events address refuse without a signing secret and made only a decision word decide a card. A card code
+  was not added: a reply still decides the newest card in that conversation.
+- Lows: **Slack text is escaped**; **request bodies and cookies stay out of the log**; **a chat message
+  has a size limit** (phase 34, CLAUDE.md "Health, alerts and the host"); **routes with no person check**
+  (phases 30 and 31); **`overseers.setRoster`** writes through the shared store writer (phase 34).
+- **Still open, as far as this pass looked:** M2, M5, M7, M8, M9; the WebFetch DNS check that allows the
+  fetch when the lookup fails; and these lows, which were not re-checked: the desktop app's URL schemes,
+  symlinks, risky keys on the Environment page, control characters in the terminal client, the classic
+  claude-code backend's tools, alias fields on approval cards, the keyword medical gate, the reset's
+  backup check, the decide race. The dependency updates are listed in MANUAL-STEPS C6m.
+
 Read-only audit of the `phase-27` code (same as local mark-sandbox, 86c4777fb). Nothing was run against
 live tethr beyond GETs to `/api/health`; no file was changed except this report.
 
