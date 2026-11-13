@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -64,6 +64,8 @@ import { useNotificationsSeenHere } from "./chat/seen";
 import { FileChip, FileChips } from "./chat/file-chip";
 import { AGENT_JOINED_SOURCE, JoinedCard, TeamUpdates } from "./chat/team-updates";
 import { hiddenCard } from "./chat/card-shell";
+import { ModelChip } from "./chat/model-chip";
+import { ranOnLine } from "@/lib/tethr-model-choice";
 import { closedByComment, groupReports, kindLabel } from "@/lib/tethr-cards";
 import { enterSends, isTouchOnly } from "@/lib/tethr-composer";
 
@@ -551,6 +553,7 @@ export function TethrChat() {
                   : "Message this side chat…"
         }
         hint={undefined}
+        chip={threadId ? <ModelChip companyId={c} threadId={threadId} /> : null}
         busy={send.isPending}
         error={sendError}
         onSend={(text, attachments) => send.mutate({ text, attachments })}
@@ -984,7 +987,7 @@ function SessionTurn({
       {run.resultText ? (
         <StreamingMarkdown text={run.resultText} live={running} className="tethr-chat-md" onShown={onTextShown} />
       ) : null}
-      {tools.length && !running ? <StepsSummary hops={tools} /> : null}
+      {!running && (tools.length || run.runMeta) ? <StepsSummary hops={tools} ranOn={run.runMeta ? ranOnLine(run.runMeta, run.durationMs) : null} /> : null}
       {run.status === "failed" ? (
         <p className="text-[13.5px] text-[var(--tethr-bad)]">{run.error || "Something went wrong."}</p>
       ) : null}
@@ -1023,11 +1026,13 @@ function SessionTurn({
   );
 }
 
-/** After a turn: its tool work folded into one line under the answer; opens to the steps. */
-function StepsSummary({ hops }: { hops: TethrRouteHop[] }) {
+/** After a turn: its tool work folded into one line under the answer, with what the turn ran on
+ * ("Sonnet · High · 42s"); opens to the steps. A turn with no steps shows only what it ran on. */
+function StepsSummary({ hops, ranOn }: { hops: TethrRouteHop[]; ranOn: string | null }) {
   const [open, setOpen] = useState(false);
   const connectors = [...new Set(hops.map((h) => h.actorTag).filter((t) => t && t !== "tethr"))];
   const blocked = hops.filter((h) => h.status === "blocked").length;
+  if (!hops.length) return ranOn ? <p className="text-[12px] tethr-text-3">{ranOn}</p> : null;
   return (
     <div className="flex flex-col items-start gap-2">
       <button
@@ -1041,6 +1046,7 @@ function StepsSummary({ hops }: { hops: TethrRouteHop[] }) {
           {hops.length} {hops.length === 1 ? "step" : "steps"}
           {connectors.length ? ` · ${connectors.join(", ")}` : ""}
           {blocked ? ` · ${blocked} blocked` : ""}
+          {ranOn ? ` · ${ranOn}` : ""}
         </span>
       </button>
       {open ? <StepList hops={hops} /> : null}
@@ -1302,6 +1308,7 @@ function Composer({
   companyId,
   placeholder,
   hint,
+  chip,
   busy,
   error,
   onSend,
@@ -1309,6 +1316,8 @@ function Composer({
   companyId: string;
   placeholder: string;
   hint?: string;
+  /** What this chat runs on (its popover opens above the composer, across its width on phones). */
+  chip?: ReactNode;
   busy: boolean;
   error: string | null;
   onSend: (text: string, attachments: TethrChatAttachment[]) => void;
@@ -1370,7 +1379,7 @@ function Composer({
 
   return (
     <div className="shrink-0 px-3 pb-3 pt-1 md:px-6 md:pb-4">
-      <div className="mx-auto w-full max-w-3xl">
+      <div className="relative mx-auto w-full max-w-3xl">
         <div
           className={cn(
             "tethr-glass rounded-[22px] p-1.5 transition-shadow",
@@ -1463,8 +1472,11 @@ function Composer({
         </div>
         {/* Lines up with the message text on the left and the send arrow on the right. */}
         <div className="mt-1.5 flex items-center justify-between gap-3 pl-[50px] pr-1.5">
-          <span className="truncate text-[11.5px] tethr-text-3">
-            {status ? <span className={cn((error || failed) && "text-[var(--tethr-bad)]")}>{status}</span> : hint}
+          <span className="flex min-w-0 items-center gap-1.5">
+            {chip}
+            <span className="truncate text-[11.5px] tethr-text-3">
+              {status ? <span className={cn((error || failed) && "text-[var(--tethr-bad)]")}>{status}</span> : hint}
+            </span>
           </span>
           <span className="hidden shrink-0 font-mono text-[10.5px] tethr-text-3 sm:inline">
             {isTouchOnly() ? "return for a new line · tap the arrow to send" : "enter to send · shift+enter for a new line"}

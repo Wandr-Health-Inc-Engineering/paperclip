@@ -13,6 +13,9 @@ import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { cn } from "@/lib/utils";
 import { ConnectorAutonomy } from "./settings/ConnectorAutonomy";
+import { CostCard } from "./settings/CostCard";
+import { ThinkingCard } from "./settings/ThinkingCard";
+import { applyAssistantPatch } from "@/lib/tethr-model-choice";
 import {
   tethrApi,
   tethrKeys,
@@ -47,11 +50,6 @@ const MODE_TONE: Record<TethrConnectorMode, "paused" | "idle" | "warn" | "ok"> =
   ask: "warn",
   auto: "ok",
 };
-const MODELS = [
-  { id: "sonnet", label: "Sonnet", hint: "balanced (default)" },
-  { id: "opus", label: "Opus", hint: "smartest, slower" },
-  { id: "haiku", label: "Haiku", hint: "fastest, lightest" },
-];
 
 export function TethrSettings() {
   const { selectedCompanyId } = useCompany();
@@ -92,6 +90,12 @@ export function TethrSettings() {
       prev ? { ...prev, connectors: prev.connectors.map((c) => (c.label === label ? { ...c, autonomy } : c)) } : prev,
     );
     update.mutate({ connectors: { [label]: { autonomy } } });
+  };
+
+  // What tethr thinks on: shown at once, then saved.
+  const setAssistant = (patch: NonNullable<TethrIntegrationsPatch["assistant"]>) => {
+    queryClient.setQueryData<TethrIntegrations>(tethrKeys.integrations(selectedCompanyId), (prev) => (prev ? { ...prev, assistant: applyAssistantPatch(prev.assistant, patch) } : prev));
+    update.mutate({ assistant: patch });
   };
 
   const setConnector = (label: string, mode: TethrConnectorMode, scope?: string) => {
@@ -159,18 +163,15 @@ export function TethrSettings() {
         </div>
       </section>
 
+      <ThinkingCard assistant={integrations.assistant} onChange={setAssistant} />
+
+      <CostCard companyId={selectedCompanyId} />
+
       <section className="space-y-2">
         <div className="px-1">
           <MonoTag>chat</MonoTag>
         </div>
         <div className="tethr-panel divide-y divide-[var(--tethr-rim)] overflow-hidden">
-          <SettingRow title="Model" help={MODELS.find((m) => m.id === integrations.assistant.model)?.hint ?? integrations.assistant.model}>
-            <PillChoice
-              value={integrations.assistant.model}
-              options={MODELS.map((m) => ({ value: m.id, label: m.label }))}
-              onChange={(v) => update.mutate({ assistant: { model: v } })}
-            />
-          </SettingRow>
           <SettingRow
             title="Engine"
             help={

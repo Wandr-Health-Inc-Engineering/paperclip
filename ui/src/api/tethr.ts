@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import type { TethrEffort, TethrJobChoice, TethrModelChoice, TethrModelJob, TethrRunMeta, TethrRunTokens } from "@paperclipai/shared";
 import { api } from "./client";
 
 // Tethr add-on API surface. Self-contained (types + calls + query keys) so
@@ -138,7 +139,55 @@ export interface TethrRouteRun {
   error: string | null;
   llmProvider: string | null;
   durationMs: number | null;
+  /** Phase 29.1: what a chat turn ran on and used (null on older runs and ones that never ran). */
+  runMeta?: TethrRunMeta | null;
   createdAt: string;
+}
+
+/** Phase 29.1: what a chat runs on. `pick` is its own setting (an agent's chat: the agent's);
+ * `follows` is what it runs on without one. */
+export interface TethrChatModelChoice {
+  agentTag: string | null;
+  pick: TethrChoicePick;
+  choice: TethrModelChoice;
+  follows: TethrModelChoice;
+}
+
+/** A model and effort someone set; null = that part follows the settings. */
+export interface TethrChoicePick {
+  model: string | null;
+  effort: TethrEffort | null;
+}
+
+/** An agent's own model and effort, what it runs on now, and what it would follow without its own. */
+export interface TethrAgentModelChoice {
+  own: TethrChoicePick;
+  now: TethrModelChoice;
+  follows: TethrModelChoice;
+}
+
+export interface TethrCostTotals {
+  turns: number;
+  tokens: TethrRunTokens;
+  /** Dollars at API rates, over the turns whose model has a known price. */
+  apiUsd: number;
+  /** Turns on a model tethr has no price for (not in apiUsd). */
+  unpricedTurns: number;
+}
+
+export interface TethrCostBucket extends TethrCostTotals {
+  key: string;
+  label: string;
+}
+
+/** Phase 29.1: what the last days' turns would cost on an API key. */
+export interface TethrUsageCost {
+  days: number;
+  since: string;
+  total: TethrCostTotals;
+  byAgent: TethrCostBucket[];
+  byJob: TethrCostBucket[];
+  byModel: TethrCostBucket[];
 }
 
 export interface TethrRouteRunDetail extends TethrRouteRun {
@@ -640,7 +689,7 @@ export interface TethrIntegrations {
   defaultMode: TethrConnectorMode;
   internalAddresses: string[];
   shell: "off" | "ask";
-  assistant: { engine: "session" | "routing"; model: string };
+  assistant: { engine: "session" | "routing"; model: string; effort: TethrEffort; jobs: Partial<Record<TethrModelJob, TethrJobChoice>> };
   team: TethrTeamSettings;
   workspace: { dir: string; inDrive: boolean };
   connectors: TethrIntegrationConnector[];
@@ -652,7 +701,8 @@ export interface TethrIntegrationsPatch {
   connectors?: Record<string, { mode?: TethrConnectorMode; scope?: string; autonomy?: TethrConnectorAutonomy }>;
   internalAddresses?: string[];
   shell?: "off" | "ask";
-  assistant?: { engine?: "session" | "routing"; model?: string };
+  /** `jobs`: one row per kind of work named; null puts a row back on "same as chat". */
+  assistant?: { engine?: "session" | "routing"; model?: string; effort?: TethrEffort; jobs?: Partial<Record<TethrModelJob, TethrJobChoice | null>> };
   team?: Partial<Omit<TethrTeamSettings, "autonomy">> & {
     autonomy?: Partial<Omit<TethrTeamAutonomy, "dailyReview">> & { dailyReview?: Partial<TethrTeamAutonomy["dailyReview"]> };
   };
@@ -702,6 +752,8 @@ export interface TethrTeamAgent {
   skills?: string[];
   /** Its newest report (its card in tethr's chat): the start of the body, and when. */
   lastReport?: { runId: string; body: string; at: string } | null;
+  /** Phase 29.1: what its turns think on, and which setting decides it. */
+  modelChoice?: TethrAgentModelChoice;
 }
 
 export interface TethrSettingsSummary {
@@ -759,6 +811,8 @@ export interface TethrAgentSettings {
   ownerFrom?: string | null;
   /** Who could be picked. */
   people?: Array<{ id: string; name: string; title: string }>;
+  /** Phase 29.1: its own model and effort (a sub-agent may have its own), and what it follows without. */
+  modelChoice?: TethrAgentModelChoice;
   subTeam: Array<{ tag: string; name: string; title: string; icon: string | null; paused: boolean; connectors: string[]; budgetMonthlyUsd: number; maxRunsPerDay: number }>;
 }
 
@@ -771,6 +825,9 @@ export interface TethrAgentSettingsPatch {
   icon?: string;
   /** The person it answers to; null = whoever fits its job. */
   ownerMemberId?: string | null;
+  /** Its own model and effort; null = follow the team's setting. */
+  model?: string | null;
+  effort?: TethrEffort | null;
 }
 
 export interface TethrTeam {
@@ -1218,6 +1275,8 @@ export const tethrKeys = {
   chats: (c: string) => ["tethr", c, "chats"] as const,
   team: (c: string) => ["tethr", c, "team"] as const,
   agentSettings: (c: string, tag: string) => ["tethr", c, "team", "settings", tag] as const,
+  chatModelChoice: (c: string, threadId: string) => ["tethr", c, "chats", threadId, "model-choice"] as const,
+  usageCost: (c: string, days: number) => ["tethr", c, "usage", "cost", days] as const,
   needsYou: (c: string) => ["tethr", c, "needs-you"] as const,
   integrations: (c: string) => ["tethr", c, "integrations"] as const,
   connectorActivity: (c: string, label: string) => ["tethr", c, "integrations", "activity", label] as const,
@@ -1454,6 +1513,11 @@ export const tethrApi = {
   /** Phase 23: tethr's team of agents. */
   team: (c: string) => api.get<TethrTeam>(`/tethr/${c}/team`),
   agentSettings: (c: string, tag: string) => api.get<TethrAgentSettings>(`/tethr/${c}/team/${encodeURIComponent(tag)}/settings`),
+  /** Phase 29.1: what a chat runs on, a person's pick for it (null parts follow the settings), and the cost meter. */
+  chatModelChoice: (c: string, threadId: string) => api.get<TethrChatModelChoice>(`/tethr/${c}/chats/${threadId}/model-choice`),
+  setChatModelChoice: (c: string, threadId: string, pick: Partial<TethrChoicePick>) =>
+    api.put<TethrChatModelChoice>(`/tethr/${c}/chats/${threadId}/model-choice`, pick),
+  usageCost: (c: string, days = 7) => api.get<TethrUsageCost>(`/tethr/${c}/usage/cost?days=${days}`),
   people: (c: string) => api.get<{ people: TethrMember[]; positions: Array<{ key: string; title: string; focus: string }> }>(`/tethr/${c}/people`),
   addPerson: (c: string, body: TethrPersonInput) => api.post<{ person: TethrMember }>(`/tethr/${c}/people`, body),
   updatePerson: (c: string, id: string, body: TethrPersonInput) => api.patch<{ person: TethrMember }>(`/tethr/${c}/people/${encodeURIComponent(id)}`, body),

@@ -7,6 +7,8 @@ import { queryKeys } from "@/lib/queryKeys";
 import { AgentGlyph, StatusDot } from "@/components/tethr/primitives";
 import { tethrApi, tethrKeys, type TethrAgentSettings, type TethrAgentSettingsPatch, type TethrAgentTool } from "@/api/tethr";
 import { ChoiceChip } from "@/components/tethr/Chip";
+import { ModelEffortFields } from "@/components/tethr/ModelEffort";
+import { followsLabel, followsSettings, isModelChoiceQuery, whyLine } from "@/lib/tethr-model-choice";
 import { cn } from "@/lib/utils";
 import { AutonomyKinds, Pills } from "../settings/AutonomyKinds";
 import { LearningPaceControls } from "../settings/LearningPace";
@@ -232,6 +234,8 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
     void queryClient.invalidateQueries({ queryKey: ["tethr", companyId, "team"] });
     // The sidebar draws agents from core's list (a new icon shows there too).
     void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(companyId) });
+    // The chip in its chat (and its sub-team's) says what it runs on.
+    void queryClient.invalidateQueries({ predicate: (q) => isModelChoiceQuery(q.queryKey) });
   };
   const save = useMutation({
     mutationFn: (patch: TethrAgentSettingsPatch) => tethrApi.updateAgentSettings(companyId, current, patch),
@@ -346,6 +350,24 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
               {learning?.learner.agent?.tag === current ? (
                 <Section title="learning">
                   <LearningPaceControls companyId={companyId} learner={learning.learner} />
+                </Section>
+              ) : null}
+
+              {data.modelChoice ? (
+                <Section title="model and effort">
+                  <p className="-mt-1 text-[12.5px] text-muted-foreground">
+                    {followsSettings(data.modelChoice.own) ? followsLabel(data.modelChoice.follows, data.settingsFrom ?? "tethr") : `Its own: ${whyLine(data.modelChoice.now)}`}
+                  </p>
+                  <ModelEffortFields
+                    model={data.modelChoice.own.model}
+                    effort={data.modelChoice.own.effort}
+                    follow={`Same as ${data.settingsFrom ?? "tethr"}`}
+                    onChange={(change) => save.mutate(change)}
+                    disabled={save.isPending}
+                  />
+                  <p className="text-[11.5px] leading-snug tethr-text-3">
+                    Applies from its next turn. A different model starts its conversation fresh, with a recap. A lighter model and lower effort make your limit last longer.
+                  </p>
                 </Section>
               ) : null}
 
