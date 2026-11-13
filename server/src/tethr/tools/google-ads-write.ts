@@ -1,9 +1,10 @@
-import type { SpendAdapter, SpendAssessment } from "../spend/adapters.js";
+import type { AccountSnapshot, SpendAdapter, SpendAssessment } from "../spend/adapters.js";
 import { DAYS_PER_MONTH } from "../spend/amount.js";
 import { getIntegrations } from "../integrations.js";
 import { adsHeaders, API_VERSIONS, demographicExclusionsQuery, exclusionKeyOf, field, getConfig, microsToAmount, PERSON_CLIENTS, query } from "./google-ads.js";
 import {
   AdsInputError,
+  adsSubjects,
   companyDomains,
   demographicOperations,
   parseBudget,
@@ -123,6 +124,29 @@ export async function liveBudgets(): Promise<Array<{ campaignId: string; budget:
   });
 }
 
+/** The account now: every live campaign with its name and daily budget, and what they add up to a month. */
+async function accountSnapshot(): Promise<AccountSnapshot> {
+  const rows = await adsBackend().search(
+    `SELECT campaign.id, campaign.name, campaign.campaign_budget, campaign_budget.amount_micros, campaign_budget.explicitly_shared FROM campaign WHERE campaign.status = 'ENABLED'`,
+  );
+  const campaigns = rows.map((r) => {
+    const c = r.campaign as Record<string, unknown>;
+    const b = field(r, "campaign_budget");
+    return {
+      id: String(c.id),
+      name: String(c.name ?? ""),
+      budget: String(field(c, "campaign_budget") ?? ""),
+      dailyAmount: microsToAmount(field(b, "amount_micros") as number),
+      shared: field(b, "explicitly_shared") === true,
+    };
+  });
+  return {
+    currency: await accountCurrency(),
+    campaigns: campaigns.map(({ id, name, dailyAmount, shared }) => ({ id, name, dailyAmount, shared })),
+    plannedMonthly: plannedFromBudgets(campaigns),
+  };
+}
+
 let currencyCache: string | null = null;
 async function accountCurrency(): Promise<string> {
   if (currencyCache) return currencyCache;
@@ -235,4 +259,6 @@ export const googleAdsAdapter: SpendAdapter = {
   configured: () => adsBackend().configured(),
   plannedMonthly: async () => ({ amount: plannedFromBudgets(await liveBudgets()), currency: await accountCurrency() }),
   assess,
+  subjects: adsSubjects,
+  snapshot: accountSnapshot,
 };

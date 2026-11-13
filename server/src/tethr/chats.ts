@@ -175,6 +175,23 @@ export function addNote(companyId: string, threadId: string, note: string): Prom
   });
 }
 
+/**
+ * Add a note of a kind that can pile up while a chat is quiet (the change
+ * feed's notes): past `max` waiting notes that start with `startsWith`, the
+ * oldest of them makes way. What it said is still in the feed.
+ */
+export function addNoteKept(companyId: string, threadId: string, note: string, opts: { startsWith: string; max: number }): Promise<void> {
+  return mutate((data) => {
+    const c = data[companyId] ?? { sideChats: [] };
+    const notes = c.notes ?? {};
+    const waiting = [...(notes[threadId] ?? [])];
+    const sameKind = waiting.filter((n) => n.startsWith(opts.startsWith));
+    if (sameKind.length >= opts.max) waiting.splice(waiting.indexOf(sameKind[0]!), 1);
+    data[companyId] = { ...c, notes: { ...notes, [threadId]: [...waiting, note] } };
+    return { value: undefined, changed: true };
+  });
+}
+
 /** Read and clear the notes waiting for a thread's next turn. */
 export function takeNotes(companyId: string, threadId: string): Promise<string[]> {
   return mutate((data) => {

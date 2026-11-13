@@ -477,3 +477,31 @@ export function plannedFromBudgets(rows: Array<{ budget: string; dailyAmount: nu
   const byBudget = new Map(rows.map((r) => [r.budget, r.dailyAmount]));
   return [...byBudget.values()].reduce((sum, d) => sum + d, 0) * DAYS_PER_MONTH;
 }
+
+/**
+ * What a Google Ads tool call touches, as feed subjects ("campaign:222",
+ * "ad_group:444"). A keyword or an ad counts as its ad group. Read from the raw
+ * input, so it works before the call is checked; anything malformed touches nothing.
+ */
+export function adsSubjects(tool: string, input: Record<string, unknown>): string[] {
+  const digits = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v).trim() : "");
+  const out = new Set<string>();
+  const add = (kind: "campaign" | "ad_group", id: string) => {
+    if (/^\d+$/.test(id)) out.add(`${kind}:${id}`);
+  };
+  if (tool === "ads_set_budget") add("campaign", digits(input.campaign_id));
+  if (tool === "ads_change" && Array.isArray(input.changes)) {
+    for (const raw of input.changes) {
+      const c = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+      add("campaign", digits(c.campaign_id));
+      add("ad_group", digits(c.ad_group_id));
+      const id = digits(c.id);
+      if (c.target === "campaign") add("campaign", id);
+      if (c.target === "ad_group") add("ad_group", id);
+      // Keywords and ads are named adGroupId~id.
+      for (const child of [c.target === "keyword" || c.target === "ad" ? id : "", digits(c.keyword_id)]) add("ad_group", child.split("~")[0] ?? "");
+    }
+  }
+  return [...out];
+}
+

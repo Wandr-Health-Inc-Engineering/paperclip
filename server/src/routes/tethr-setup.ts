@@ -63,7 +63,10 @@ export function tethrSetupRoutes(db: Db): Router {
     res.json(await goalsService(db).saveGoal(companyId, (req.body ?? {}) as Record<string, unknown>));
   }));
   router.post("/tethr/:companyId/goals/metrics", goalRoute(async (req, res, companyId) => {
-    res.json(await goalsService(db).saveMetric(companyId, (req.body ?? {}) as Record<string, unknown>));
+    // A target a person moves by hand goes into the change feed under their name.
+    const { personBy } = await import("../tethr/facts/who.js");
+    const who = { by: await personBy(db, companyId, getActorInfo(req).actorId), how: "by_hand" as const };
+    res.json(await goalsService(db).saveMetric(companyId, (req.body ?? {}) as Record<string, unknown>, who));
   }));
   router.post("/tethr/:companyId/goals/metrics/:metricId/measurements", goalRoute(async (req, res, companyId) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -276,8 +279,11 @@ export function tethrSetupRoutes(db: Db): Router {
         autonomy: { actOnReports: body.actOnReports, dailyReview: { enabled: review.enabled, time: review.time, weekdaysOnly: review.weekdaysOnly } },
       },
     });
-    await updateIntegrations(companyId, patch);
+    const before = getIntegrations(companyId);
+    const after = await updateIntegrations(companyId, patch);
     const actor = getActorInfo(req);
+    const { recordIntegrationsChanges } = await import("../tethr/facts/settings-feed.js");
+    await recordIntegrationsChanges(db, companyId, before, after, actor.actorId).catch(() => {});
     if (typeof body.learner === "boolean") {
       const { enableLearner, disableLearner, LearnerError } = await import("../tethr/learn/learner.js");
       const who = { userId: actor.actorType === "user" ? actor.actorId : null };

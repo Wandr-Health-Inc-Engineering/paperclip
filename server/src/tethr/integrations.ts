@@ -96,6 +96,8 @@ export interface ConnectorSetting {
   scope?: string;
   /** Under Automatic: which sensitive kinds run on their own. Missing = all ask. */
   autonomy?: ConnectorAutonomy;
+  /** The agent that owns this connection (its @tag), when a person or tethr named one (facts/owners.ts). */
+  owner?: string | null;
 }
 
 /** Phase 29.1: a model and effort per kind of work. A kind with no row follows the chat. */
@@ -275,6 +277,12 @@ function sanitizeJobChoices(raw: unknown): JobChoices {
   return jobs;
 }
 
+/** A connection's owner from the Integrations page: an agent's @tag, null to clear it, undefined when not given or malformed. */
+function sanitizeOwner(raw: unknown): string | null | undefined {
+  if (raw === null) return null;
+  return typeof raw === "string" && /^@[a-z0-9][a-z0-9-]{0,39}$/.test(raw.trim()) ? raw.trim() : undefined;
+}
+
 /** Validate + apply an update from the Integrations page. */
 export function sanitizeIntegrationsPatch(body: Record<string, unknown>): Partial<IntegrationsConfig> {
   const patch: Partial<IntegrationsConfig> = {};
@@ -288,12 +296,14 @@ export function sanitizeIntegrationsPatch(body: Record<string, unknown>): Partia
       const r = raw as Record<string, unknown>;
       const mode = typeof r.mode === "string" && MODES.has(r.mode) ? (r.mode as ConnectorMode) : null;
       const autonomy = sanitizeAutonomy(r.autonomy);
-      if (!mode && !autonomy) continue;
-      // A patch may change only the autonomy; the mode is then kept (merged in updateIntegrations).
+      const owner = sanitizeOwner(r.owner);
+      if (!mode && !autonomy && owner === undefined) continue;
+      // A patch may change only the autonomy or the owner; the mode is then kept (merged in updateIntegrations).
       out[label] = {
         ...(mode ? { mode } : {}),
         ...(typeof r.scope === "string" ? { scope: r.scope.slice(0, 500) } : {}),
         ...(autonomy ? { autonomy } : {}),
+        ...(owner !== undefined ? { owner } : {}),
       } as ConnectorSetting;
     }
     patch.connectors = out;

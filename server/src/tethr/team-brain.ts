@@ -9,7 +9,7 @@ import * as chats from "./chats.js";
 import { getIntegrations, type TeamAutonomy } from "./integrations.js";
 import { getSetup } from "./setup.js";
 import { isAgentsPaused } from "./throttle.js";
-import { MINUTE } from "./time.js";
+import { DAY, MINUTE } from "./time.js";
 
 // Phase 24: tethr is the brain. Besides answering the person, it can act on its
 // own, in the main chat (the one place they look), when they've switched it on
@@ -42,6 +42,8 @@ interface CompanyBrain {
   day: string | null;
   selfTurns: number;
   lastReviewDay: string | null;
+  /** When tethr last started a check-in or a review (ISO): what changed since goes into the next one. */
+  lastSelfTurnAt?: string | null;
 }
 
 type BrainFile = Record<string, CompanyBrain>;
@@ -115,23 +117,37 @@ export function reviewDue(review: TeamAutonomy["dailyReview"], clock: ReturnType
   return late >= 0 && late <= REVIEW_WINDOW_MINUTES;
 }
 
-/** The check-in turn. Its first line is what the chat shows. */
-export function checkInBrief(pending: PendingReport[]): string {
+/** How many changes a brief lists. */
+const CHANGES_IN_BRIEF = 12;
+
+/** "Changed since your last review": the feed's lines, for a brief (phase 30). Empty when nothing changed. */
+function changedSince(changed: string[]): string[] {
+  if (!changed.length) return [];
+  return [
+    "Changed since your last review, from tethr's own record. Go by these, and by Right now, over anything you said earlier:",
+    ...changed.slice(0, CHANGES_IN_BRIEF).map((line) => `- ${line}`),
+  ];
+}
+
+/** The check-in turn. Its first line is what the chat shows. `changed`: the change feed's lines since the last review. */
+export function checkInBrief(pending: PendingReport[], changed: string[] = []): string {
   const tags = [...new Set(pending.map((p) => p.tag))];
   const n = pending.length;
   return [
     `Check-in: ${n === 1 ? "a report" : `${n} reports`} from ${tags.join(", ")}`,
     "[Brief for tethr] Reports just came in from your team (they're in your notes and as cards in this chat):",
     ...pending.map((p) => `- ${p.tag}: ${p.title} (${p.outcome})`),
+    ...changedSince(changed),
     "As the team's lead, decide what happens next: hand out follow-up work (assign_task), adjust or pause an agent (update_agent), propose an agent or a sub-team for an effort that needs an owner (create_agent, with the goal it moves), or flag what needs the person. Act with your team tools, then tell the person in two to four lines what came back and what you did. If nothing needs doing, say so in one line.",
   ].join("\n");
 }
 
-/** The daily review turn. */
-export function dailyReviewBrief(): string {
+/** The daily review turn. `changed`: the change feed's lines since the last review. */
+export function dailyReviewBrief(changed: string[] = []): string {
   return [
     "Daily review",
     "[Brief for tethr] Your daily review as the team's lead. Check the goals against their targets (goals_list), your team (team_list) and what came back since your last review.",
+    ...changedSince(changed),
     "Decide today's moves: hand out tasks, adjust or pause agents, and propose an agent (with the goal it moves) for any effort that has no owner yet. Act with your team tools, then post a short list: what you did, and what needs the person (approvals waiting, decisions). Keep it brief; if nothing needs doing, say so in a line.",
     "Then a health check of the business (phase 28): look at Skills (growth_map) for the biggest gap against the goals, and at how each agent is doing. One or two moves, not a list: propose an agent for a gap nobody owns; ask Sage to study for an agent that's struggling or has no skill for its job (study with for_agent, and say what it struggles with); give an agent a learned skill it should be loading (update_agent skills); or name the feature to switch on. Pick by impact on the goals, never by an area's level.",
   ].join("\n");
@@ -144,6 +160,15 @@ export function brainService(db: Db, deps: { send?: SendFn } = {}) {
     const fn: SendFn = deps.send ?? (async (input) => (await import("./assistant/runner.js")).getAssistantRunner(db).send(input));
     // Check-ins and the daily review are scheduled work (their own model and effort row).
     await fn({ companyId, threadId: chats.mainThreadId(companyId), text, kind: "system", job: "scheduled" });
+  }
+
+  /** What the feed recorded since tethr's last check-in or review (a day back the first time), as lines. */
+  async function changedLines(companyId: string, brain: CompanyBrain, now: Date): Promise<string[]> {
+    const { byImportance, changeLine, isMaterial, recentChanges } = await import("./facts/changes.js");
+    const since = brain.lastSelfTurnAt ? new Date(brain.lastSelfTurnAt) : new Date(now.getTime() - DAY);
+    const changes = await recentChanges(db, companyId, { since, limit: 60 }).catch(() => []);
+    const timezone = getSetup(companyId).timezone;
+    return byImportance(changes.filter(isMaterial)).map((c) => changeLine(c, timezone));
   }
 
   /** One company: run a check-in or the daily review if one is due. */
@@ -159,14 +184,16 @@ export function brainService(db: Db, deps: { send?: SendFn } = {}) {
     if (autonomy.actOnReports && brain.pending.length) {
       const latest = Math.max(...brain.pending.map((p) => Date.parse(p.at)));
       if (now.getTime() - latest >= CHECK_IN_QUIET_MS) {
-        await updateBrain(companyId, (b) => ({ ...b, pending: [], day: clock.day, selfTurns: used + 1 }));
-        await send(companyId, checkInBrief(brain.pending));
+        const changed = await changedLines(companyId, brain, now);
+        await updateBrain(companyId, (b) => ({ ...b, pending: [], day: clock.day, selfTurns: used + 1, lastSelfTurnAt: now.toISOString() }));
+        await send(companyId, checkInBrief(brain.pending, changed));
         return "check-in";
       }
     }
     if (reviewDue(autonomy.dailyReview, clock, brain.lastReviewDay)) {
-      await updateBrain(companyId, (b) => ({ ...b, lastReviewDay: clock.day, day: clock.day, selfTurns: used + 1 }));
-      await send(companyId, dailyReviewBrief());
+      const changed = await changedLines(companyId, brain, now);
+      await updateBrain(companyId, (b) => ({ ...b, lastReviewDay: clock.day, day: clock.day, selfTurns: used + 1, lastSelfTurnAt: now.toISOString() }));
+      await send(companyId, dailyReviewBrief(changed));
       return "review";
     }
     return null;

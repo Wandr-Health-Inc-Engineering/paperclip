@@ -90,6 +90,10 @@ export const TETHR_OUTPUT_KINDS = [
   // The learner's memory tidy proposing a change to a note a person saved
   // (`meta.studyId`, `meta.change`): approving applies it through the notes table.
   "memory_change",
+  // Phase 30: tethr or a lead asking to raise a connection's approved monthly
+  // budget, or to set the first one (`meta.budget`: connection, monthlyUsd, from,
+  // why). Approving writes the connection's cap; it never publishes or mirrors.
+  "budget_change",
 ] as const;
 export type TethrOutputKind = (typeof TETHR_OUTPUT_KINDS)[number];
 

@@ -578,4 +578,43 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     // Running it again marks nothing new.
     expect(await notes.sweepConflicts(companyId)).toBe(0);
   }, 60_000);
+
+  it("is told by the change feed: a recorded change marks the note it outdates and is evidence in its own turn", async () => {
+    const notes = await svc();
+    const { linkChangesToMemory, conflictInputFor } = await import("../tethr/facts/memory-link.ts");
+    const { recordChange } = await import("../tethr/facts/changes.ts");
+    const { turnEvidence } = await import("../tethr/memory/evidence.ts");
+    linkChangesToMemory(db);
+    const stated = (await notes.add(companyId, { target: "company", text: "Google Ads display test (the founder's call): one display campaign on an approved budget of $2,400 a month.", by: "@tethr" })).note;
+    const other = (await notes.add(companyId, { target: "company", text: "The newsletter tool costs $2,400 a month on the annual plan.", by: "@tethr" })).note;
+    // An agent's task turn (not a person's message) changes the budget.
+    const [run] = await db
+      .insert(tethrRouteRuns)
+      .values({ companyId, requestText: "Task WD-9: tune the display test", invocationSource: "chat", sourceKey: "chat-system", threadId: agent.threadId, status: "running" })
+      .returning();
+    const change = await recordChange(db, companyId, {
+      by: { kind: "agent", name: agent.tag },
+      kind: "budget",
+      summary: "set the Google Ads approved budget from $2,400 a month to $1,500 a month",
+      how: "approved",
+      approvedBy: "the founder",
+      connector: "Google Ads",
+      from: "$2,400 a month",
+      to: "$1,500 a month",
+      threadId: agent.threadId,
+      runId: run!.id,
+    });
+    expect(conflictInputFor(change)).toMatchObject({ subject: "Google Ads", figure: "$1,500 a month" });
+    // The listener runs after the record; wait for the mark.
+    await expect.poll(async () => (await notes.get(companyId, stated.id))!.staleSince, { timeout: 5_000 }).not.toBeNull();
+    const marked = (await notes.get(companyId, stated.id))!;
+    expect(marked.text).toBe(stated.text);
+    expect(marked.staleReason).toContain("$1,500 a month");
+    // A note about something else with the same amount is left alone.
+    expect((await notes.get(companyId, other.id))!.staleSince).toBeNull();
+    // The turn that made the change holds "change" evidence, though no person started it.
+    expect(await turnEvidence(db, { companyId, threadId: agent.threadId, runId: run!.id })).toEqual({ person: false, change: true });
+    // A plain action in a tool that can't spend says nothing a note could contradict.
+    expect(conflictInputFor({ ...change, kind: "action", connector: "Tethr tools", meta: {} })).toBeNull();
+  }, 60_000);
 });

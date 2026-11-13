@@ -497,6 +497,7 @@ export function gatingService(db: Db) {
         ...(input.via ? { via: input.via } : {}),
       },
     });
+    await feedDecision(output, input);
 
     if (input.decision === "approve") {
       // Approving an agent proposal doesn't "publish" — it BUILDS the agent.
@@ -518,6 +519,10 @@ export function gatingService(db: Db) {
       // Phase 23: approving a team card builds or changes the agent.
       if (output.kind === "team_agent" || output.kind === "team_change") {
         return approveTeamCard(output, input.companyId, input.reviewer);
+      }
+      // Phase 30: approving a budget card writes the connection's approved monthly budget.
+      if (output.kind === "budget_change") {
+        return approveBudgetChange(output, input.companyId, input.reviewer);
       }
       // The learner's skill (Ask first, or a change to someone else's skill): approving saves it.
       if (output.kind === "skill_change") {
@@ -589,6 +594,15 @@ export function gatingService(db: Db) {
           .catch(() => {});
       }
     }
+    if (output.kind === "budget_change" && input.decision === "reject" && !byComment) {
+      const threadId = await threadOfCard(output);
+      if (threadId) {
+        const chats = await import("./chats.js");
+        await chats
+          .addNote(input.companyId, threadId, `Rejected in tethr: ${output.title}${input.note ? ` (${input.note})` : ""}. The budget stays as Right now shows it. Don't ask again unless someone asks.`)
+          .catch(() => {});
+      }
+    }
     if (output.kind === "external_action" && input.decision === "reject" && !byComment) {
       // Tell the chat on its next turn (no wake: it's just context).
       const meta = (output.meta ?? {}) as Record<string, unknown>;
@@ -611,6 +625,79 @@ export function gatingService(db: Db) {
       href: `/queue/${output.id}`,
     });
     return updated;
+  }
+
+  /**
+   * Phase 30: a money or outward approval decided in any chat is one line in the
+   * change feed, so the main chat hears it wherever it was asked. A comment isn't
+   * a decision, and a budget or agent change that's approved says so itself when
+   * it's applied.
+   */
+  async function feedDecision(output: typeof tethrOutputs.$inferSelect, input: DecideInput): Promise<void> {
+    if (input.via === "comment" || input.decision === "request_changes") return;
+    const outward = output.kind === "external_action" || output.sensitivity === "spend" || output.sensitivity === "public";
+    const saysSoItself = input.decision === "approve" && (output.kind === "budget_change" || output.kind === "team_change");
+    if (!outward || saysSoItself) return;
+    const meta = (output.meta ?? {}) as Record<string, unknown>;
+    const [{ recordChangeSafely }, { reviewerBy }, { outsideSummary }] = await Promise.all([import("./facts/changes.js"), import("./facts/who.js"), import("./facts/actions.js")]);
+    const asker = typeof meta.agentTag === "string" && meta.agentTag !== "@tethr" ? meta.agentTag : null;
+    // A call to an outside connector can name people; tethr's own tools (Google Ads) name campaigns.
+    const ownTool = typeof meta.toolName === "string" && meta.toolName.startsWith("mcp__tethr__");
+    const title = output.kind === "external_action" && !ownTool ? outsideSummary(String(meta.connector ?? "A connector"), output.title) : output.title;
+    await recordChangeSafely(db, input.companyId, {
+      by: await reviewerBy(db, input.companyId, input.reviewer),
+      kind: "approval",
+      summary: `${input.decision === "approve" ? "approved" : "rejected"} ${asker ?? "tethr"}'s request: ${title}`,
+      how: "by_hand",
+      threadId: await threadOfCard(output),
+      connector: typeof meta.connector === "string" ? meta.connector : null,
+      subject: output.id,
+      meta: { outputId: output.id, decision: input.decision, ...(asker ? { agentTag: asker } : {}) },
+    });
+  }
+
+  // Phase 30: approving a `budget_change` card (set_budget) writes the connection's
+  // approved monthly budget: the cap in Integrations the approval gate enforces, one
+  // per connection. The card is checked again first; one that can't apply closes as
+  // rejected with the reason. The chat that asked hears either way, and the change
+  // goes into the feed for everyone else.
+  async function approveBudgetChange(output: typeof tethrOutputs.$inferSelect, companyId: string, reviewer: string) {
+    const chats = await import("./chats.js");
+    const { canSpend, parseMonthlyBudget, setApprovedBudget } = await import("./facts/budget.js");
+    const { byTag, personName } = await import("./facts/who.js");
+    const { formatMoney } = await import("./spend/amount.js");
+    const meta = (output.meta ?? {}) as Record<string, unknown>;
+    const budget = (meta.budget ?? {}) as { connection?: unknown; monthlyUsd?: unknown; why?: unknown };
+    const threadId = (await threadOfCard(output)) ?? chats.mainThreadId(companyId);
+    try {
+      const connection = typeof budget.connection === "string" ? budget.connection : "";
+      if (!connection || !canSpend(connection)) throw new Error("This card names no connection that spends money.");
+      const monthlyUsd = parseMonthlyBudget(budget.monthlyUsd);
+      const { from } = await setApprovedBudget(db, companyId, connection, monthlyUsd, {
+        by: byTag(typeof meta.agentTag === "string" ? meta.agentTag : null),
+        how: "approved",
+        approvedBy: await personName(db, companyId, reviewer),
+        threadId,
+        why: typeof budget.why === "string" ? budget.why : null,
+      });
+      const [updated] = await db.update(tethrOutputs).set({ status: "published", updatedAt: new Date() }).where(eq(tethrOutputs.id, output.id)).returning();
+      const was = from === null ? "there was none before" : `it was ${formatMoney(from)}`;
+      await chats
+        .addNote(companyId, threadId, `Approved in tethr: the ${connection} budget is ${formatMoney(monthlyUsd)} a month now (${was}). Right now shows it; plan against that figure.`)
+        .catch(() => {});
+      await notify.send({ companyId, kind: "approval", title: `Approved: ${output.title}`, href: `/queue/${output.id}` });
+      return updated;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      const [closed] = await db
+        .update(tethrOutputs)
+        .set({ status: "rejected", meta: { ...meta, applyError: reason }, updatedAt: new Date() })
+        .where(eq(tethrOutputs.id, output.id))
+        .returning();
+      await chats.addNote(companyId, threadId, `"${output.title}" was approved but couldn't be applied: ${reason}`).catch(() => {});
+      await notify.send({ companyId, kind: "approval", title: `Couldn't apply: ${output.title}`, body: reason, href: `/queue/${output.id}` });
+      return closed;
+    }
   }
 
   // Phase 18: approving an `external_action` (an outward connector call the Chat's
@@ -741,7 +828,9 @@ export function gatingService(db: Db) {
     const chats = await import("./chats.js");
     const team = teamService(db);
     const meta = (output.meta ?? {}) as Record<string, unknown>;
-    const actor = reviewer.startsWith("auto:") ? {} : { userId: reviewer };
+    // For the change feed: who asked, and who said yes.
+    const asked = { tag: typeof meta.agentTag === "string" ? meta.agentTag : null, threadId: typeof meta.threadId === "string" ? meta.threadId : null };
+    const actor = reviewer.startsWith("auto:") ? asked : { ...asked, userId: reviewer, viaCard: true };
     let note: string;
     let noteThread = chats.mainThreadId(companyId);
     try {

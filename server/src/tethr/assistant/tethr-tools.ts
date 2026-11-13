@@ -15,7 +15,11 @@ import { MAP_TOOL_DEFS, MAP_TOOL_SET, runMapTool } from "./map-tools.js";
 import { LEARN_TOOL_DEFS, LEARN_TOOL_SET, runLearnTool } from "./learn-tools.js";
 import { PERSON_TOOL_DEFS, PERSON_TOOL_SET, runPersonTool } from "./person-tools.js";
 import { ADS_TOOL_DEFS, ADS_TOOL_SET, runAdsTool } from "./ads-tools.js";
+import { FACT_TOOL_DEFS, FACT_TOOL_SET, runFactTool } from "./fact-tools.js";
 import { STUDY_TOOL_SET, type SandboxRoom } from "./sandbox.js";
+import type { ToolChange } from "../facts/actions.js";
+import type { FeedWho } from "../facts/settings-feed.js";
+import { byTag } from "../facts/who.js";
 import { runStudyTool, STUDY_TOOL_DEFS } from "./study-tools.js";
 
 export { parseCsv, toCsv };
@@ -55,6 +59,8 @@ export interface TethrToolResult {
   file?: string;
   /** For the activity log (counts and timings, never content). */
   meta?: Record<string, unknown>;
+  /** What a connector tool changed outside tethr, in its own words, for the change feed (facts/actions.ts). */
+  change?: ToolChange;
 }
 
 /** The line a tool result ends with when it saved a file: the chat shows that
@@ -217,6 +223,8 @@ export const TETHR_TOOL_DEFS: McpToolDef[] = [
   // The learner's study rooms only (routes/tethr.ts lists each room's own).
   ...STUDY_TOOL_DEFS,
   ...PERSON_TOOL_DEFS,
+  // Phase 30: an approved budget (tethr and leads) and a person's decision (everyone).
+  ...FACT_TOOL_DEFS,
   // Google Ads' own connector: listed only while Google Ads can change things (routes/tethr.ts).
   ...ADS_TOOL_DEFS,
 ];
@@ -645,6 +653,13 @@ export async function runKeywordIdeas(args: Record<string, unknown>, ctx: TethrT
 
 // ---- goals (phase 20) --------------------------------------------------------------
 
+/** Who is calling a tool, for the change feed: the agent whose chat it is, else tethr, on its own. */
+async function toolCaller(db: Db, companyId: string, ctx: TethrToolContext): Promise<FeedWho> {
+  const { teamService } = await import("../team.js");
+  const member = ctx.threadId ? await teamService(db).byThread(companyId, ctx.threadId) : null;
+  return { by: byTag(member?.tag), how: "auto", threadId: ctx.threadId ?? null, runId: ctx.runId ?? null };
+}
+
 async function runGoalTool(name: string, args: Record<string, unknown>, ctx: TethrToolContext): Promise<TethrToolResult> {
   if (!ctx.db || !ctx.companyId) return { text: `${name}: goals aren't available here.`, isError: true };
   const svc = goalsService(ctx.db);
@@ -665,7 +680,7 @@ async function runGoalTool(name: string, args: Record<string, unknown>, ctx: Tet
     return { text: `Saved goal "${g.title}" [goal ${g.id}].`, meta: { goalId: g.id } };
   }
   if (name === "save_metric") {
-    const m = await svc.saveMetric(ctx.companyId, args);
+    const m = await svc.saveMetric(ctx.companyId, args, await toolCaller(ctx.db, ctx.companyId, ctx));
     return { text: `Saved metric "${m.name}" [metric ${m.id}] on goal ${m.goalId}.`, meta: { metricId: m.id } };
   }
   const metricId = typeof args.metric_id === "string" ? args.metric_id : "";
@@ -713,6 +728,7 @@ export async function runTethrTool(name: string, args: unknown, ctx: TethrToolCo
     if (LEARN_TOOL_SET.has(name)) return await runLearnTool(name, a, ctx);
     if (STUDY_TOOL_SET.has(name)) return await runStudyTool(name, a, ctx);
     if (PERSON_TOOL_SET.has(name)) return await runPersonTool(name, a, ctx);
+    if (FACT_TOOL_SET.has(name)) return await runFactTool(name, a, ctx);
     if (ADS_TOOL_SET.has(name)) return await runAdsTool(name, a, ctx);
     return { text: `There's no Tethr tool called ${name}.`, isError: true };
   } catch (err) {

@@ -195,13 +195,18 @@ export interface PendingActionInput {
   slack?: SlackReplyTarget;
   /** A line under the details (where spending would stand against the cap). */
   note?: string | null;
+  /** Why it asks whatever the settings: someone else owns the account, or changed this last (facts/holds.ts). */
+  held?: string | null;
 }
 
-/** Where spending would stand goes right under the card's first line, before the details. */
-function withSpendingNote(described: string, note: string | null | undefined): string {
-  if (!note) return described;
+const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+
+/** Where spending would stand, and why it asks, go right under the card's first line, before the details. */
+function withNotes(described: string, spending: string | null | undefined, held: string | null | undefined): string {
+  const notes = [...(spending ? [`Spending: ${spending}.`] : []), ...(held ? [`Why it asks: ${sentence(held)}`] : [])];
+  if (!notes.length) return described;
   const [head, ...rest] = described.split("\n");
-  return [head, "", `Spending: ${note}.`, ...rest].join("\n");
+  return [head, "", ...notes, ...rest].join("\n");
 }
 
 /** Hold an outward action for Mark: a gated external_action output. */
@@ -215,7 +220,7 @@ export async function createPendingAction(db: Db, input: PendingActionInput) {
     routeRunId: input.runId,
     kind: "external_action",
     title: input.classified.summary.slice(0, 160),
-    body: withSpendingNote(describeAction(input.classified, input.toolInput), input.note),
+    body: withNotes(describeAction(input.classified, input.toolInput), input.note, input.held),
     sensitivity: sensitivityFor(input.classified),
     meta: {
       threadId: input.threadId,
@@ -348,4 +353,11 @@ export async function recordFailure(db: Db, companyId: string, threadId: string,
         order by updated_at desc
         limit 1)
   `);
+}
+
+/** Who approved a card (its grant's approvedBy), or null. */
+export async function approverOf(db: Db, outputId: string): Promise<string | null> {
+  const [row] = await db.select({ meta: tethrOutputs.meta }).from(tethrOutputs).where(eq(tethrOutputs.id, outputId));
+  const approvedBy = (row?.meta as { grant?: { approvedBy?: unknown } } | null)?.grant?.approvedBy;
+  return typeof approvedBy === "string" && approvedBy ? approvedBy : null;
 }

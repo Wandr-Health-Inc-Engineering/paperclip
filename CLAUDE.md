@@ -236,7 +236,7 @@ The specialists were barely used (in the last 100 requests @tethr handled 35, ea
 - `server/src/tethr/**` — the whole L2 engine: `routing.ts`, `worker.ts`, `gating.ts`, `drive.ts`, `org.ts`, `memory.ts`, `notify.ts`, `digest.ts`, `state.ts`, `export.ts`, `adapter.ts`, `index.ts`, plus `llm/` (mock ↔ claude), `tools/` (allowlisted registry), `seed/` (`wandr-growth.ts`).
 - `server/src/routes/tethr.ts` — the Tethr REST surface. (`routes/health.ts` = the existing `/health` + `/api/health` health endpoints — reuse, don't add another.)
 - `ui/src/pages/tethr/**` + `ui/src/components/tethr/**` — the 10 pages.
-- `packages/db/src/schema/tethr_*.ts` — 8 tables (`tethr_divisions`, `tethr_agent_profiles`, `tethr_subagents`, `tethr_route_runs`, `tethr_outputs`, `tethr_drive*`, `tethr_memories`, `tethr_notifications`; later `tethr_goal_metrics`, `tethr_members`, `tethr_ideas`, `tethr_decisions`, `tethr_inbox_items`, `tethr_lessons`, `tethr_memory_notes`). Migrations through **0099**.
+- `packages/db/src/schema/tethr_*.ts` — 8 tables (`tethr_divisions`, `tethr_agent_profiles`, `tethr_subagents`, `tethr_route_runs`, `tethr_outputs`, `tethr_drive*`, `tethr_memories`, `tethr_notifications`; later `tethr_goal_metrics`, `tethr_members`, `tethr_ideas`, `tethr_decisions`, `tethr_inbox_items`, `tethr_lessons`, `tethr_memory_notes`, `tethr_changes`). Migrations through **0100**.
 
 ## Merge-safe rule (non-negotiable)
 
@@ -1676,6 +1676,107 @@ DECISIONS 67-68.
   tethr's own. Tests: `tethr-agent-settings.test.ts` (7).
 - **The working pill's loop is the "tethered orbit"** (`components/tethr/Orbit.tsx`, `.tethr-orbit*`): a
   body circling a centre point on a hairline tether with a fading trail. The nebula stays the avatar's.
+
+## One truth: live numbers, the change feed, one budget (phase 30, 2026-11-12)
+
+Mark: "one agent changed budget to 900 but my main tethr thought budget was higher so there needs to be
+even better synergy between the agents." The main chat and each agent run in their own Claude session. A
+change made in one told nobody, the live figure was in no turn's context, an approved budget lived in chat
+text and memory, and the instructions let tethr quote a budget from memory. Plan:
+`tasks/enhancement-2026-11-12.md`, Phase 30 items 1-3 and 5-7 (item 4, memory, and the route guards were
+built in a separate lane). Migration **0100** (`tethr_changes`). DECISIONS 30.1-30.10.
+- **The change feed** (`server/src/tethr/facts/changes.ts`, table `tethr_changes`, append-only): one row per
+  material change: who (`agent` | `person` | `tethr`), kind (`budget`, `spend`, `action`, `setting`, `agent`,
+  `goal`, `decision`, `approval`), subject, from, to, one plain summary, how (`auto` | `approved` + by whom |
+  `by_hand`), the chat and the turn, the connector, meta. `recordChange(db, companyId, input)`,
+  `recentChanges(db, companyId, {since, limit, runId, connector, kinds})`, and
+  **`changedInRun(companyId, runId)`** (in memory: a turn lives in this process; the memory lane calls it).
+  - **Written by:**
+    - an outward action that ran on its own or after an approval (`facts/actions.ts`). A claude.ai connector's
+      call is logged when the gate lets it through and joins the feed at PostToolUse **only if it worked**;
+      tethr's own connector tools (Google Ads) join it in the tools endpoint with what the tool says it changed
+      (`TethrToolResult.change`: summary, subject, from, to).
+    - a save on Integrations or setup's "On its own" (`facts/settings-feed.ts integrationsChanges`: modes,
+      what runs on its own, budgets, owners, the team's limits, the shell).
+    - `teamService.update` / `setPaused`, whoever called them (`agentChanges`: paused, resumed, rescheduled, a
+      new person, tools, settings, limits). team.ts's `Actor` carries who asked and who approved (`FeedActor`).
+    - a goal's target moved: by `save_metric`, by a person, or by tethr's own adjustment
+      (`goal-pace.ts recordTargetMove`; that one used to ring the bell and tell no chat).
+    - a money or outward approval decided (`gating.ts feedDecision`; not a comment, and not an approved budget
+      or agent change, which say so themselves when applied), `set_budget`, `record_decision`.
+  - **Read by:**
+    - "## Recent changes" in CLAUDE.md: 7 days, 12 lines, money and state first (`byImportance`).
+    - a note on the next turn of each chat that should know (`chatsToTell`): the main chat always; the lead
+      when its sub-agent made the change or it's about one; the agent the change is about; the agent that owns
+      the connection. **Never the chat that made it, the acting agent's own chat, or the learner's sealed
+      chat.** At most 12 wait per chat (`chats.addNoteKept`).
+    - the check-in and daily review briefs ("Changed since your last review", `team-brain.ts`,
+      `lastSelfTurnAt`), and an agent's report note ("In that turn it changed, by tethr's record: …",
+      `team-report.ts changedInTurn`; tethr's record, not the agent's words).
+    - `GET /tethr/:companyId/changes?since=&limit=` (`routes/tethr-facts.ts`): people only, agents get 403.
+  - A plain change in a tool that can't spend or reach outside (a Gmail label) is recorded but told to nobody
+    (`isMaterial`). An outside connector's summary has addresses and long numbers masked, and is left out when
+    it names a person's health detail (`outsideSummary`); summaries are one line, at most 300 characters.
+    **Words that read like an instruction to tethr never travel** (`recordChange` → `wordsFor`, the same
+    `injectionReason` screen memory uses): the row keeps who, how and when, and its summary becomes a neutral
+    line. A campaign's or a metric's name is outside text.
+  - The connector log (`spend/log.ts`, `tethr-connector-changes.json`, **now in the reset list**) stays: it
+    holds a call from the moment the gate allows it, for the cap check and Integrations' activity list.
+- **"## Right now"** in CLAUDE.md, right after Goals (`facts/live.ts rightNowContextText`; company-level, the
+  same in every chat): built each turn from the accounts and tethr's records, never from saved text.
+  - Per ad account tethr can read (a spend adapter's `snapshot()`; Google Ads today): each live campaign's
+    daily budget, the planned monthly total, the read time, the last change through tethr.
+  - Per connection that can spend: the approved budget and who set it, against planned or committed; and
+    for an ad account, who runs it ("hand it changes there").
+  - Per unpaused agent: running or waiting and on what, up to three open tasks, the last report.
+  - The account read is cached 10 minutes per company, **dropped the moment a change to that connection is
+    recorded** (`onChange`), waits at most 4 seconds (`LIVE_READ_TIMEOUT_MS`) and never throws: a read that
+    fails says so and tells tethr to run a report before quoting a figure, and an account that was too slow
+    isn't waited on again for a minute. A person's own message to an agent never shows there (only tethr's
+    own "Task …" / "Roll-up …" headlines), and a campaign name that reads like an instruction shows as its id.
+- **One budget per connection** (`facts/budget.ts`). The approved budget IS
+  `connectors[label].autonomy.spend.monthlyCapUsd` in Integrations, the number the gate enforces.
+  `effectiveSettings` and `TeamAgent.settings` replace an agent's own cap with it (`underBudget`), so tethr and
+  every agent are held to the same figure; a cap typed in an agent's settings sheet writes the connection's
+  budget. `healBudgets` (boot) moves a cap that lived only in an agent's settings to the connection: the
+  lowest one, once.
+  - **`set_budget {connection, monthly_usd, why}`** (`assistant/fact-tools.ts`): tethr's chats and leads, a
+    lead only for a connection it has. It's in `TEAM_TOOL_NAMES`, so sub-agents and solo agents are refused by
+    the deny rules, the gate and the tools endpoint; private turns and Sage's rooms never get it. A raise or a
+    first budget is a `budget_change` card (sensitivity `spend`, so never automatic;
+    `gating.approveBudgetChange` checks it again and writes the cap); lowering applies at once.
+- **`record_decision {what, value}`** (every agent has it: `AGENT_ALWAYS_TOOLS`): only in a turn whose run row
+  has no `sourceKey`, in that chat (a person's own message). Refused in system, task and private turns and
+  Sage's rooms. Screened for instructions, health details and keys. It records what was said and changes
+  nothing; the change it implies is made with the tool for it.
+- **Who owns what** (`facts/owners.ts`, `facts/holds.ts`). A connection's owner is the agent named on it
+  (`connectors[label].owner`: a person through `PUT /integrations`, or tethr with `update_agent {owns}`; never
+  a lead), else the only lead or solo agent that has it on Approval needed or Automatic.
+  - For an **ad account** (`isAdPlatform`), a change by anyone but the owner or its sub-team never runs on its
+    own: `decide(..., {held})` asks, and the card says "Why it asks: @x owns … and this change is by …".
+  - The same hold applies when the latest feed change to what a call touches (the adapter's `subjects()`:
+    `campaign:<id>`, `ad_group:<id>`) in the last 14 days was by another team (a lead and its sub-agents are
+    one team; tethr is its own). One approved change takes it over. This sits beside Google's own "a person
+    changed this" check, which is unchanged.
+  - Both gate paths call `holdFor` (the hook handler and the tools endpoint). Ownership only ever holds others
+    back, so tethr naming an owner applies at once.
+- **Rules of evidence.** DECIDING in `workspace.ts` (CLAUDE.md **v10**) ranks sources: Right now, then Recent
+  changes, then the settings in the file, then memory and earlier chat as history only. A budget, a spend or a
+  campaign's state is never quoted from memory when Right now has it; every figure names its source and time;
+  with no approved budget tethr says so and proposes `set_budget`. `persona.ts` is untouched (changing it
+  resets every chat's session).
+- The activity log names the agent that acted: `tethr_action_auto` and `tethr_action_approved_run` said
+  @tethr for every agent.
+- **UI:** Integrations shows "No approved budget. The account is planned at $X a month." by the cap field,
+  and who owns a connection (`lib/tethr-autonomy.ts spendLine`, `noBudgetNote`, `ownerLine`;
+  `settings/ConnectorAutonomy.tsx`, `AutonomyKinds.tsx`). `GET /integrations` carries `owner` and `couldOwn`;
+  the activity route carries `capSetBy`.
+- Tests: `tethr-one-truth.test.ts` (22: the incident end to end with a fake ad account and a fake Claude;
+  set_budget raise and lower; one budget for tethr and an agent; ownership and takeover; record_decision
+  allowed and refused; the report note; the feed route; the rules text; a failed and a hung account read;
+  settings, pauses and goal targets; the activity actor; `healBudgets`), UI `lib/tethr-autonomy.test.ts` (5).
+  Two older expectations changed with it: `tethr-checklists` (the budget rule's wording) and `tethr-jev`
+  (two more tools listed).
 
 ## Wiring review (2026-11-09): what's true, and two known gaps
 

@@ -28,6 +28,9 @@ import {
 import { describePatch, GIVEN_SKILLS_MAX, raisesLimits, teamConnectorLabels, teamService, toolChoicePatch, validateSkillNames, validateTeamPatch, widensAutonomy, type TeamAgent, type TeamPatch } from "../team.js";
 import { aboveChatLimits, choiceForTurn, splitByLimits } from "./model-choice.js";
 import { AgentSettingsError, parseAgentSettings } from "../agent-settings.js";
+import { canOwn } from "../facts/owners.js";
+import { setConnectionOwner } from "../facts/settings-feed.js";
+import { byTag } from "../facts/who.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
 // Phase 23-24: the tools for running tethr's team, on the "tethr" MCP server.
@@ -199,6 +202,12 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
           description: "The person on the leadership it answers to, by name; null goes back to whoever's position fits its job. Changes at once.",
         },
         needs: { type: "array", items: { type: "string" }, description: "The whole list of connections its job can't be done without (replaces the old list)." },
+        owns: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            'The connections this agent owns, by name, as the whole list (e.g. ["Google Ads"]; an empty list clears it). One agent runs an ad account: a change there by you or another agent then always asks the person first. Left alone, the only lead or solo agent that can change a connection owns it. Only you set this, not a lead. Changes at once.',
+        },
         settings: {
           type: "object",
           additionalProperties: { type: "string", enum: ["read", "ask", "auto"] },
@@ -245,6 +254,20 @@ function ownerArg(raw: unknown, people: PersonRow[]): { memberId: string | null 
 }
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
+
+/** update_agent `owns`: the connections an agent is named the owner of. tethr's call, for a lead or a solo agent, among its own tools. */
+function ownsArg(raw: unknown, companyId: string, caller: Caller, agent: TeamAgent): { labels: string[] } | { error: string } {
+  if (caller.kind !== "tethr") return { error: "only tethr or a person names an owner." };
+  if (!Array.isArray(raw)) return { error: 'give the whole list of connection names, e.g. ["Google Ads"].' };
+  if (agent.leadTag) return { error: `${agent.tag} works on ${agent.leadTag}'s team; the lead owns what its team runs.` };
+  const labels: string[] = [];
+  for (const name of raw) {
+    const key = typeof name === "string" ? findConnection(companyId, name)?.key : undefined;
+    if (!key || !canOwn(agent, key)) return { error: `${String(name)} isn't one of ${agent.tag}'s tools (${agent.connectors.join(", ") || "none"}).` };
+    if (!labels.includes(key)) labels.push(key);
+  }
+  return { labels };
+}
 
 async function callerOf(ctx: Scoped): Promise<Caller | { kind: "refused"; text: string }> {
   if (!ctx.threadId) return { kind: "tethr" };
@@ -465,7 +488,7 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     (a) => a.tag === `@${String(args.agent ?? "").trim().replace(/^@+/, "").toLowerCase()}`,
   );
   if (!agent) return { text: `update_agent: there's no agent ${String(args.agent ?? "")} you can change. Check team_list.`, isError: true };
-  const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, owner: rawOwner, model: rawModel, effort: rawEffort, ...rest } = args;
+  const { agent: _a, pause, icon: rawIcon, skills: rawSkills, why: rawWhy, owner: rawOwner, owns: rawOwns, model: rawModel, effort: rawEffort, ...rest } = args;
   const why = typeof rawWhy === "string" ? rawWhy.trim().slice(0, 600) : "";
   // A person (or "auto") changes whom it answers to, at once; an old role key goes the usual way.
   const people = await peopleOf(ctx);
@@ -489,6 +512,8 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   const icon = rawIcon !== undefined ? validateIcon(rawIcon) : undefined;
   // Model and effort: at or below the chat's model and up to High effort apply at once; the rest is a card.
   const thinking = splitByLimits(ctx.companyId, toolChoicePatch({ model: rawModel, effort: rawEffort }));
+  const owns = rawOwns !== undefined ? ownsArg(rawOwns, ctx.companyId, caller, agent) : undefined;
+  if (owns && "error" in owns) return { text: `update_agent: owns: ${owns.error}`, isError: true };
   const { settings: rawSettings, ...plainFields } = fields;
   const patch: TeamPatch = { ...validateTeamPatch(plainFields, ctx.companyId), ...thinking.needsPerson };
   if (rawSettings !== undefined) {
@@ -507,8 +532,10 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
 
   // What applies at once: pausing, skills (knowledge, not new powers) and an icon (only how it looks).
   const done: string[] = [];
+  // For the change feed: who made the change, and in which turn.
+  const actor = { tag: caller.kind === "lead" ? caller.agent.tag : "@tethr", threadId: ctx.threadId ?? null, runId: ctx.runId ?? null };
   if (pause === true && !agent.paused) {
-    await team.setPaused(ctx.companyId, agent.tag, true, {});
+    await team.setPaused(ctx.companyId, agent.tag, true, actor);
     done.push(`Paused ${agent.tag}: no scheduled or assigned runs until it's resumed.`);
   }
   if (skillNames === null) {
@@ -534,8 +561,21 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   }
   // Whom it answers to is who hears from it, not a new power: it changes at once.
   if (owner && "memberId" in owner && owner.memberId !== agent.ownerMemberId) {
-    const changed = await team.update(ctx.companyId, agent.tag, { ownerMemberId: owner.memberId }, {});
+    const changed = await team.update(ctx.companyId, agent.tag, { ownerMemberId: owner.memberId }, actor);
     done.push(`${agent.tag} answers to ${changed.owner ? personWords(changed.owner) : "the admin"} now: its cards and questions go to them.`);
+  }
+  // Who owns a connection only ever holds the others back, so it changes at once.
+  if (owns) {
+    const cfg = getIntegrations(ctx.companyId);
+    const who = { by: byTag(actor.tag), how: "auto" as const, threadId: actor.threadId, runId: actor.runId };
+    const dropped = Object.keys(cfg.connectors).filter((label) => cfg.connectors[label]?.owner === agent.tag && !owns.labels.includes(label));
+    for (const label of owns.labels) await setConnectionOwner(ctx.db, ctx.companyId, label, agent.tag, who);
+    for (const label of dropped) await setConnectionOwner(ctx.db, ctx.companyId, label, null, who);
+    done.push(
+      owns.labels.length
+        ? `${agent.tag} owns ${owns.labels.join(", ")} now: a change there by anyone else asks the person first.`
+        : `${agent.tag} is no longer named as an owner; a connection only one agent can change is still that agent's.`,
+    );
   }
   const resume = pause === false && agent.paused;
   if (!Object.keys(patch).length && !resume) {
@@ -547,8 +587,8 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   const raises = raisesLimits(agent, patch) || heavier.length > 0;
   // Letting it do more on its own is always a person's call.
   if (settings.newAgents === "auto" && !raises && !widensAutonomy(agent, patch)) {
-    if (Object.keys(patch).length) await team.update(ctx.companyId, agent.tag, patch, {});
-    if (resume) await team.setPaused(ctx.companyId, agent.tag, false, {});
+    if (Object.keys(patch).length) await team.update(ctx.companyId, agent.tag, patch, actor);
+    if (resume) await team.setPaused(ctx.companyId, agent.tag, false, actor);
     done.push(`Updated ${agent.tag}${resume ? " and resumed it" : ""}.`);
     return { text: `${done.join(" ")}${caller.kind === "tethr" ? " Tell the person what changed and why." : ""}` };
   }

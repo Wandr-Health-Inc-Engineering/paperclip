@@ -87,6 +87,8 @@ function storeFiles(): string[] {
     pick("TETHR_CHECKLISTS_FILE", "tethr-checklists.json"),
     // Phase 28: which skills were loaded, and by whom.
     pick("TETHR_SKILL_USE_FILE", "tethr-skill-use.json"),
+    // What tethr did in each connector, and what it committed this month (spend/log.ts).
+    pick("TETHR_CONNECTOR_CHANGES_FILE", "tethr-connector-changes.json"),
   ];
 }
 

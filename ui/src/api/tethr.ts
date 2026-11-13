@@ -638,6 +638,10 @@ export interface TethrIntegrationConnector {
   kinds: Array<"spend" | "outside" | "deletes">;
   /** tethr reads this account's planned spend, so the cap is checked against the account itself. */
   readsAccount: boolean;
+  /** The agent that owns this connection: named, or the only one that can change it. */
+  owner: { tag: string; name: string; explicit: boolean } | null;
+  /** Agents that could be named its owner. */
+  couldOwn: string[];
 }
 
 export type TethrKindMode = "ask" | "auto";
@@ -663,7 +667,10 @@ export interface TethrConnectorChange {
 
 export interface TethrConnectorActivity {
   label: string;
+  /** The approved monthly budget: one per connection, for tethr and every agent that uses it. */
   cap: number | null;
+  /** Who set it and when, from the change feed. */
+  capSetBy?: { by: string; at: string } | null;
   planned: { amount: number; currency: string } | null;
   plannedError: string | null;
   spentThisMonth: number;

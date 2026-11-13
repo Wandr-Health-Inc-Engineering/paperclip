@@ -2,6 +2,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { goals, tethrGoalMetrics, type TethrMetricPoint } from "@paperclipai/db";
 import { getDefaultCompanyGoal, goalService } from "../services/goals.js";
+import type { FeedWho } from "./facts/settings-feed.js";
 import { formatMetricValue } from "./metric-format.js";
 
 // Goals with numbers (phase 20). Core goals hold the tree (the company goal =
@@ -125,8 +126,8 @@ export function goalsService(db: Db) {
       });
     },
 
-    /** Create or update a metric on a goal. */
-    async saveMetric(companyId: string, input: Record<string, unknown>): Promise<MetricRow> {
+    /** Create or update a metric on a goal. A target that moves goes into the change feed, by `who` (tethr on its own when not given). */
+    async saveMetric(companyId: string, input: Record<string, unknown>, who?: FeedWho): Promise<MetricRow> {
       const unit = input.unit === undefined ? undefined : String(input.unit);
       if (unit !== undefined && !METRIC_UNITS.includes(unit as MetricUnit)) throw new GoalInputError(`unit must be one of ${METRIC_UNITS.join(", ")}.`);
       const source = input.source === undefined ? undefined : String(input.source);
@@ -146,13 +147,17 @@ export function goalsService(db: Db) {
         ...(date(input.target_date ?? input.targetDate) !== undefined ? { targetDate: date(input.target_date ?? input.targetDate) } : {}),
       };
       if (typeof input.id === "string" && input.id) {
-        await ownMetric(companyId, input.id);
+        const before = await ownMetric(companyId, input.id);
         if ("name" in fields && !fields.name) throw new GoalInputError("A metric needs a name.");
         const [row] = await db
           .update(tethrGoalMetrics)
           .set({ ...fields, updatedAt: new Date() })
           .where(eq(tethrGoalMetrics.id, input.id))
           .returning();
+        if (before.target !== null && row.target !== null && before.target !== row.target) {
+          const { recordTargetMove } = await import("./goal-pace.js");
+          await recordTargetMove(db, companyId, row, before.target, "moved", who);
+        }
         return row;
       }
       const goalId = typeof input.goal_id === "string" ? input.goal_id : typeof input.goalId === "string" ? input.goalId : "";

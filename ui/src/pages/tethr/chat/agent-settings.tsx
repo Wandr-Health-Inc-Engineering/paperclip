@@ -236,6 +236,8 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
     void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(companyId) });
     // The chip in its chat (and its sub-team's) says what it runs on.
     void queryClient.invalidateQueries({ predicate: (q) => isModelChoiceQuery(q.queryKey) });
+    // A cap typed here is the connection's one budget, which Integrations shows too.
+    void queryClient.invalidateQueries({ queryKey: tethrKeys.integrations(companyId) });
   };
   const save = useMutation({
     mutationFn: (patch: TethrAgentSettingsPatch) => tethrApi.updateAgentSettings(companyId, current, patch),

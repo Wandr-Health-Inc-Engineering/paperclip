@@ -47,7 +47,24 @@ export function effectiveSettings(
   if (!connector || company === "off") return tethrs;
   const own = owner?.settings?.[connector];
   if (!own) return tethrs;
-  return { mode: own.mode, autonomy: cloneAutonomy(own.autonomy), source: "agent" };
+  return { mode: own.mode, autonomy: underBudget(own.autonomy, tethrs.autonomy.spend.monthlyCapUsd), source: "agent" };
+}
+
+/**
+ * One budget per connection (phase 30): whoever acts, spending is held to the
+ * connection's approved monthly budget in Integrations, never to a figure of
+ * the agent's own. tethr and an agent used to be held to different caps on the
+ * same ad account.
+ */
+export function underBudget(autonomy: ConnectorAutonomy, approvedMonthlyUsd: number | null): ConnectorAutonomy {
+  return { spend: { mode: autonomy.spend.mode, monthlyCapUsd: approvedMonthlyUsd }, outside: autonomy.outside, deletes: autonomy.deletes };
+}
+
+/** An agent's settings as they apply: each tool's cap is its connection's approved budget. */
+export function settingsUnderBudgets(cfg: IntegrationsConfig, settings: AgentSettings): AgentSettings {
+  return Object.fromEntries(
+    Object.entries(settings).map(([tool, s]) => [tool, { mode: s.mode, autonomy: underBudget(s.autonomy ?? DEFAULT_CONNECTOR_AUTONOMY, autonomyFor(cfg, tool).spend.monthlyCapUsd) }]),
+  );
 }
 
 function kind(v: unknown, byPerson: boolean): KindMode {

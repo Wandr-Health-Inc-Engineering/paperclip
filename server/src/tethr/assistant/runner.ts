@@ -48,6 +48,8 @@ import { ROOM_SPECS, roomDenyRules, type SandboxRoom, type StudyDepth } from "./
 import { noteLine, notesService } from "../memory/notes.js";
 import { choiceForTurn, sessionFitsChoice, turnJob } from "./model-choice.js";
 import { buildRunMeta } from "./run-meta.js";
+import { changesForContext, recentChangesContextText } from "../facts/changes.js";
+import { rightNowContextText } from "../facts/live.js";
 
 // The chat assistant runner (phase 18). Each Chat thread drives ONE Claude Code
 // session (resumed per thread) through Paperclip core's claude-local adapter
@@ -486,6 +488,22 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           logFailure("working out the growth map for a chat turn", { companyId })(err);
           return null;
         });
+      // Phase 30: the live figures and what changed lately, the same in every chat. Both are
+      // worked out from the accounts and tethr's own records; a turn runs without them if they fail.
+      const facts = room
+        ? { rightNow: null, recentChanges: null }
+        : {
+            rightNow: await rightNowContextText(db, companyId, { roster, timezone: setup.timezone }).catch((err: unknown) => {
+              logFailure("working out Right now for a chat turn", { companyId })(err);
+              return null;
+            }),
+            recentChanges: await changesForContext(db, companyId)
+              .then((changes) => recentChangesContextText(changes, setup.timezone))
+              .catch((err: unknown) => {
+                logFailure("reading the change feed for a chat turn", { companyId })(err);
+                return null;
+              }),
+          };
       // The learner works in a room: its own folder and CLAUDE.md, none of the above
       // (learn/rooms.ts). What a plan or apply step needs comes in its prompt.
       ws = room
@@ -493,6 +511,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         : await ensureWorkspace({
             integrationRules: integrationRulesText(cfg),
             goals,
+            ...facts,
             company,
             team: teamText,
             memory,

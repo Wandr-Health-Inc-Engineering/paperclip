@@ -20,11 +20,24 @@ import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposal
 import { describePatch, teamConnectorLabels, teamService, type TeamAgent, type TeamPatch } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { requirePerson } from "./tethr-people.js";
+import { setApprovedBudget } from "../tethr/facts/budget.js";
+import { personBy } from "../tethr/facts/who.js";
 
 // Phase 23: tethr's team for the UI. The roster with what each agent is doing
 // right now, pause/resume (a person's call, applied at once), and "propose a
 // starting team" (a system turn in the main chat; under "Ask me" it only makes
 // approval cards). Mounted by tethrRoutes (routes/tethr.ts).
+
+/** The tools whose monthly cap a settings save names (so the connection's one budget follows it). */
+function capsGiven(tools: unknown): string[] {
+  if (!tools || typeof tools !== "object") return [];
+  return Object.entries(tools as Record<string, unknown>)
+    .filter(([, value]) => {
+      const spend = (value as { autonomy?: { spend?: unknown } } | null)?.autonomy?.spend;
+      return !!spend && typeof spend === "object" && "monthlyCapUsd" in spend;
+    })
+    .map(([tool]) => tool);
+}
 
 export function tethrTeamRoutes(db: Db): Router {
   const router = Router();
@@ -232,6 +245,13 @@ export function tethrTeamRoutes(db: Db): Router {
                 }),
             );
         patch.settings = { ...before, ...parseAgentSettings(body.tools, tools, { byPerson: true, before }) };
+        // There is one budget per connection (phase 30): a cap typed in an agent's sheet is the
+        // connection's approved budget, for tethr and every agent that uses it.
+        const who = { by: await personBy(db, companyId, actor.actorId), how: "by_hand" as const };
+        for (const tool of capsGiven(body.tools)) {
+          const cap = patch.settings[tool]?.autonomy.spend.monthlyCapUsd ?? null;
+          await setApprovedBudget(db, companyId, tool, cap, who);
+        }
       }
       if (body.budgetMonthlyUsd !== undefined) {
         const n = Number(body.budgetMonthlyUsd);
@@ -266,13 +286,12 @@ export function tethrTeamRoutes(db: Db): Router {
         return;
       }
       const updated = await team.update(companyId, agent.tag, patch, { userId: actor.actorId });
-      // A new icon alone is only how it looks: nothing tethr needs to hear.
-      const changes = [
-        ...describePatch(agent, patch),
-        ...(patch.ownerMemberId !== undefined ? [`it answers to ${updated.owner?.name ?? "the admin"} now${patch.ownerMemberId === null ? " (whoever fits its job)" : ""}`] : []),
-      ];
-      if (changes.length) {
-        await chats.addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s settings were changed by hand in tethr: ${changes.join("; ")}.`).catch(() => {});
+      // Its tools, settings, limits, schedule and person reach tethr through the change feed
+      // (team.update). Its job's wording isn't in the feed, so tethr gets a note for that.
+      const { title, mission, instructions, needs, skills } = patch;
+      const job = describePatch(agent, { title, mission, instructions, needs, skills });
+      if (job.length) {
+        await chats.addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s job was changed by hand in tethr: ${job.join("; ")}.`).catch(() => {});
       }
       res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner, model: updated.model, effort: updated.effort });
     } catch (err) {
@@ -308,10 +327,8 @@ export function tethrTeamRoutes(db: Db): Router {
     if (!requirePerson(req, res)) return;
     const actor = getActorInfo(req);
     try {
+      // tethr hears through the change feed (team.setPaused).
       const agent = await teamService(db).setPaused(companyId, String(req.params.tag), req.body?.paused !== false, { userId: actor.actorId });
-      await chats
-        .addNote(companyId, chats.mainThreadId(companyId), `${agent.tag} was ${agent.paused ? "paused" : "resumed"} by hand in tethr.`)
-        .catch(() => {});
       res.json({ tag: agent.tag, paused: agent.paused });
     } catch (err) {
       if (err instanceof TeamInputError) {

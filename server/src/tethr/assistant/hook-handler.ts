@@ -5,7 +5,8 @@ import { autonomyFor, getIntegrations, modeFor } from "../integrations.js";
 import { effectiveSettings, settingsOwner } from "../agent-settings.js";
 import { spendAdapterFor } from "../spend/adapters.js";
 import { checkSpend, type SpendCheck } from "../spend/guard.js";
-import { recordChange, recordChangeOutcome } from "../spend/log.js";
+import { actionAllowed, actionSettled, approverName } from "../facts/actions.js";
+import { holdFor, teamOf } from "../facts/holds.js";
 import type { HookTokenContext } from "./gate.js";
 import { canonicalJson, consumeGrant, createPendingAction, findPending, inputHash, MAX_APPROVAL_INPUT_CHARS, recordFailure, recordOutcome, shortId } from "./grants.js";
 import { classify, decide, resolvesToPrivateHost } from "./policy.js";
@@ -14,7 +15,7 @@ import { sealedThreadTag } from "../learn/learner.js";
 import { roomDir } from "../learn/rooms.js";
 import { recordSkillUse } from "../learn/skill-use.js";
 import { sandboxRefusal } from "./sandbox.js";
-import { teamService } from "../team.js";
+import { teamService, type TeamAgent } from "../team.js";
 import { readableRoots, workspaceDir } from "./workspace.js";
 
 // The approval gate's server side (phase 18). The hook script POSTs Claude Code's
@@ -40,7 +41,7 @@ function preDecision(decision: "allow" | "deny", reason: string): HookReply {
 const PRIVATE_TURN_TOOLS = new Set(["ToolSearch", "TodoWrite"]);
 
 /** tethr's own tools that only send or ask, bringing nothing private back. */
-const QUIET_TETHR_TOOLS = new Set(["keyword_ideas", "ask", "checklist", "need_connection", "study", "propose_lesson"]);
+const QUIET_TETHR_TOOLS = new Set(["keyword_ideas", "ask", "checklist", "need_connection", "study", "propose_lesson", "record_decision"]);
 
 /**
  * Whether an allowed call puts private data into the session, so outside pages need
@@ -63,13 +64,14 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   // Phase 23: in an agent's thread, only its own connectors (and never the
   // shell or tethr's team tools). The turn's deny rules say the same; this is
   // the gate's own check.
-  let member: Awaited<ReturnType<ReturnType<typeof teamService>["byThread"]>>;
+  let roster: TeamAgent[];
   try {
-    member = await teamService(db).byThread(ctx.companyId, ctx.threadId);
+    roster = await teamService(db).list(ctx.companyId);
   } catch {
     // An agent's limits can't be checked, so nothing runs (never fall back to tethr's own rights).
     return preDecision("deny", "Tethr approval gate: couldn't check whose chat this is, so this was not done. Try again.");
   }
+  const member = roster.find((a) => a.threadId === ctx.threadId) ?? null;
   // Phase 26.6: a sandboxed agent reads and writes only its own sealed folder.
   // The learner's chat with no agent behind it (deleted) gets nothing at all.
   if (!member && sealedThreadTag(ctx.companyId, ctx.threadId)) {
@@ -115,15 +117,7 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
     return preDecision("deny", "Tethr approval gate: blocked. An idea check only uses tethr's own read tools.");
   }
   // An agent goes by its own settings (a sub-agent by its lead's); tethr by Integrations.
-  let lead: Awaited<ReturnType<ReturnType<typeof teamService>["get"]>> | null = null;
-  if (member?.leadTag) {
-    try {
-      lead = await teamService(db).get(ctx.companyId, member.leadTag);
-    } catch {
-      // Its settings live on its lead; without them nothing runs (never fall back to tethr's).
-      return preDecision("deny", "Tethr approval gate: couldn't check this agent's lead's settings, so this was not done. Try again.");
-    }
-  }
+  const lead = member?.leadTag ? (roster.find((a) => a.tag === member.leadTag) ?? null) : null;
   const { mode, autonomy } = member ? effectiveSettings(cfg, settingsOwner(member, lead), c.connector) : { mode: modeFor(cfg, c.connector), autonomy: autonomyFor(cfg, c.connector) };
   // Spending: whether this call spends more (an account tethr can read knows a
   // budget cut isn't), and whether it stays under the cap that applies.
@@ -134,9 +128,18 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   }
   // The learner's research room holds nothing private, so a taint on its chat doesn't hold back its pages.
   const tainted = room === "research" ? false : isTainted(ctx.companyId, ctx.threadId);
-  const d = decide(c, { mode, shell: cfg.shell, tainted, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote });
+  // Someone else owns the account, or changed this last: it asks whatever the settings say.
+  let held: string | null;
+  try {
+    held = await holdFor(db, ctx.companyId, { cfg, roster, classified: c, toolName, toolInput, actor: member });
+  } catch {
+    return preDecision("deny", "Tethr approval gate: couldn't check who changed this last, so this was not done. Try again.");
+  }
+  const d = decide(c, { mode, shell: cfg.shell, tainted, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote, held });
   // What a connector did is logged here; tethr's own tools are logged where they run (the tools endpoint).
   const logsHere = !!c.connector && c.server !== "tethr" && c.cls !== "read" && c.cls !== "draft";
+  const actorTag = member?.tag ?? "@tethr";
+  const logged = { connector: c.connector ?? "", tool: toolName, summary: c.summary, cls: c.cls, by: actorTag, team: teamOf(member), amount: spend?.amount ?? null, threadId: ctx.threadId, runId: ctx.runId };
 
   if (d.action === "allow") {
     const blocked = await webBlocked();
@@ -153,23 +156,13 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
       }
     }
     if (d.note === "auto") {
-      if (logsHere) {
-        await recordChange(ctx.companyId, {
-          connector: c.connector!,
-          tool: toolName,
-          summary: c.summary,
-          cls: c.cls,
-          how: "auto",
-          by: member?.tag ?? "@tethr",
-          amount: spend?.amount ?? null,
-          hash: inputHash(toolName, toolInput),
-          ok: null,
-        }).catch(() => {});
-      }
+      if (logsHere) await actionAllowed(ctx.companyId, { ...logged, how: "auto", hash: inputHash(toolName, toolInput) }).catch(() => {});
       await logActivity(db, {
         companyId: ctx.companyId,
         actorType: "agent",
-        actorId: "@tethr",
+        // The agent that acted, not tethr for every automatic action.
+        actorId: actorTag,
+        agentId: member?.agentId ?? null,
         action: "tethr_action_auto",
         entityType: "tethr_route_run",
         entityId: ctx.runId,
@@ -193,22 +186,13 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
     const blocked = await webBlocked();
     if (blocked) return blocked;
     if (logsHere) {
-      await recordChange(ctx.companyId, {
-        connector: c.connector!,
-        tool: toolName,
-        summary: c.summary,
-        cls: c.cls,
-        how: "approved",
-        by: member?.tag ?? "@tethr",
-        amount: spend?.amount ?? null,
-        hash,
-        ok: null,
-      }).catch(() => {});
+      await actionAllowed(ctx.companyId, { ...logged, how: "approved", hash, approvedBy: await approverName(db, ctx.companyId, granted) }).catch(() => {});
     }
     await logActivity(db, {
       companyId: ctx.companyId,
       actorType: "agent",
-      actorId: "@tethr",
+      actorId: actorTag,
+      agentId: member?.agentId ?? null,
       action: "tethr_action_approved_run",
       entityType: "tethr_output",
       entityId: granted,
@@ -231,6 +215,7 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
       toolInput,
       hash,
       note: spend?.spendNote ?? null,
+      held,
       ...(member ? { actor: { agentId: member.agentId, tag: member.tag } } : {}),
     });
     return preDecision(
@@ -260,7 +245,7 @@ export async function handlePostToolUse(db: Db, ctx: HookTokenContext, payload: 
     const failed = responseFailed(payload.tool_response);
     const record = failed ? recordFailure : recordOutcome;
     await record(db, ctx.companyId, ctx.threadId, hash).catch(() => {});
-    await recordChangeOutcome(ctx.companyId, hash, !failed).catch(() => {});
+    await actionSettled(db, ctx.companyId, hash, !failed).catch(() => {});
   }
   return { exitCode: 0 };
 }
