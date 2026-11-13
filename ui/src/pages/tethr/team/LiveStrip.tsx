@@ -24,7 +24,8 @@ export function LiveStrip({
   const head = replaying?.at ? Math.max(0, Math.min(1, 1 - (now - Date.parse(replaying.at)) / STRIP_WINDOW_MS)) : null;
   const summary = ticks.length ? `${ticks.length} ${ticks.length === 1 ? "event" : "events"} in the last hour` : "Nothing in the last hour";
   return (
-    <div className="flex items-center gap-3 px-1">
+    // Edge to edge with the map's panel above it: the label starts where the panel does, the button ends where it ends.
+    <div className="flex items-center gap-3">
       <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] tethr-text-3">60 min</span>
       <div className="tethr-live-strip-track min-w-0 flex-1" role="img" aria-label={summary}>
         {ticks.map((tick, i) => (
@@ -42,7 +43,7 @@ export function LiveStrip({
           </span>
         </button>
       ) : (
-        <button type="button" onClick={onReplay} disabled={!ticks.length} className="tethr-btn tethr-btn-ghost tethr-touch-sized h-7 shrink-0 px-3 text-[12px] pointer-coarse:h-9" title="Play the last hour on the map">
+        <button type="button" onClick={onReplay} disabled={!ticks.length} className="tethr-btn tethr-btn-glass tethr-touch-sized h-7 shrink-0 px-3 text-[12px] pointer-coarse:h-9" title="Play the last hour on the map">
           <History className="h-3 w-3" />
           Replay
         </button>

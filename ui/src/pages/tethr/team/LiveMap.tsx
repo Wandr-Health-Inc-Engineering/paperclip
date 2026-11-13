@@ -3,10 +3,10 @@ import type { ActivityTone } from "@paperclipai/shared/tethr-activity";
 import { StatusDot, type StatusTone } from "@/components/tethr/primitives";
 import { cn } from "@/lib/utils";
 import { PLAYBACK } from "@/lib/tethr-live-events";
-import { arcPath, PORT_SIZE, routeBetween, type MapLayout, type PlacedNode } from "@/lib/tethr-live-map";
+import { arcPath, routeBetween, type MapLayout, type PlacedNode } from "@/lib/tethr-live-map";
 
 // The live map (phase 30b): the centre, one orbit ring with its spokes, the
-// satellites and the ports, drawn from a layout in pixels of its panel
+// sub-agents and the ports, drawn from a layout in pixels of its panel
 // (lib/tethr-live-map.ts). The lines and pulses are an SVG; the nodes and their
 // labels are buttons and text laid over it at the same coordinates, so every
 // node can be tabbed to and read aloud. Styles: `.tethr-live*` in
@@ -102,8 +102,8 @@ export function LiveMap({
         ) : null}
 
         {lit ? <path className="tethr-live-route" d={lit.d} /> : null}
-        {/* tethr's own mark turns while it works; a sub-agent's dot says it; everyone else gets the ring. */}
-        {layout.nodes.map((n) => (views.get(n.id)!.working && views.get(n.id)!.look !== "tethr" && n.kind !== "satellite" ? <WorkingRing key={n.id} node={n} /> : null))}
+        {/* tethr's own mark turns while it works; everyone else, a sub-agent included, gets the ring. */}
+        {layout.nodes.map((n) => (views.get(n.id)!.working && views.get(n.id)!.look !== "tethr" ? <WorkingRing key={n.id} node={n} /> : null))}
         {pulses.map((p) => (
           <PulseMark key={p.key} layout={layout} pulse={p} />
         ))}
@@ -133,9 +133,9 @@ function Tether({ from, to }: { from: PlacedNode; to: PlacedNode }) {
   return <line className="tethr-live-tether" x1={from.x + ux * (from.r + 1)} y1={from.y + uy * (from.r + 1)} x2={to.x - ux * (to.r + 1)} y2={to.y - uy * (to.r + 1)} />;
 }
 
-/** A working node: a brighter ring, and a quarter arc turning slowly around it. */
+/** A working node: a brighter ring, and a quarter arc turning slowly around it. A sub-agent's sits closer in. */
 function WorkingRing({ node }: { node: PlacedNode }) {
-  const r = node.r + 4.5;
+  const r = node.r + (node.kind === "satellite" ? 3 : 4.5);
   return (
     <g>
       <circle className="tethr-live-ring" cx={node.x} cy={node.y} r={r} />
@@ -154,14 +154,15 @@ function PulseMark({ layout, pulse }: { layout: MapLayout; pulse: ActivePulse })
       <path className="tethr-live-pulse-tail" d={route.d} pathLength={100} />
       <path className="tethr-live-pulse-trail" d={route.d} pathLength={100} />
       <path className="tethr-live-pulse-head" d={route.d} pathLength={100} />
-      <circle className="tethr-live-pulse-ripple" cx={route.to.x} cy={route.to.y} r={route.to.r + 3} />
+      {/* A port has no radius of its own: the ripple opens at the point where it docks. */}
+      <circle className="tethr-live-pulse-ripple" cx={route.to.x} cy={route.to.y} r={Math.max(route.to.r, 6) + 3} />
     </g>
   );
 }
 
-/** Where a node's button sits: a circle around its centre, a port a small rounded rectangle. */
+/** Where a node's button sits: a circle around its centre, or a port's pill. */
 function boxOf(node: PlacedNode): CSSProperties {
-  if (node.kind === "port") return { left: node.x - PORT_SIZE.w / 2, top: node.y - PORT_SIZE.h / 2, width: PORT_SIZE.w, height: PORT_SIZE.h };
+  if (node.box) return { left: node.box.x, top: node.box.y, width: node.box.w, height: node.box.h };
   return { left: node.x - node.r, top: node.y - node.r, width: 2 * node.r, height: 2 * node.r };
 }
 
@@ -170,7 +171,10 @@ function NodeButton({ node, view, selected, lit, onSelect }: { node: PlacedNode;
   const inside = (
     <>
       {view.face}
-      {view.dot && view.look !== "sub" ? (
+      {/* A port carries its own name; a sub-agent's shows when it is pointed at or focused. */}
+      {view.look === "port" ? <span className="tethr-live-port-name">{node.name}</span> : null}
+      {view.look === "sub" ? <span className="tethr-live-tip">{node.name}</span> : null}
+      {view.dot ? (
         <span className="tethr-live-dot">
           <StatusDot tone={view.dot} />
         </span>
@@ -186,20 +190,20 @@ function NodeButton({ node, view, selected, lit, onSelect }: { node: PlacedNode;
     );
   }
   return (
-    <button type="button" {...shared} aria-label={view.aria} aria-pressed={selected} data-selected={selected ? "true" : undefined} data-lit={lit ? "true" : undefined} title={node.kind === "satellite" ? node.name : undefined} onClick={() => onSelect(selected ? null : node.id)}>
+    <button type="button" {...shared} aria-label={view.aria} aria-pressed={selected} data-selected={selected ? "true" : undefined} data-lit={lit ? "true" : undefined} onClick={() => onSelect(selected ? null : node.id)}>
       {inside}
     </button>
   );
 }
 
+/** A node's words: its name and quiet second line; for a port (whose name is in its pill), its figures. */
 function NodeLabel({ node, view }: { node: PlacedNode; view: NodeView }) {
   const box = node.label!;
+  const figuresOnly = node.kind === "port";
   return (
     <div className="tethr-live-label" data-align={box.align} data-dim={view.dim ? "true" : undefined} style={{ left: box.x, top: box.y, width: box.w, height: box.h }} aria-hidden="true">
-      <span className={cn("tethr-live-name", node.kind === "centre" && "tracking-[-0.01em]")} title={box.squeezed ? node.name : undefined}>
-        {node.name}
-      </span>
-      {box.lines === 2 && view.sub ? <span className="tethr-live-sub">{view.sub}</span> : null}
+      {figuresOnly ? null : <span className={cn("tethr-live-name", node.kind === "centre" && "tracking-[-0.01em]")}>{node.name}</span>}
+      {(figuresOnly || box.lines === 2) && view.sub ? <span className="tethr-live-sub">{view.sub}</span> : null}
     </div>
   );
 }

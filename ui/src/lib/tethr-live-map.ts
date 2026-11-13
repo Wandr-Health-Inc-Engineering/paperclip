@@ -1,11 +1,12 @@
 // The live team map's layout (phase 30b). Pure: a model (who is on the map)
-// and a panel size in, positions out, in pixels of that panel. tethr sits at
+// and a panel width in, positions out, in pixels of that panel. tethr sits at
 // the centre; people on the upper arc of one orbit ring and agents on its lower
-// arc, each on a spoke; a lead's sub-agents as small satellites on its far
-// side; the connections agents can change as ports on a second, fainter ring at
-// the left and right. Labels sit outward from their node, anchored by side, so
-// none crosses a spoke; when the ring is crowded the sub-line drops first, then
-// names shorten.
+// arc, each on a spoke; a lead's sub-agents as smaller nodes on its far side;
+// the connections agents can change as ports docked on a second, fainter ring
+// at the left and right. Labels sit outward from their node, anchored by side,
+// so none crosses a spoke; when the ring is crowded the sub-line drops first,
+// then names shorten. The whole composition is then centred in its panel, with
+// the same margin on every side, and the panel is as tall as that needs.
 //
 // The chat's own map uses the same code with a different shape: the stations a
 // turn touches around the ring, the connections it used on the lower arc.
@@ -45,25 +46,21 @@ export interface MapModel {
   ports: MapItem[];
 }
 
-/** Where the arcs run, in degrees (0 is right, 90 is down), and how the centre is labelled. */
+/** Where the arcs run, in degrees (0 is right, 90 is down), and how much room the composition keeps. */
 export interface MapShape {
   upper: readonly [from: number, to: number];
   lower: readonly [from: number, to: number];
-  /** Room kept beyond the orbit for nodes and their labels, in pixels: at each side, above and below. */
-  clear: { side: number; above: number; below: number };
-  /** How far down the panel the centre sits, 0 to 1. */
-  centreAt: number;
+  /** Room kept beyond the orbit for nodes and their labels, in pixels: at each side, and above plus below. */
+  clear: { side: number; around: number };
+  /** The even margin around the whole composition: a share of the panel's width, within limits. */
+  margin: { share: number; min: number; max: number };
   centreLabel: boolean;
 }
 
-/**
- * People above, agents below; the sides are kept for the ports. The centre sits
- * a little above the middle: the lower arc carries sub-agents and labels that
- * may stack a few rows deep, and the key sits under it.
- */
-export const TEAM_SHAPE: MapShape = { upper: [-144, -36], lower: [144, 36], clear: { side: 132, above: 70, below: 110 }, centreAt: 0.445, centreLabel: true };
+/** People above, agents below; the sides are kept for the ports. */
+export const TEAM_SHAPE: MapShape = { upper: [-144, -36], lower: [144, 36], clear: { side: 132, around: 116 }, margin: { share: 0.074, min: 40, max: 60 }, centreLabel: true };
 /** Stations around most of the ring, the connections a turn used along the bottom; short names, one line each. */
-export const CHAT_SHAPE: MapShape = { upper: [-200, 20], lower: [136, 44], clear: { side: 104, above: 48, below: 52 }, centreAt: 0.5, centreLabel: false };
+export const CHAT_SHAPE: MapShape = { upper: [-200, 20], lower: [136, 44], clear: { side: 104, around: 86 }, margin: { share: 0.03, min: 12, max: 18 }, centreLabel: false };
 
 export const MAP_LIMITS = {
   /** Sub-agents drawn around a lead; the rest show as "+n". */
@@ -76,16 +73,16 @@ export const MAP_LIMITS = {
 
 const CENTRE_R = 34;
 const NODE_R = { min: 12, max: 22 } as const;
-const PORT_R = 12;
-const SATELLITE_R = { min: 4, max: 5.5 } as const;
+/** A sub-agent is a node too, at a smaller size. */
+const SATELLITE_R = { min: 7, max: 9 } as const;
 const MAX_STEP = 34;
-const PORT_STEP = 13;
 const EDGE = 6;
 /** Between the orbit and the ports' ring: as much as the panel's width leaves, within these. */
 const PORT_GAP = { min: 56, max: 92 } as const;
-/** From a port's centre outward: its own half, a gap, its label, the panel's edge. */
-const PORT_LABEL = { offset: 21, width: 96 } as const;
-const PORT_REACH = PORT_LABEL.offset + PORT_LABEL.width + EDGE;
+/** A port is a small pill with its icon and name inside, and its figures under it. */
+const PORT = { h: 24, pad: 9, icon: 11, gap: 5, nameMax: 96, figureGap: 3, figureH: 13 } as const;
+/** From one port down to the next on its side. */
+const PORT_STEP = { min: 48, max: 70 } as const;
 
 const LABEL = { maxW: 116, minW: 44, h1: 15, h2: 28, row: 17, pad: 8, gap: 4 } as const;
 /** A label's box is its line box: two labels may share a pixel of leading, never more. */
@@ -112,16 +109,21 @@ export type PlacedKind = "centre" | "upper" | "lower" | "satellite" | "port";
 export interface PlacedNode {
   id: string;
   kind: PlacedKind;
+  /** Its centre; for a port, where it docks on its ring (the middle of the edge that faces the centre). */
   x: number;
   y: number;
+  /** Its radius; 0 for a port, which is a pill (`box`). */
   r: number;
   /** Degrees from the centre (a satellite's is its lead's). */
   angle: number;
   name: string;
   sub: string | null;
+  /** Where its words go: a name (and a quiet second line), or for a port its figures. */
   label: LabelBox | null;
   /** A satellite's lead. */
   parent?: string;
+  /** A port's pill. */
+  box?: Rect;
 }
 
 export interface Spoke {
@@ -154,7 +156,7 @@ const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(
 const polar = (c: Point, r: number, deg: number): Point => ({ x: c.x + r * Math.cos(rad(deg)), y: c.y + r * Math.sin(rad(deg)) });
 const round = (n: number) => Math.round(n * 10) / 10;
 
-/** The map's height for its panel's width. */
+/** The height the team's map is drawn for at this width. The layout answers with the height it needs. */
 export function mapHeight(width: number): number {
   return Math.round(clamp(width * 0.78, 450, 660));
 }
@@ -194,11 +196,11 @@ function nodeRadius(angles: number[], ringR: number): number {
   return clamp(chord / 2 - 6, NODE_R.min, NODE_R.max);
 }
 
-function ringRadius(size: Size, centre: Point, shape: MapShape, hasPorts: boolean): number {
-  const above = centre.y - shape.clear.above;
-  const below = size.height - centre.y - shape.clear.below;
-  const side = size.width / 2 - (hasPorts ? PORT_GAP.min + PORT_REACH : shape.clear.side);
-  return Math.round(clamp(Math.min(above, below, side), 96, 236));
+/** The orbit's radius: what the height leaves after labels and margins, and what the width leaves after the ports. */
+function ringRadius(size: Size, shape: MapShape, margin: number, portReach: number | null): number {
+  const byHeight = (size.height - shape.clear.around - 2 * margin) / 2;
+  const byWidth = size.width / 2 - (portReach === null ? shape.clear.side : PORT_GAP.min + portReach);
+  return Math.round(clamp(Math.min(byHeight, byWidth), 96, 236));
 }
 
 // ---- labels ---------------------------------------------------------------------------
@@ -327,69 +329,96 @@ interface Satellites {
 
 const degrees = (radians: number) => (radians * 180) / Math.PI;
 
+/** How many sub-agents of radius `r` fit on an arc around their lead, inside its own slice of the ring, and how far apart. */
+function satelliteFit(lead: PlacedNode, r: number, chord: number): { distance: number; widest: number; count: number } {
+  // Far enough out, and far enough apart, that each one's own working ring clears its lead's and its neighbour's.
+  const distance = lead.r + r + 10;
+  const sideways = Math.max(0, Math.min(chord / 2 - 1, distance) - r);
+  const widest = 2 * degrees(Math.asin(clamp(sideways / distance, 0, 1)));
+  const closest = 2 * degrees(Math.asin((r + 4) / distance));
+  return { distance, widest, count: Math.floor(widest / closest) + 1 };
+}
+
 /**
- * A lead's sub-agents: small dots on an arc around it, on the side away from
+ * A lead's sub-agents: smaller nodes on an arc around it, on the side away from
  * the centre, kept inside the lead's own slice of the ring. Four at most, fewer
- * when the ring is crowded; the rest are counted beside them.
+ * (and smaller) when the ring is crowded; the rest are counted beside them.
  */
 function satellitesOf(lead: PlacedNode, item: MapItem, centre: Point, ringR: number, chord: number): Satellites {
   const all = item.satellites ?? [];
   if (!all.length) return { nodes: [], more: [], alias: {}, reach: ringR + lead.r + LABEL.pad };
-  const distance = lead.r + 13;
-  const sideways = Math.max(0, Math.min(chord / 2 - 1, distance) - SATELLITE_R.min);
-  const widest = 2 * degrees(Math.asin(clamp(sideways / distance, 0, 1)));
-  const closest = 2 * degrees(Math.asin((SATELLITE_R.min + 0.75) / distance));
-  const shown = all.slice(0, Math.min(MAP_LIMITS.satellites, Math.floor(widest / closest) + 1));
-  const step = shown.length > 1 ? Math.min(34, widest / (shown.length - 1)) : 0;
-  const spacing = shown.length > 1 ? 2 * distance * Math.sin(rad(step / 2)) : Infinity;
-  const r = clamp(spacing / 2 - 0.75, SATELLITE_R.min, SATELLITE_R.max);
+  const wanted = Math.min(MAP_LIMITS.satellites, all.length);
+  const roomy = satelliteFit(lead, SATELLITE_R.max, chord);
+  const r = roomy.count >= wanted ? SATELLITE_R.max : SATELLITE_R.min;
+  const fit = r === SATELLITE_R.max ? roomy : satelliteFit(lead, r, chord);
+  const shown = all.slice(0, Math.min(wanted, fit.count));
+  const step = shown.length > 1 ? Math.min(44, fit.widest / (shown.length - 1)) : 0;
   const nodes = shown.map((s, i): PlacedNode => {
-    const at = polar(lead, distance, lead.angle + (i - (shown.length - 1) / 2) * step);
+    const at = polar(lead, fit.distance, lead.angle + (i - (shown.length - 1) / 2) * step);
     return { id: s.id, kind: "satellite", x: round(at.x), y: round(at.y), r, angle: lead.angle, name: s.name, sub: null, label: null, parent: lead.id };
   });
   const hidden = all.length - shown.length;
-  const markAt = polar(centre, ringR + distance + r + 9, lead.angle);
+  const markAt = polar(centre, ringR + fit.distance + r + 9, lead.angle);
   return {
     nodes,
     more: hidden > 0 ? [{ parent: lead.id, x: round(markAt.x), y: round(markAt.y), count: hidden }] : [],
     alias: Object.fromEntries(all.slice(shown.length).map((s) => [s.id, lead.id])),
-    reach: ringR + distance + r + (hidden > 0 ? 24 : 5),
+    reach: ringR + fit.distance + r + (hidden > 0 ? 24 : 5),
   };
 }
 
 interface PortSlot {
   item: MapItem;
   side: -1 | 1;
-  offset: number;
+  /** Its place on its side: 0 on the middle line, -1 above it, 1 below. */
+  row: number;
+  /** Its pill's width. */
+  w: number;
+  /** "+n more": a count, not a connection. */
+  plain: boolean;
 }
+
+const pillWidth = (name: string, plain: boolean) => PORT.pad * 2 + (plain ? 0 : PORT.icon + PORT.gap) + Math.min(PORT.nameMax, nameWidth(name));
 
 /** The ports' places: left and right in turn, the middle of each side first; past six, the last stands for the rest. */
 function portSlots(ports: MapItem[]): PortSlot[] {
   const capacity = MAP_LIMITS.portsPerSide * 2;
   const overflow = ports.length - capacity;
   const shown = overflow > 0 ? [...ports.slice(0, capacity - 1), { id: "ports:more", name: `+${overflow + 1} more`, sub: null }] : ports;
-  const offsets = [0, -PORT_STEP, PORT_STEP];
-  return shown.map((item, i) => ({ item, side: i % 2 === 0 ? -1 : 1, offset: offsets[Math.floor(i / 2)]! }));
+  const rows = [0, -1, 1];
+  return shown.map((item, i) => {
+    const plain = item.id === "ports:more";
+    return { item, side: i % 2 === 0 ? -1 : 1, row: rows[Math.floor(i / 2)]!, w: pillWidth(item.name, plain), plain };
+  });
 }
 
-function placePort(slot: PortSlot, centre: Point, outerR: number): PlacedNode {
-  const x = centre.x + slot.side * outerR * Math.cos(rad(slot.offset));
-  const y = centre.y + outerR * Math.sin(rad(slot.offset));
-  const angle = slot.side === 1 ? slot.offset : 180 - slot.offset;
-  return { id: slot.item.id, kind: "port", x: round(x), y: round(y), r: PORT_R, angle, name: slot.item.name, sub: slot.item.sub, label: null };
+/** How far a port and its figures reach outward from where it docks. */
+const portReach = (slot: PortSlot) => Math.max(slot.w, slot.item.sub ? subWidth(slot.item.sub) : 0) + EDGE;
+
+/**
+ * One port: a pill docked on the ports' ring, its figures under it. On the
+ * left every pill ends at the same x; on the right every pill starts at the same x.
+ */
+function placePort(slot: PortSlot, centre: Point, outerR: number, step: number): PlacedNode {
+  const x = round(centre.x + slot.side * outerR);
+  const y = round(centre.y + slot.row * step);
+  const box: Rect = { x: slot.side === -1 ? x - slot.w : x, y: y - PORT.h / 2, w: slot.w, h: PORT.h };
+  const figures = slot.item.sub ? subWidth(slot.item.sub) : 0;
+  const label: LabelBox | null = figures
+    ? { x: slot.side === -1 ? x - figures : x, y: box.y + box.h + PORT.figureGap, w: figures, h: PORT.figureH, align: slot.side === -1 ? "end" : "start", lines: 1, row: 0, squeezed: false, leader: null }
+    : null;
+  return { id: slot.item.id, kind: "port", x, y, r: 0, angle: slot.side === 1 ? 0 : 180, name: slot.item.name, sub: slot.item.sub, label, box };
 }
 
-/** A port is a small rounded rectangle, wider than it is tall. */
-export const PORT_SIZE = { w: 30, h: 18 } as const;
-export const portBox = (p: Point): Rect => ({ x: p.x - PORT_SIZE.w / 2, y: p.y - PORT_SIZE.h / 2, w: PORT_SIZE.w, h: PORT_SIZE.h });
 /** The room a "+n" mark takes. */
 export const moreBox = (m: Point): Rect => ({ x: m.x - 10, y: m.y - 7, w: 20, h: 14 });
 
-function portArcs(slots: PortSlot[]): MapLayout["portArcs"] {
+/** The stretch of the ports' ring behind each side's ports. */
+function portArcs(slots: PortSlot[], outerR: number, step: number): MapLayout["portArcs"] {
   return ([-1, 1] as const).flatMap((side) => {
-    const offsets = slots.filter((s) => s.side === side).map((s) => s.offset);
-    if (!offsets.length) return [];
-    const reach = Math.max(...offsets.map(Math.abs)) + 9;
+    const rows = slots.filter((s) => s.side === side).map((s) => Math.abs(s.row));
+    if (!rows.length) return [];
+    const reach = degrees(Math.asin(Math.min(0.9, (Math.max(...rows) * step + PORT.h / 2 + 16) / outerR)));
     const axis = side === 1 ? 0 : 180;
     return [{ from: axis - reach, to: axis + reach }];
   });
@@ -406,27 +435,70 @@ function placeArc(items: MapItem[], kind: "upper" | "lower", arc: readonly [numb
 
 const chordOf = (nodes: PlacedNode[], ringR: number) => (nodes.length > 1 ? 2 * ringR * Math.sin(rad(Math.abs(nodes[1]!.angle - nodes[0]!.angle) / 2)) : Infinity);
 
-/** Lay the map out for a panel of this size. */
+/** Everything a node draws, as boxes: itself, its pill, its words. */
+function extentOf(node: PlacedNode): Rect[] {
+  return [node.box ?? squareOf(node, node.r), ...(node.label ? [node.label] : [])];
+}
+
+const moved = (rect: Rect, dx: number, dy: number): Rect => ({ ...rect, x: round(rect.x + dx), y: round(rect.y + dy) });
+const movedLine = (line: Spoke, dx: number, dy: number): Spoke => ({ ...line, x1: round(line.x1 + dx), y1: round(line.y1 + dy), x2: round(line.x2 + dx), y2: round(line.y2 + dy) });
+
+function movedNode(node: PlacedNode, dx: number, dy: number): PlacedNode {
+  const label = node.label ? { ...node.label, ...moved(node.label, dx, dy), leader: node.label.leader ? movedLine(node.label.leader, dx, dy) : null } : null;
+  return { ...node, x: round(node.x + dx), y: round(node.y + dy), label, ...(node.box ? { box: moved(node.box, dx, dy) } : {}) };
+}
+
+/**
+ * Centre the composition in its panel: the same margin left and right, the same
+ * margin above and below, and a panel exactly as tall as that takes.
+ */
+function centred(layout: MapLayout, margin: number): MapLayout {
+  const boxes = [...layout.nodes.flatMap(extentOf), ...layout.more.map(moreBox)];
+  const left = Math.min(...boxes.map((b) => b.x));
+  const right = Math.max(...boxes.map((b) => b.x + b.w));
+  const top = Math.min(...boxes.map((b) => b.y));
+  const bottom = Math.max(...boxes.map((b) => b.y + b.h));
+  const dx = round((layout.size.width - (right - left)) / 2 - left);
+  const dy = round(margin - top);
+  return {
+    ...layout,
+    size: { width: layout.size.width, height: Math.round(bottom - top + 2 * margin) },
+    centre: { x: round(layout.centre.x + dx), y: round(layout.centre.y + dy) },
+    nodes: layout.nodes.map((n) => movedNode(n, dx, dy)),
+    spokes: layout.spokes.map((line) => movedLine(line, dx, dy)),
+    more: layout.more.map((m) => ({ ...m, x: round(m.x + dx), y: round(m.y + dy) })),
+  };
+}
+
+/**
+ * Lay the map out for a panel this wide. `size.height` is the height it is
+ * drawn for (it sets the orbit's radius); the layout's own `size.height` is
+ * the height the finished composition needs.
+ */
 export function layoutMap(model: MapModel, size: Size, shape: MapShape = TEAM_SHAPE): MapLayout {
-  const centre: Point = { x: round(size.width / 2), y: round(size.height * shape.centreAt) };
+  const margin = clamp(size.width * shape.margin.share, shape.margin.min, shape.margin.max);
   const slots = portSlots(model.ports);
-  const ringR = ringRadius(size, centre, shape, slots.length > 0);
-  const outerR = slots.length ? ringR + clamp(size.width / 2 - ringR - PORT_REACH, PORT_GAP.min, PORT_GAP.max) : null;
-  const bounds: Rect = { x: EDGE, y: EDGE, w: size.width - 2 * EDGE, h: size.height - 2 * EDGE };
+  const reach = slots.length ? Math.max(...slots.map(portReach)) : null;
+  const ringR = ringRadius(size, shape, margin, reach);
+  const outerR = reach === null ? null : ringR + clamp(size.width / 2 - ringR - reach, PORT_GAP.min, PORT_GAP.max);
+  const centre: Point = { x: round(size.width / 2), y: round(size.height / 2) };
+  // Across, labels stay inside the panel. Down, the panel grows to hold them.
+  const bounds: Rect = { x: EDGE, y: -size.height, w: size.width - 2 * EDGE, h: 3 * size.height };
 
   const centreNode: PlacedNode = { id: model.centre.id, kind: "centre", x: centre.x, y: centre.y, r: CENTRE_R, angle: 0, name: model.centre.name, sub: model.centre.sub, label: null };
   const upper = placeArc(model.upper, "upper", shape.upper, centre, ringR);
   const lower = placeArc(model.lower, "lower", shape.lower, centre, ringR);
   const chord = chordOf(lower, ringR);
   const satellites = lower.map((node, i) => satellitesOf(node, model.lower[i]!, centre, ringR, chord));
-  const ports = slots.map((slot) => placePort(slot, centre, outerR!));
+  const portStep = outerR === null ? 0 : clamp(outerR * Math.sin(rad(13)), PORT_STEP.min, PORT_STEP.max);
+  const ports = slots.map((slot) => placePort(slot, centre, outerR!, portStep));
   const dots = satellites.flatMap((s) => s.nodes);
   const more = satellites.flatMap((s) => s.more);
 
-  // Everything a label must keep clear of: every node, the ports and the "+n" marks.
+  // Everything a label must keep clear of: every node, the ports with their figures, and the "+n" marks.
   const taken: Taken = {
     circles: [{ ...centre, r: CENTRE_R + 6 }, ...upper, ...lower, ...dots],
-    marks: [...ports.map(portBox), ...more.map(moreBox)],
+    marks: [...ports.flatMap(extentOf), ...more.map(moreBox)],
     labels: [],
   };
   const labels = new Map<string, LabelBox>();
@@ -437,18 +509,17 @@ export function layoutMap(model: MapModel, size: Size, shape: MapShape = TEAM_SH
     }
   };
   if (shape.centreLabel) keep(placeGroup([{ id: centreNode.id, anchor: { x: centre.x + CENTRE_R + 12, y: centre.y }, h: "start", v: "middle", name: centreNode.name, sub: centreNode.sub }], taken, bounds));
-  // A port's label sits beside it, on the side away from the centre, so the ports' ring runs through ports only.
-  keep(placeGroup(ports.map((p): Want => ({ id: p.id, anchor: { x: p.x + Math.sign(p.x - centre.x) * PORT_LABEL.offset, y: p.y }, h: p.x < centre.x ? "end" : "start", v: "middle", name: p.name, sub: p.sub })), taken, bounds));
   keep(placeGroup(upper.map((n) => ringWant(n, centre, ringR + n.r + LABEL.pad)), taken, bounds, chordOf(upper, ringR)));
   keep(placeGroup(lower.map((n, i) => ringWant(n, centre, satellites[i]!.reach)), taken, bounds, chord));
 
-  const nodes = [centreNode, ...upper, ...lower, ...dots, ...ports].map((n) => ({ ...n, label: labels.get(n.id) ?? null }));
+  const nodes = [centreNode, ...upper, ...lower, ...dots].map((n) => ({ ...n, label: labels.get(n.id) ?? null }));
   const spokes = [...upper, ...lower].map((n): Spoke => {
     const from = polar(centre, CENTRE_R + 9, n.angle);
     const to = polar(centre, ringR - n.r - 5, n.angle);
     return { id: n.id, x1: round(from.x), y1: round(from.y), x2: round(to.x), y2: round(to.y) };
   });
-  return { size, centre, centreR: CENTRE_R, ringR, outerR, nodes, spokes, portArcs: portArcs(slots), more, alias: Object.assign({}, ...satellites.map((s) => s.alias)) };
+  const laid: MapLayout = { size, centre, centreR: CENTRE_R, ringR, outerR, nodes: [...nodes, ...ports], spokes, portArcs: outerR === null ? [] : portArcs(slots, outerR, portStep), more, alias: Object.assign({}, ...satellites.map((s) => s.alias)) };
+  return centred(laid, margin);
 }
 
 /** The node an id is drawn as: itself, or the node that stands for it. */
@@ -492,6 +563,7 @@ export function routeBetween(layout: MapLayout, fromId: string, toId: string): R
   const from = nodeAt(layout, fromId);
   const to = nodeAt(layout, toId);
   if (!from || !to || from.id === to.id) return null;
+  // A port's own point is where it docks, so a pulse stops just short of its pill.
   const start = toward(from, to, from.r + 4);
   const end = toward(to, from, to.r + 4);
   const straight = from.kind === "centre" || to.kind === "centre" || from.parent === to.id || to.parent === from.id;
@@ -517,24 +589,14 @@ export function arcPath(centre: Point, r: number, from: number, to: number): str
   return `M ${round(a.x)} ${round(a.y)} A ${r} ${r} 0 ${large} ${to > from ? 1 : 0} ${round(b.x)} ${round(b.y)}`;
 }
 
-// ---- where the floating card goes -------------------------------------------------------
+// ---- the key's corner ---------------------------------------------------------------------
 
-export const CARD = { w: 272, h: 208, inset: 12 } as const;
-
-/** The details card sits in the lower left, unless the node it is about would be under it. */
-export function cardCorner(layout: MapLayout, selectedId: string | null): "left" | "right" {
-  const node = selectedId ? nodeAt(layout, selectedId) : null;
-  if (!node) return "left";
-  const left: Rect = { x: CARD.inset, y: layout.size.height - CARD.inset - CARD.h, w: CARD.w, h: CARD.h };
-  const shown = [squareOf(node, node.r + 4), ...(node.label ? [node.label] : [])];
-  return shown.some((r) => overlaps(r, left)) ? "right" : "left";
-}
-
-/** The map's key: three short lines in a small card. */
-export const KEY_SIZE: Size = { width: 224, height: 76 };
+/** The map's key: three short lines in a small card, this far in from the panel's lower-left corner. */
+export const KEY_SIZE: Size = { width: 224, height: 66 };
+export const KEY_INSET = 10;
 
 /** Whether the key fits in the lower-left corner without covering a node or a label. */
 export function legendFits(layout: MapLayout, legend: Size = KEY_SIZE): boolean {
-  const corner: Rect = { x: CARD.inset, y: layout.size.height - CARD.inset - legend.height, w: legend.width, h: legend.height };
-  return !layout.nodes.some((n) => overlaps(squareOf(n, n.r), corner, 6) || (n.label && overlaps(n.label, corner, 6)));
+  const corner: Rect = { x: KEY_INSET, y: layout.size.height - KEY_INSET - legend.height, w: legend.width, h: legend.height };
+  return !layout.nodes.flatMap(extentOf).some((box) => overlaps(box, corner, 6));
 }

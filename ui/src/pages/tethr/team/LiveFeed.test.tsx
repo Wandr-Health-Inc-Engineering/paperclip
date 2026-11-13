@@ -79,6 +79,51 @@ describe("the live map's feed", () => {
     expect(rows()[0]!.className).toContain("tethr-live-row");
   });
 
+  it("shows the time once for rows in the same minute, and keeps the column", () => {
+    render({
+      events: [event("c", { at: "2026-11-12T15:00:50.000Z" }), event("b", { at: "2026-11-12T15:00:10.000Z" }), event("a", { at: "2026-11-12T14:59:30.000Z" })],
+    });
+    const times = rows().map((r) => r.querySelector("time")!);
+    expect(times.map((t) => t.textContent !== "")).toEqual([true, false, true]);
+    // The empty one still holds its place, so the sentences line up.
+    expect(times[1]!.className).toBe(times[0]!.className);
+    expect(times[1]!.getAttribute("datetime")).toBe("2026-11-12T15:00:10.000Z");
+  });
+
+  it("opens a selected node's details between the figures and the rows", () => {
+    render({ figures: { working: 0, needsYou: 0, held: 0 }, events: [event("a")], details: <p data-testid="details">Paid Ads</p> });
+    const section = host.querySelector("section")!;
+    const order = [...section.children].map((el) => (el.tagName === "DL" ? "figures" : el.querySelector('[data-testid="details"]') ? "details" : el.querySelector("ol") || el.tagName === "OL" ? "rows" : "other"));
+    expect(order).toEqual(["figures", "details", "rows"]);
+    render({ figures: { working: 0, needsYou: 0, held: 0 }, events: [event("a")] });
+    expect(host.querySelector('[data-testid="details"]')).toBeNull();
+  });
+
+  it("scrolls its rows inside the panel when it stands beside the map, fading at the edge they continue past", () => {
+    render({ events: Array.from({ length: 12 }, (_v, i) => event(`e${i}`)), scrolls: true });
+    const list = host.querySelector("ol")!;
+    expect(list.className).toContain("tethr-live-rows");
+    // Nothing is past either edge yet (there is no layout here to overflow).
+    expect(list.getAttribute("data-below")).toBeNull();
+    expect(list.getAttribute("data-above")).toBeNull();
+    // Scrolled down with more beyond both edges: both fade.
+    Object.defineProperties(list, { scrollTop: { configurable: true, value: 40 }, clientHeight: { configurable: true, value: 200 }, scrollHeight: { configurable: true, value: 480 } });
+    act(() => {
+      list.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(list.getAttribute("data-above")).toBe("true");
+    expect(list.getAttribute("data-below")).toBe("true");
+    // At the end: only the top fades.
+    Object.defineProperty(list, "scrollTop", { configurable: true, value: 280 });
+    act(() => {
+      list.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(list.getAttribute("data-below")).toBeNull();
+    // Under the map (stacked) every row shows and nothing scrolls or fades.
+    render({ events: Array.from({ length: 12 }, (_v, i) => event(`e${i}`)) });
+    expect(host.querySelector("ol")!.className).not.toContain("tethr-live-rows");
+  });
+
   it("tells a run of the same step once, with how many more", () => {
     render({ events: [step("s3"), step("s2"), step("s1"), event("a")] });
     expect(rows()).toHaveLength(2);

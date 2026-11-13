@@ -3,11 +3,11 @@ import { ACTIVITY_KINDS, type ActivityAgent, type ActivityEvent, type ActivityNo
 import {
   arcAngles,
   arcPath,
-  cardCorner,
   CHAT_SHAPE,
   circleTouches,
   LABEL_SHARED_LEADING,
   layoutMap,
+  KEY_SIZE,
   legendFits,
   MAP_LIMITS,
   mapHeight,
@@ -15,7 +15,6 @@ import {
   nameWidth,
   nodeAt,
   overlaps,
-  portBox,
   routeBetween,
   TEAM_SHAPE,
   type MapItem,
@@ -57,6 +56,7 @@ import {
   pulseFor,
   restingStates,
   ringAgents,
+  rowTimes,
   shownEvents,
   statesAfter,
   statesOf,
@@ -156,20 +156,27 @@ function segmentCrosses(x1: number, y1: number, x2: number, y2: number, r: Rect)
   return true;
 }
 
+/** What a node itself takes up: a circle, or for a port its pill. */
+const bodyOf = (n: PlacedNode): Rect => n.box ?? { x: n.x - n.r, y: n.y - n.r, w: 2 * n.r, h: 2 * n.r };
+/** Do two nodes touch? Circles by their radii; a pill by its box. */
+function touching(a: PlacedNode, b: PlacedNode): boolean {
+  if (a.box && b.box) return overlaps(a.box, b.box, 2);
+  if (a.box) return circleTouches(b, a.box, 1);
+  if (b.box) return circleTouches(a, b.box, 1);
+  return Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r + 1;
+}
+
 /** Everything wrong with a layout, in words; empty when it is clean. */
 function problems(layout: MapLayout): string[] {
   const found: string[] = [];
   const { nodes, spokes, size } = layout;
   for (let i = 0; i < nodes.length; i++) {
-    for (let j = i + 1; j < nodes.length; j++) {
-      const a = nodes[i]!;
-      const b = nodes[j]!;
-      if (Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r + 1) found.push(`${a.id} and ${b.id} overlap`);
-    }
+    for (let j = i + 1; j < nodes.length; j++) if (touching(nodes[i]!, nodes[j]!)) found.push(`${nodes[i]!.id} and ${nodes[j]!.id} overlap`);
   }
   const labelled = nodes.filter((n) => n.label);
   for (const n of nodes) {
-    if (n.kind !== "satellite" && n.kind !== "centre" && !n.label) found.push(`${n.id} has no label`);
+    if ((n.kind === "upper" || n.kind === "lower") && !n.label) found.push(`${n.id} has no label`);
+    if (n.kind === "port" && !n.box) found.push(`${n.id} has no pill`);
   }
   for (let i = 0; i < labelled.length; i++) {
     const a = labelled[i]!;
@@ -180,16 +187,29 @@ function problems(layout: MapLayout): string[] {
       if (overlaps(box, labelled[j]!.label!, 0, LABEL_SHARED_LEADING)) found.push(`${a.id}'s and ${labelled[j]!.id}'s labels overlap`);
     }
     for (const n of nodes) {
-      const covered = n.kind === "port" ? overlaps(box, portBox(n)) : circleTouches(n, box, 1);
+      const covered = n.box ? overlaps(box, n.box) : circleTouches(n, box, 1);
       if (covered) found.push(`${a.id}'s label covers ${n.id}`);
     }
     for (const s of spokes) if (segmentCrosses(s.x1, s.y1, s.x2, s.y2, box)) found.push(`${a.id}'s label crosses ${s.id}'s spoke`);
     for (const m of layout.more) if (overlaps(box, moreBox(m))) found.push(`${a.id}'s label covers a +n mark`);
   }
   for (const n of nodes) {
-    if (n.x - n.r < 0 || n.y - n.r < 0 || n.x + n.r > size.width || n.y + n.r > size.height) found.push(`${n.id} leaves the panel`);
+    const body = bodyOf(n);
+    if (body.x < 0 || body.y < 0 || body.x + body.w > size.width || body.y + body.h > size.height) found.push(`${n.id} leaves the panel`);
+    for (const s of spokes) if (n.box && segmentCrosses(s.x1, s.y1, s.x2, s.y2, n.box)) found.push(`${n.id} sits on ${s.id}'s spoke`);
   }
   return found;
+}
+
+/** The empty band on each side of everything drawn. */
+function margins(layout: MapLayout): { left: number; right: number; top: number; bottom: number } {
+  const boxes = [...layout.nodes.flatMap((n) => [bodyOf(n), ...(n.label ? [n.label] : [])]), ...layout.more.map(moreBox)];
+  return {
+    left: Math.min(...boxes.map((b) => b.x)),
+    right: layout.size.width - Math.max(...boxes.map((b) => b.x + b.w)),
+    top: Math.min(...boxes.map((b) => b.y)),
+    bottom: layout.size.height - Math.max(...boxes.map((b) => b.y + b.h)),
+  };
 }
 
 /** A point on a route's path, t from 0 to 1. */
@@ -294,8 +314,14 @@ describe("live map layout: where things sit", () => {
     expect(dots).toHaveLength(MAP_LIMITS.satellites);
     for (const dot of dots) {
       expect(Math.hypot(dot.x - crowded.centre.x, dot.y - crowded.centre.y)).toBeGreaterThan(crowded.ringR);
+      // A node like any other, at a smaller size: big enough for an icon and a dot.
       expect(dot.r).toBeLessThan(lead.r);
+      expect(dot.r).toBeGreaterThanOrEqual(7);
+      expect(dot.name).toMatch(/^Sub \d$/);
     }
+    // Four of them are a little smaller than two or three, so each keeps its own ring clear of the next.
+    expect(dots[0]!.r).toBe(7);
+    expect(layout.nodes.find((n) => n.parent === "agent:0")!.r).toBe(9);
     expect(crowded.more.find((m) => m.parent === "agent:0")!.count).toBe(3);
     // A sub-agent that isn't drawn is stood for by its lead.
     expect(nodeAt(crowded, "agent:0.6")!.id).toBe("agent:0");
@@ -305,23 +331,70 @@ describe("live map layout: where things sit", () => {
     expect(crowded.nodes.filter((n) => n.parent === "agent:1")).toEqual([]);
   });
 
-  it("puts the connections on a second ring at the left and right, three a side at most", () => {
+  it("docks the connections on a second ring at the left and right, as pills with their figures under them", () => {
     const ports = byKind("port");
     expect(ports.map((p) => Math.sign(p.x - layout.centre.x))).toEqual([-1, 1]);
-    for (const p of ports) expect(Math.hypot(p.x - layout.centre.x, p.y - layout.centre.y)).toBeCloseTo(layout.outerR!, 0);
+    for (const p of ports) expect(Math.abs(p.x - layout.centre.x)).toBeCloseTo(layout.outerR!, 0);
     expect(layout.outerR).toBeGreaterThanOrEqual(layout.ringR + 56);
-    // Each label sits beside its port, on the side away from the centre.
-    const [left, right] = ports;
-    expect(left!.label!.x + left!.label!.w).toBeLessThan(left!.x);
-    expect(left!.label!.align).toBe("end");
-    expect(right!.label!.x).toBeGreaterThan(right!.x);
-    expect(right!.label!.align).toBe("start");
     expect(layout.portArcs).toHaveLength(2);
-    const many = layoutMap(model({ people: 2, agents: 4, ports: 8 }), sized(808));
-    const drawn = many.nodes.filter((n) => n.kind === "port");
+    const [left, right] = ports;
+    // A pill grows away from the centre, wide enough for its icon and its name.
+    expect(left!.box!.x + left!.box!.w).toBe(left!.x);
+    expect(right!.box!.x).toBe(right!.x);
+    expect(left!.box!.h).toBe(24);
+    expect(left!.box!.w).toBeGreaterThan(80);
+    // Its figures sit under it, on the same edge; a connection without any has none.
+    expect(left!.label).toMatchObject({ align: "end", lines: 1 });
+    expect(left!.label!.x + left!.label!.w).toBe(left!.x);
+    expect(left!.label!.y).toBeGreaterThan(left!.box!.y + left!.box!.h);
+    expect(right!.label).toBeNull();
+    expect(layoutMap(model({ people: 2, agents: 4 }), sized(808)).outerR).toBeNull();
+  });
+
+  it("lines the ports up: on the left they all end at the same x, on the right they all start at the same x", () => {
+    for (const width of WIDTHS) {
+      const many = layoutMap(model({ people: 2, agents: 4, ports: 6 }), sized(width));
+      const drawn = many.nodes.filter((n) => n.kind === "port");
+      const left = drawn.filter((p) => p.x < many.centre.x);
+      const right = drawn.filter((p) => p.x > many.centre.x);
+      expect([left.length, right.length]).toEqual([3, 3]);
+      expect(new Set(left.map((p) => p.box!.x + p.box!.w)).size).toBe(1);
+      expect(new Set(right.map((p) => p.box!.x)).size).toBe(1);
+      // One under another, the middle of each side on the centre's own line.
+      expect(left.map((p) => Math.sign(p.y - many.centre.y))).toEqual([0, -1, 1]);
+      const ys = left.map((p) => p.y).sort((a, b) => a - b);
+      expect(ys[1]! - ys[0]!).toBeGreaterThanOrEqual(48);
+    }
+    const tooMany = layoutMap(model({ people: 2, agents: 4, ports: 8 }), sized(808));
+    const drawn = tooMany.nodes.filter((n) => n.kind === "port");
     expect(drawn).toHaveLength(6);
     expect(drawn.at(-1)).toMatchObject({ id: "ports:more", name: "+3 more" });
-    expect(layoutMap(model({ people: 2, agents: 4 }), sized(808)).outerR).toBeNull();
+  });
+
+  it("centres the whole composition in its panel, with the same margin on every side", () => {
+    for (const width of WIDTHS) {
+      for (const counts of [
+        { people: 1, agents: 1 },
+        { people: 3, agents: 5, ports: 3, subs: 2 },
+        { people: 3, agents: 5, ports: 1 },
+        { people: 6, agents: 10, ports: 6, subs: 4 },
+        { people: 2, agents: 3, ports: 2 },
+      ]) {
+        const m = margins(layoutMap(model(counts), sized(width)));
+        const label = `${JSON.stringify(counts)} at ${width}px`;
+        expect(Math.abs(m.left - m.right), label).toBeLessThanOrEqual(1);
+        expect(Math.abs(m.top - m.bottom), label).toBeLessThanOrEqual(1);
+        // The margin grows with the panel, between 40 and 60 pixels above and below.
+        expect(m.top, label).toBeGreaterThanOrEqual(39.5);
+        expect(m.top, label).toBeLessThanOrEqual(60.5);
+        expect(m.left, label).toBeGreaterThanOrEqual(6);
+      }
+    }
+    // Ports on one side only: the composition moves over, so the margins still match.
+    const lopsided = layoutMap(model({ people: 3, agents: 5, ports: 1 }), sized(808));
+    expect(lopsided.centre.x).toBeGreaterThan(404);
+    // The panel is as tall as the composition needs: a crowded team's is taller.
+    expect(layoutMap(model({ people: 3, agents: 10, subs: 4 }), sized(808)).size.height).toBeGreaterThan(layoutMap(model({ people: 3, agents: 3 }), sized(808)).size.height);
   });
 });
 
@@ -413,17 +486,11 @@ describe("live map layout: routes", () => {
 });
 
 describe("live map layout: the card, the phone and the chat's shape", () => {
-  it("keeps the details card off the node it is about", () => {
-    const layout = layoutMap(model({ people: 3, agents: 6 }), sized(808));
-    expect(cardCorner(layout, null)).toBe("left");
-    expect(cardCorner(layout, "person:0")).toBe("left");
-    expect(cardCorner(layout, "agent:0")).toBe("right");
-    expect(cardCorner(layout, "agent:5")).toBe("left");
-  });
-
-  it("says when the legend fits in the corner", () => {
+  it("says when the key fits in the lower-left corner without covering anything", () => {
     expect(legendFits(layoutMap(model({ people: 2, agents: 2 }), sized(808)))).toBe(true);
+    expect(legendFits(layoutMap(model({ people: 3, agents: 5, ports: 3 }), sized(808)))).toBe(true);
     expect(legendFits(layoutMap(model({ people: 2, agents: 3 }), sized(808)), { width: 400, height: 300 })).toBe(false);
+    expect(KEY_SIZE).toEqual({ width: 224, height: 66 });
   });
 
   it("has no map under 640px, and a height that follows the width", () => {
@@ -726,6 +793,14 @@ describe("live map rules: the feed", () => {
     expect(eventHref(event({ id: "c", threadId: "thread-@paid-ads", runId: "r2" }), company, NODES)).toBe("/chat?chat=thread-%40paid-ads&focus=r2");
     expect(eventHref(event({ id: "d", kind: "change", from: "person:sam", to: "agent:@mailer" }), company, NODES)).toBe("/chat?chat=thread-@mailer");
     expect(eventHref(event({ id: "e", kind: "change", from: "person:sam", to: "connection:Gmail" }), company, NODES)).toBeNull();
+  });
+
+  it("shows a time once for rows in the same minute", () => {
+    const at = (iso: string) => ({ event: event({ id: iso, at: iso }), count: 1 });
+    const rows = [at("2026-11-12T15:41:50.000Z"), at("2026-11-12T15:41:20.000Z"), at("2026-11-12T15:41:02.000Z"), at("2026-11-12T15:40:59.000Z"), at("2026-11-12T15:40:10.000Z"), at("2026-11-12T15:41:00.000Z")];
+    // The first of each run carries the time; a later row in an earlier minute, then the same minute again, each start a run.
+    expect(rowTimes(rows, "UTC")).toEqual(["3:41 pm", "", "", "3:40 pm", "", "3:41 pm"]);
+    expect(rowTimes([], "UTC")).toEqual([]);
   });
 
   it("writes a time as a short clock", () => {

@@ -379,6 +379,15 @@ export function clockTime(at: string, timeZone?: string): string {
 }
 
 /**
+ * The time each row shows: its clock time, or nothing when the row above it
+ * happened in the same minute, so a burst of rows reads as sentences under one time.
+ */
+export function rowTimes(rows: FeedRow[], timeZone?: string): string[] {
+  const times = rows.map((row) => clockTime(row.event.at, timeZone));
+  return times.map((time, i) => (i > 0 && time === times[i - 1] ? "" : time));
+}
+
+/**
  * Where a row leads: a pending card on Needs you, else the turn or card in its
  * chat, else the chat of the agent it is about.
  */

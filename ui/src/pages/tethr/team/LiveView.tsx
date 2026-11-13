@@ -7,8 +7,8 @@ import { StatusDot } from "@/components/tethr/primitives";
 import { Link, useNavigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { allPaused, beforeArrival, clockTime, eventHref, liveArrangement, liveChips, liveFigures, mapAlt, namesOf, statesOf, stripTicks, teamModel, type LiveChip } from "@/lib/tethr-live-events";
-import { cardCorner, layoutMap, legendFits, mapHeight, type MapLayout } from "@/lib/tethr-live-map";
-import { LiveCard, LiveKey } from "./live-card";
+import { layoutMap, legendFits, mapHeight, type MapLayout } from "@/lib/tethr-live-map";
+import { isOnMap, LiveDetails, LiveKey } from "./live-card";
 import { useDemoActivity, useDeviceFlag, useNow, usePlayback, useReducedMotion, useReplay, useWidth } from "./live-hooks";
 import { teamNodeView } from "./live-nodes";
 import { LiveFeed, LiveFigureRow } from "./LiveFeed";
@@ -19,6 +19,8 @@ import { LiveStrip } from "./LiveStrip";
 // when something really happens, with a feed that says in words what each
 // pulse was. Wide screens put the feed beside the map, narrower ones under it,
 // and a phone gets the figures, a row of chips and the feed with no map.
+// Selecting a node opens its details at the top of the feed's column (or under
+// the map when stacked): only the small key ever sits over the map.
 
 const REFRESH_MS = 3_000;
 const FEED_WIDTH = 320;
@@ -118,17 +120,9 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
   const names = useMemo(() => namesOf(nodes), [nodes]);
   const hrefOf = preview ? undefined : (event: ActivityEvent) => eventHref(event, companyId, nodes);
   const figures = liveFigures(nodes, states);
-  const feed = (
-    <LiveFeed
-      events={shown}
-      figures={figures}
-      names={names}
-      hrefOf={hrefOf}
-      onHover={layout ? setHovered : undefined}
-      className={cn("tethr-panel overflow-hidden", arrangement === "wide" && "h-full")}
-      empty={replay ? "Replaying the last hour…" : undefined}
-    />
-  );
+  // Someone selected, and still on the map: their details, beside the map or under it, never over it.
+  const picked = layout && selected && isOnMap(nodes, selected) ? selected : null;
+  const details = picked ? <LiveDetails nodes={nodes} selected={picked} now={now} preview={preview} reportOf={reportOf} onSelect={setSelected} onSettings={onSettings} onEditPerson={onEditPerson} /> : null;
   const notes = <LiveNotes companyId={companyId} nodes={nodes} preview={preview} />;
   // What the map is showing when it isn't simply now: said on the map itself, so nothing moves.
   const status = replay ? "Replaying the last hour. Esc returns to live." : stale !== null ? `Couldn't refresh. Showing ${stale ? clockTime(new Date(stale).toISOString()) : "the last update"}.` : null;
@@ -149,6 +143,20 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
     );
   }
 
+  const wide = arrangement === "wide";
+  const feed = (
+    <LiveFeed
+      events={shown}
+      figures={figures}
+      details={wide ? details : null}
+      names={names}
+      hrefOf={hrefOf}
+      onHover={setHovered}
+      scrolls={wide}
+      className={cn("tethr-panel overflow-hidden", wide && "h-full")}
+      empty={replay ? "Replaying the last hour…" : undefined}
+    />
+  );
   const stage = (
     <Stage
       layout={layout}
@@ -156,14 +164,9 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
       view={teamNodeView(nodes, states, now, !replay)}
       pulses={replay ? replay.pulses : live.pulses}
       highlight={hovered && hovered.from !== hovered.to ? { from: hovered.from, to: hovered.to } : null}
-      selected={selected}
+      selected={picked}
       onSelect={setSelected}
-      now={now}
       status={status}
-      preview={preview}
-      reportOf={reportOf}
-      onSettings={onSettings}
-      onEditPerson={onEditPerson}
     />
   );
   const strip = <LiveStrip ticks={stripTicks(activity.events, Date.parse(activity.now))} now={Date.parse(activity.now)} replaying={replay} onReplay={start} onLive={stop} />;
@@ -171,13 +174,13 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
   return (
     <div className="space-y-3">
       {notes}
-      {arrangement === "wide" ? (
+      {wide ? (
         <div className="grid items-stretch" style={{ gridTemplateColumns: `minmax(0, 1fr) ${FEED_WIDTH}px`, columnGap: GAP }}>
           <div className="min-w-0 space-y-3">
             {stage}
             {strip}
           </div>
-          {/* The feed is as tall as the map and its strip, and scrolls inside. */}
+          {/* The feed is as tall as the map and its strip, and its rows scroll inside. */}
           <div className="relative min-h-0">
             <div className="absolute inset-0">{feed}</div>
           </div>
@@ -186,6 +189,7 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
         <div className="space-y-3">
           {stage}
           {strip}
+          {details ? <div className="tethr-panel">{details}</div> : null}
           {feed}
         </div>
       )}
@@ -201,12 +205,7 @@ function Stage({
   highlight,
   selected,
   onSelect,
-  now,
   status,
-  preview,
-  reportOf,
-  onSettings,
-  onEditPerson,
 }: {
   layout: MapLayout;
   nodes: ActivityNodes;
@@ -215,20 +214,13 @@ function Stage({
   highlight: { from: string; to: string } | null;
   selected: string | null;
   onSelect: (id: string | null) => void;
-  now: number;
   /** A line in the map's corner: a replay running, a refresh that failed. */
   status: string | null;
-  preview: boolean;
-  reportOf?: (tag: string) => string | null;
-  onSettings: (tag: string) => void;
-  onEditPerson: (memberId: string) => void;
 }) {
   const [keyClosed, setKeyClosed] = useDeviceFlag(KEY_CLOSED);
   // The key opens only where it covers nothing; on a crowded map it waits behind its button.
   const [keyPeek, setKeyPeek] = useState(false);
-  const fits = legendFits(layout);
-  const keyOpen = keyPeek || (!keyClosed && fits);
-  const noAgents = nodes.agents.length === 0;
+  const keyOpen = keyPeek || (!keyClosed && legendFits(layout));
   return (
     <div className="tethr-panel relative overflow-hidden">
       <LiveMap layout={layout} view={view} pulses={pulses} highlight={highlight} selected={selected} onSelect={onSelect} contextFill={nodes.tethr.context?.fill ?? null} alt={mapAlt(nodes)}>
@@ -237,26 +229,22 @@ function Stage({
             {status}
           </p>
         ) : null}
-        {noAgents ? (
+        {nodes.agents.length === 0 ? (
           <p className="pointer-events-none absolute -translate-x-1/2 text-center text-[12px] tethr-text-3" style={{ left: layout.centre.x, top: layout.centre.y + layout.ringR * 0.55 }}>
             No agents yet
           </p>
         ) : null}
-        {selected ? (
-          <LiveCard nodes={nodes} selected={selected} corner={cardCorner(layout, selected)} now={now} preview={preview} reportOf={reportOf} onSelect={onSelect} onSettings={onSettings} onEditPerson={onEditPerson} />
-        ) : (
-          <LiveKey
-            open={keyOpen}
-            onOpen={() => {
-              setKeyPeek(true);
-              setKeyClosed(false);
-            }}
-            onClose={() => {
-              setKeyPeek(false);
-              setKeyClosed(true);
-            }}
-          />
-        )}
+        <LiveKey
+          open={keyOpen}
+          onOpen={() => {
+            setKeyPeek(true);
+            setKeyClosed(false);
+          }}
+          onClose={() => {
+            setKeyPeek(false);
+            setKeyClosed(true);
+          }}
+        />
       </LiveMap>
     </div>
   );

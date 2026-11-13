@@ -88,14 +88,25 @@ export function TethrCompany() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-10">
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0 space-y-1">
-          <h1 className="text-[19px] font-medium leading-tight tracking-[-0.015em]">How the team is organized</h1>
-          <p className="text-[13.5px] leading-snug text-muted-foreground">
-            tethr answers to your leadership and runs {working.length === 1 ? "one agent" : `${working.length} agents`}
-            {agents.some((a) => a.sandbox) ? ", with Sage learning skills for them" : ""}. Each agent answers to one person. Tap anyone to see what they do.
-          </p>
-        </div>
+      {/* The words give way before the controls do: the switch stays at the top right, and the line under the title wraps. */}
+      <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        {view === "live" ? (
+          <div className="min-w-0 flex-1 basis-80 space-y-1">
+            <h1 className="text-[19px] font-medium leading-tight tracking-[-0.015em]">What the team is doing now</h1>
+            <p className="max-w-[68ch] text-[13.5px] leading-snug text-muted-foreground">
+              tethr, your people and {working.length === 1 ? "one agent" : `${working.length} agents`}, live. A pulse is work moving: out when it starts, back when a report lands. Select anyone to
+              see what they're doing.
+            </p>
+          </div>
+        ) : (
+          <div className="min-w-0 flex-1 basis-80 space-y-1">
+            <h1 className="text-[19px] font-medium leading-tight tracking-[-0.015em]">How the team is organized</h1>
+            <p className="text-[13.5px] leading-snug text-muted-foreground">
+              tethr answers to your leadership and runs {working.length === 1 ? "one agent" : `${working.length} agents`}
+              {agents.some((a) => a.sandbox) ? ", with Sage learning skills for them" : ""}. Each agent answers to one person. Tap anyone to see what they do.
+            </p>
+          </div>
+        )}
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <TeamViewSwitch view={view} onChange={setView} />
           <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">

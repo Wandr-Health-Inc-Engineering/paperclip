@@ -481,6 +481,16 @@ UI for tethr on the team." Plan: `tasks/enhancement-2026-11-12.md`, Phase 30b.
   `chat/chat-map.tsx`; it is built in the browser from the turn's own steps, which the chat already has.
   Only how full the session is comes from the server (`?thread=`). What a chat runs on is read from a
   `run_meta` field when one exists and left out otherwise (model settings are built in a separate lane).
+- **30b.11 Only the key sits over the map.** A selected node's details first opened as a glass card in the
+  map's corner, and covered nodes. They open in the feed's column now (under the map when stacked), so
+  selecting someone never hides anyone else. The key stays in the lower-left, and gives way to a small
+  button where it would cover a label.
+- **30b.12 The composition is centred, and the panel is as tall as it needs.** The layout places everything,
+  then moves it so the margins match left and right and above and below, and answers with the height that
+  takes. Ports on one side only, or a crowded lower arc, no longer leave the map off-centre or cramped.
+- **30b.13 Ports are pills, sub-agents are nodes.** A connection carries its name inside a pill, so nothing
+  hangs beside it, and the pills on a side line up on one edge. A sub-agent has its own icon, dot and ring
+  at a smaller size, and says its name when pointed at or focused, instead of being an anonymous dot.
 
 ## Core changes (keep merge-safe)
 

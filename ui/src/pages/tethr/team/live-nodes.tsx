@@ -1,17 +1,17 @@
-import { MoreHorizontal, Plug } from "lucide-react";
+import { Plug } from "lucide-react";
 import { agentNodeId, connectionNodeId, personNodeId, TETHR_NODE, type ActivityNodes } from "@paperclipai/shared/tethr-activity";
 import { Nebula } from "@/components/tethr/Nebula";
-import { StatusDot, tethrIcon } from "@/components/tethr/primitives";
+import { tethrIcon } from "@/components/tethr/primitives";
 import { agentAria, agentLine, budgetLine, connectionAria, dotOf, personAria, tethrAria, tethrLine, type LiveStates } from "@/lib/tethr-live-events";
 import type { PlacedNode } from "@/lib/tethr-live-map";
 import type { NodeView } from "./LiveMap";
 
 // How each node on the Team page's live map is drawn: tethr as the nebula,
-// a person as their initials, an agent as its own icon, a sub-agent as a small
-// dot, a connection as a port.
+// a person as their initials, an agent as its own icon (a sub-agent the same,
+// smaller), a connection as a port with its name inside.
 
-/** An icon's size inside a node of radius `r`. */
-const glyphSize = (r: number) => Math.round(Math.min(18, r * 0.86));
+/** An icon's size inside a node of radius `r`: a little larger, in proportion, in a sub-agent's small one. */
+const glyphSize = (r: number) => Math.round(Math.min(18, r < 12 ? r * 1.15 : r * 0.86));
 /** Initials never go under 10px, however small the node. */
 const initialsSize = (r: number) => Math.max(10, Math.round(r * 0.55));
 
@@ -56,18 +56,19 @@ export function teamNodeView(nodes: ActivityNodes, states: LiveStates, now: numb
       const Icon = tethrIcon(agent.icon);
       return {
         look: sub ? "sub" : "agent",
-        face: sub ? dot ? <StatusDot tone={dot} /> : null : <Icon className="shrink-0" style={{ width: size, height: size }} />,
+        face: <Icon className="shrink-0" style={{ width: size, height: size }} />,
         dot,
         working,
         // While its pulse is still on the way (or in a replay) it reads as at rest: when it runs.
         sub: agent.paused ? "paused" : timed && state?.state === agent.state ? agentLine(agent, nodes, now) : node.sub,
-        aria: agentAria(agent, nodes, now),
+        // A sub-agent has no label on the map, so its name leads what is read aloud.
+        aria: sub ? `${agent.name}, ${agentAria(agent, nodes, now)}` : agentAria(agent, nodes, now),
         dim: agent.paused,
       };
     }
     const connection = connections.get(node.id);
-    if (connection) return { look: "port", face: <Plug className="h-[11px] w-[11px]" />, dot: null, working: false, sub: budgetLine(connection), aria: connectionAria(connection) };
-    if (node.kind === "port") return { look: "port", face: <MoreHorizontal className="h-3 w-3" />, dot: null, working: false, sub: null, aria: `${node.name} connections`, inert: true };
+    if (connection) return { look: "port", face: <Plug className="h-[11px] w-[11px] shrink-0" />, dot: null, working: false, sub: budgetLine(connection), aria: connectionAria(connection) };
+    if (node.kind === "port") return { look: "port", face: null, dot: null, working: false, sub: null, aria: `${node.name} connections`, inert: true };
     return UNKNOWN;
   };
 }

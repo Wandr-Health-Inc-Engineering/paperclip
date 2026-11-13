@@ -2308,13 +2308,15 @@ html.tethr-intro-hold .tethr-welcome * {
     stroke-width: 1;
   }
   .tethr-live-centre-track {
-    stroke: var(--live-line);
-    stroke-width: 1.5;
+    stroke: var(--live-line-faint);
+    stroke-width: 1;
   }
-  /* How full the chat's context is: an arc on the centre's ring, from the top. */
+  /* How full the chat's context is: a heavier arc over the centre's faint ring,
+     from 12 o'clock, clockwise. The two differ in weight as well as strength, so
+     the arc reads as a gauge in Night as it does in Day. */
   .tethr-live-centre-fill {
-    stroke: color-mix(in srgb, var(--foreground) 78%, transparent);
-    stroke-width: 1.5;
+    stroke: var(--foreground);
+    stroke-width: 2.5;
     stroke-linecap: round;
     transition: stroke-dasharray 700ms var(--tethr-ease);
   }
@@ -2430,17 +2432,61 @@ html.tethr-intro-hold .tethr-welcome * {
   .tethr-live-node[data-kind="tethr"][data-selected="true"] {
     box-shadow: 0 0 0 5px var(--live-line-faint);
   }
+  /* A connection is a port: a small pill with its icon and its name inside. */
   .tethr-live-node[data-kind="port"] {
-    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 5px;
+    padding: 0 9px;
     color: var(--muted-foreground);
   }
-  /* A sub-agent's dot and a port are small: each takes a click from a little further out. */
-  .tethr-live-node[data-kind="sub"]::after,
-  .tethr-live-node[data-kind="port"]::after {
+  .tethr-live-port-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 15px;
+    letter-spacing: -0.005em;
+    color: var(--foreground);
+  }
+  /* A sub-agent is a node at a smaller size: it takes a click from a little further out. */
+  .tethr-live-node[data-kind="sub"]::after {
     content: "";
     position: absolute;
-    inset: -6px;
+    inset: -4px;
     border-radius: inherit;
+  }
+  /* The node under the pointer or the keyboard sits over its neighbours, so its name isn't covered. */
+  .tethr-live-node:hover,
+  .tethr-live-node:focus-visible {
+    z-index: 3;
+  }
+  /* A sub-agent's name: shown while it is pointed at or focused, on its far side
+     from its lead (sub-agents sit under the lower arc, so that is below). */
+  .tethr-live-tip {
+    position: absolute;
+    top: calc(100% + 7px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 2px 7px;
+    border-radius: 6px;
+    background-color: var(--live-ground);
+    box-shadow: inset 0 0 0 1px var(--tethr-rim-strong);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 15px;
+    white-space: nowrap;
+    color: var(--foreground);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 140ms ease;
+  }
+  .tethr-live-node:hover > .tethr-live-tip,
+  .tethr-live-node:focus-visible > .tethr-live-tip {
+    opacity: 1;
   }
   /* A node's status dot, on its rim at the upper right, ringed so it reads over the lines. */
   .tethr-live-dot {
@@ -2455,10 +2501,9 @@ html.tethr-intro-hold .tethr-welcome * {
     background-color: var(--live-ground);
     pointer-events: none;
   }
-  .tethr-live-node[data-kind="sub"] > .tethr-live-dot,
-  .tethr-live-node[data-kind="port"] > .tethr-live-dot {
-    top: -5px;
-    right: -5px;
+  .tethr-live-node[data-kind="sub"] > .tethr-live-dot {
+    top: -4px;
+    right: -4px;
   }
   /* How many things wait on a person, beside their dot. */
   .tethr-live-count {
@@ -2520,23 +2565,37 @@ html.tethr-intro-hold .tethr-welcome * {
     pointer-events: none;
   }
 
-  /* The card in the map's lower corner: the key, or the selected node's details. */
-  .tethr-live-card {
+  /* The key in the map's lower-left corner. Nothing else floats over the map:
+     a selected node's details open beside it or under it. */
+  .tethr-live-key {
     position: absolute;
-    bottom: 12px;
+    left: 10px;
+    bottom: 10px;
     z-index: 2;
+  }
+  .tethr-live-details {
     animation: tethr-fix-open 260ms var(--tethr-ease) backwards;
-  }
-  .tethr-live-card[data-corner="left"] {
-    left: 12px;
-  }
-  .tethr-live-card[data-corner="right"] {
-    right: 12px;
   }
 
   /* The feed: a new row fades in. */
   .tethr-live-row {
     animation: tethr-live-row-in 360ms var(--tethr-ease) backwards;
+  }
+  /* Rows that scroll inside their panel fade out at the edge they continue past:
+     a mask, never a hard cut through a line. */
+  .tethr-live-rows {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    --live-fade-above: #000;
+    --live-fade-below: #000;
+    -webkit-mask-image: linear-gradient(to bottom, var(--live-fade-above) 0, #000 22px, #000 calc(100% - 22px), var(--live-fade-below) 100%);
+    mask-image: linear-gradient(to bottom, var(--live-fade-above) 0, #000 22px, #000 calc(100% - 22px), var(--live-fade-below) 100%);
+  }
+  .tethr-live-rows[data-above="true"] {
+    --live-fade-above: transparent;
+  }
+  .tethr-live-rows[data-below="true"] {
+    --live-fade-below: transparent;
   }
 
   /* The last hour: a hairline track with a tick per event. */
@@ -2643,12 +2702,13 @@ html.tethr-intro-hold .tethr-welcome * {
   .tethr-live-arc,
   .tethr-live-route,
   .tethr-live-row,
-  .tethr-live-card {
+  .tethr-live-details {
     animation: none;
   }
   .tethr-live-centre-fill,
   .tethr-live-strip-head,
-  .tethr-live-node {
+  .tethr-live-node,
+  .tethr-live-tip {
     transition: none;
   }
 }

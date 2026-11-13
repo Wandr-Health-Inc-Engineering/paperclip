@@ -897,7 +897,7 @@ Mark saw a Claude Code plugin, lot-map (a centre, a ring of stations, a pulse ou
 when it ends, a feed of the last events), and wanted the Team page to work like that. He had removed the
 growth-map galaxy the day before as "an overwhelming bunch of dots", so the bar is: calm, legible, nothing
 moves unless something is really happening, every pulse is explained in words. Plan:
-`tasks/enhancement-2026-11-12.md` "Phase 30b"; DECISIONS 30b.1-30b.10. No migration. No code is lot-map's
+`tasks/enhancement-2026-11-12.md` "Phase 30b"; DECISIONS 30b.1-30b.13. No migration. No code is lot-map's
 (the classifier's header credits the idea: alexeyw/lot-map, MIT).
 - **The classifier** (`packages/shared/src/tethr-activity.ts`, imported as `@paperclipai/shared/tethr-activity`;
   server wrapper `server/src/tethr/activity/classify.ts classifyHop`): one tool step → a station (`you`,
@@ -934,31 +934,51 @@ moves unless something is really happening, every pulse is explained in words. P
     (agents 403). `thread` adds one chat's own context figures. The page polls every 3 seconds: tethr has no
     hook into core's live-events socket, and its event types are a fixed list in core.
 - **The Team page has two views** (`team/view-switch.tsx`, top right): **Live** (default on a wide screen) and
-  **Chart** (the org chart, unchanged). The choice is per device (`tethr.team.view`).
+  **Chart** (the org chart, unchanged). The choice is per device (`tethr.team.view`). The page's title and
+  line say which one is on: "What the team is doing now" (a pulse is work moving) or "How the team is
+  organized".
 - **The map's layout is pure** (`ui/src/lib/tethr-live-map.ts layoutMap(model, size, shape)`), in pixels of its
-  panel (one unit is one pixel, so no text is ever scaled under 10px): tethr at the centre inside a ring that
-  fills with the main chat's context; people on the upper arc of one orbit, agents (leads and solo, the learner
-  last) on the lower, evenly spaced and mirrored; a lead's sub-agents as small satellites on its far side (four
-  at most, fewer on a crowded ring, the rest "+n"); connections as ports on a second, fainter ring at the left
-  and right (three a side, then "+n more"), each label beside its port. Labels sit outward, anchored by side,
-  in boxes of a computed width: when an arc is crowded the sub-line drops first, then names shorten, then rows
-  stagger (with a faint leader). `routeBetween` gives a pulse's path: the spoke when one end is the centre,
-  else a gentle curve that bows around it. `TEAM_SHAPE` and `CHAT_SHAPE` are the two arrangements.
+  panel (one unit is one pixel, so no text is ever scaled under 10px): tethr at the centre inside a faint ring
+  with a heavier arc for how full the main chat is (from 12 o'clock, clockwise); people on the upper arc of
+  one orbit, agents (leads and solo, the learner last) on the lower, evenly spaced and mirrored.
+  - **Sub-agents are nodes too**, smaller (18px, 14px when four share a lead), on their lead's far side: an
+    icon, the same dot and working ring, a name on hover and focus and in what is read aloud, selectable. Four
+    at most, fewer on a crowded ring, the rest "+n".
+  - **Connections are ports:** a pill with its icon and name inside, docked on a second, fainter ring, its
+    "planned of approved" figures under it in mono. Left-side pills all end at the same x, right-side ones all
+    start at the same x (three a side, then "+n more"). A port's own point is where it docks, so a pulse
+    stops at its edge.
+  - Labels sit outward, anchored by side, in boxes of a computed width (`nameWidth` estimates per
+    character): when an arc is crowded the sub-line drops first, then names shorten, then rows stagger (with
+    a faint leader).
+  - **The composition is centred** (`centred`): the same margin left and right, the same above and below (40
+    to 60px with the width), and `layout.size.height` is the height that takes. The caller passes the height
+    it draws for (`mapHeight(width)`, which sets the orbit's radius) and uses the height it gets back.
+  - `routeBetween` gives a pulse's path: the spoke when one end is the centre, else a gentle curve that bows
+    around it. `TEAM_SHAPE` and `CHAT_SHAPE` are the two arrangements.
 - **The rules are pure too** (`ui/src/lib/tethr-live-events.ts`): each node's dot (`dotOf`: live, warn, bad,
   paused, none when idle), `pulseFor` (out when work starts, back when a report lands, to a person when
   something waits on them; a hold never moves; nothing travels to what isn't on the map), the playback queue
   (`takeIn` / `playNext`: what was there on arrival, a backlog after 25 seconds away or more than 14 waiting,
   show at once and are never replayed), `beforeArrival` (a node lights when its pulse lands), `applyEvent`
-  (states from events, for Replay and the preview), the feed's rows (a run of the same step is one row),
-  `eventHref`, the words for a screen reader, `liveArrangement` (under 640px: no map), `chatMap`.
+  (states from events, for Replay and the preview), the feed's rows (a run of the same step is one row;
+  `rowTimes`: the time shows once per minute), `eventHref`, the words for a screen reader, `liveArrangement`
+  (under 640px: no map), `chatMap`.
 - **Components** (`ui/src/pages/tethr/team/`): `LiveMap.tsx` (an SVG for lines, rings and pulses; buttons and
-  labels laid over it at the same coordinates), `LiveFeed.tsx` (three figures, then 16 rows; a live region;
-  hover or focus lights the row's two nodes and the path between them; a click opens the chat, the card on
-  Needs you, or the agent), `live-card.tsx` (the key, three lines, closable per device; a selected node's
-  details and actions; it moves to the other corner when it would cover its node, and the key waits behind a
-  button where it would cover anything), `LiveStrip.tsx` (the last 60 minutes, a tick per event, Replay),
-  `LiveView.tsx` (`TeamLive`: wide = feed beside the map, narrower = under it, phone = figures, chips, feed),
-  `live-hooks.ts` (playback, replay, the preview's frames), `live-nodes.tsx`. Styles `.tethr-live*`.
+  labels laid over it at the same coordinates), `LiveFeed.tsx` (three figures, a selected node's details, then
+  16 rows; a live region; hover or focus lights the row's two nodes and the path between them; a click opens
+  the chat, the card on Needs you, or the agent), `live-card.tsx` (`LiveKey`: three lines in the map's
+  lower-left corner, closable per device, behind a button where it would cover anything; `LiveDetails`: a
+  selected node's details and actions), `LiveStrip.tsx` (the last 60 minutes edge to edge with the map's
+  panel, a tick per event, Replay), `LiveView.tsx` (`TeamLive`: wide = feed beside the map, narrower = under
+  it, phone = figures, chips, feed), `live-hooks.ts` (playback, replay, the preview's frames),
+  `live-nodes.tsx`. Styles `.tethr-live*`.
+  - **Only the key ever sits over the map.** A selected node's details open at the top of the feed's column
+    (under the figures, with a Close button, the rows carrying on below) or, when stacked, in a panel under
+    the map and its strip. Nothing floats over a node at any size.
+  - **The feed never cuts a row.** Beside the map its rows scroll inside the panel: the list is as tall as
+    the whole rows that fit (`useWholeRows`), and it fades (a mask) at an edge only while rows continue past
+    it. Under the map every row shows.
 - **Motion:** a pulse is three dashed copies of its route (a dot, a short trail, a faint tail) animated with
   `stroke-dashoffset` over 820ms, then one ripple. A working node gets a brighter ring and a quarter arc
   turning. Nothing else moves. Colour only in the 6px status dots. `prefers-reduced-motion`: no pulses (CSS
@@ -972,11 +992,11 @@ moves unless something is really happening, every pulse is explained in words. P
   unless pinned (`tethr.chat.mapPinned`). TethrChat.tsx gained 21 lines; the rest is in the new file.
 - **Keep:** the activity payload stays names only (add a source → add its marker to the no-leak test); the map
   never animates on its own; a new event kind needs a `pulseFor` and an `applyEvent` decision; layout changes
-  must keep `tethr-live-map.test.ts`'s no-overlap sweep green (1-6 people, 1-10 agents, with sub-agents and
-  ports, 640-960px).
+  must keep `tethr-live-map.test.ts`'s no-overlap sweep and its even-margins check green (1-6 people, 1-10
+  agents, with sub-agents and ports, 640-960px); nothing but the key is drawn over the map.
 - Tests: server `tethr-activity.test.ts` (24: every station, label privacy, the feed end to end on embedded
-  Postgres, the no-leak assertion, the people-only route); UI `lib/tethr-live-map.test.ts` (51),
-  `team/LiveFeed.test.tsx` (7), `team/LiveMap.test.tsx` (4), `team/live-hooks.test.tsx` (4: playback, the
+  Postgres, the no-leak assertion, the people-only route); UI `lib/tethr-live-map.test.ts` (53),
+  `team/LiveFeed.test.tsx` (10), `team/LiveMap.test.tsx` (6), `team/live-hooks.test.tsx` (4: playback, the
   arrival rule, reduced motion, Replay), `team/view-switch.test.tsx` (3), `chat/chat-map.test.tsx` (5).
 
 ## Version number (2026-11-11)

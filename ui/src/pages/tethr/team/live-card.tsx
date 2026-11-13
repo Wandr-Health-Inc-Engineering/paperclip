@@ -9,13 +9,13 @@ import { nextRunShort } from "@/lib/tethr-cards";
 import { agentLine, dotOf, elapsedShort, money, statesOf } from "@/lib/tethr-live-events";
 import { KEY_SIZE } from "@/lib/tethr-live-map";
 
-// The card in the live map's lower corner (phase 30b). With nothing selected
-// it is the map's key, three lines; with a node selected it says what the Team
-// page's details say (who it answers to, when it runs, its last report, its
-// open tasks) and offers the same actions.
+// Beside the live map (phase 30b): the map's key, three lines in its lower-left
+// corner, and a selected node's details. The details say what the Team page's
+// chart says (who it answers to, when it runs, its last report, its open tasks)
+// and offer the same actions. They open in the feed's column, or under the map
+// when that is stacked: nothing but the key ever sits over the map.
 
-const CARD = "tethr-live-card tethr-glass w-[272px] p-4 text-[12.5px] leading-snug";
-const CLOSE = "tethr-btn tethr-btn-ghost tethr-touch-sized -mr-2 -mt-2 h-7 w-7 shrink-0 p-0 pointer-coarse:h-9 pointer-coarse:w-9";
+const CLOSE = "tethr-btn tethr-btn-glass tethr-touch-sized h-7 shrink-0 gap-1 px-2.5 text-[11.5px] pointer-coarse:h-9";
 
 /** A pulse, drawn still: a dot with its short trail, heading out or back. */
 function PulseGlyph({ back = false }: { back?: boolean }) {
@@ -32,7 +32,7 @@ function PulseGlyph({ back = false }: { back?: boolean }) {
 export function LiveKey({ open, onOpen, onClose }: { open: boolean; onOpen: () => void; onClose: () => void }) {
   if (!open) {
     return (
-      <button type="button" onClick={onOpen} aria-label="Show the map's key" title="What the map shows" className="tethr-live-card tethr-btn tethr-btn-ghost tethr-touch-sized h-7 w-7 p-0 tethr-text-3 pointer-coarse:h-9 pointer-coarse:w-9" data-corner="left">
+      <button type="button" onClick={onOpen} aria-label="Show the map's key" title="What the map shows" className="tethr-live-key tethr-btn tethr-btn-ghost tethr-touch-sized h-7 w-7 p-0 tethr-text-3 pointer-coarse:h-9 pointer-coarse:w-9">
         <HelpCircle className="h-3.5 w-3.5" />
       </button>
     );
@@ -48,8 +48,8 @@ export function LiveKey({ open, onOpen, onClose }: { open: boolean; onOpen: () =
     ],
   ];
   return (
-    <section aria-label="The map's key" className="tethr-live-card tethr-panel bg-[var(--live-ground)] px-3 py-2.5" data-corner="left" style={{ width: KEY_SIZE.width, height: KEY_SIZE.height }}>
-      <ul className="space-y-[5px] text-[11.5px] leading-[15px] text-muted-foreground">
+    <section aria-label="The map's key" className="tethr-live-key tethr-panel bg-[var(--live-ground)] px-3 py-[7px]" style={{ width: KEY_SIZE.width, height: KEY_SIZE.height }}>
+      <ul className="space-y-[3px] text-[11.5px] leading-[15px] text-muted-foreground">
         {lines.map(([glyph, words]) => (
           <li key={words} className="flex items-center gap-2">
             {glyph}
@@ -87,8 +87,9 @@ function CardHead({ tile, name, sub, tone, state, onClose }: { tile: ReactNode; 
           </p>
         ) : null}
       </div>
-      <button type="button" onClick={onClose} aria-label="Close" title="Close" className={CLOSE}>
-        <X className="h-3.5 w-3.5" />
+      <button type="button" onClick={onClose} aria-label="Close the details" title="Close (Esc)" className={CLOSE}>
+        <X className="h-3 w-3" />
+        Close
       </button>
     </div>
   );
@@ -96,11 +97,10 @@ function CardHead({ tile, name, sub, tone, state, onClose }: { tile: ReactNode; 
 
 const ACTION = "tethr-btn h-8 px-3.5 text-[12.5px]";
 
-export interface LiveCardProps {
+export interface LiveDetailsProps {
   nodes: ActivityNodes;
   /** The selected node's id. */
   selected: string;
-  corner: "left" | "right";
   now: number;
   /** The preview's people and agents are made up: nothing to open or change. */
   preview: boolean;
@@ -111,9 +111,9 @@ export interface LiveCardProps {
   onEditPerson: (memberId: string) => void;
 }
 
-/** What the selected node is, what it's doing, and where to go from here. */
-export function LiveCard(props: LiveCardProps) {
-  const { nodes, selected, corner } = props;
+/** What the selected node is, what it's doing, and where to go from here. Null when the node is gone. */
+export function LiveDetails(props: LiveDetailsProps) {
+  const { nodes, selected } = props;
   const agent = nodes.agents.find((a) => agentNodeId(a.tag) === selected);
   const person = nodes.people.find((p) => `person:${p.id}` === selected);
   const connection = nodes.connections.find((c) => `connection:${c.label}` === selected);
@@ -128,10 +128,15 @@ export function LiveCard(props: LiveCardProps) {
   ) : null;
   if (!body) return null;
   return (
-    <section aria-label="Details" className={CARD} data-corner={corner}>
+    <section aria-label="Details" className="tethr-live-details p-4 text-[12.5px] leading-snug">
       {body}
     </section>
   );
+}
+
+/** Whether a node id still names something on the map (it may have left since it was selected). */
+export function isOnMap(nodes: ActivityNodes, id: string): boolean {
+  return id === TETHR_NODE || nodes.agents.some((a) => agentNodeId(a.tag) === id) || nodes.people.some((p) => `person:${p.id}` === id) || nodes.connections.some((c) => `connection:${c.label}` === id);
 }
 
 function stateWords(agent: ActivityAgent, nodes: ActivityNodes, now: number): string {
@@ -142,7 +147,7 @@ function stateWords(agent: ActivityAgent, nodes: ActivityNodes, now: number): st
   return "Idle";
 }
 
-function AgentDetails({ agent, nodes, now, preview, reportOf, onSelect, onSettings }: LiveCardProps & { agent: ActivityAgent }) {
+function AgentDetails({ agent, nodes, now, preview, reportOf, onSelect, onSettings }: LiveDetailsProps & { agent: ActivityAgent }) {
   const Icon = tethrIcon(agent.icon);
   const owner = nodes.people.find((p) => p.id === agent.ownerId);
   const lead = agent.leadTag ? nodes.agents.find((a) => a.tag === agent.leadTag) : undefined;
@@ -193,7 +198,7 @@ function AgentDetails({ agent, nodes, now, preview, reportOf, onSelect, onSettin
   );
 }
 
-function PersonDetails({ person, nodes, preview, onSelect, onEditPerson }: LiveCardProps & { person: ActivityPerson }) {
+function PersonDetails({ person, nodes, preview, onSelect, onEditPerson }: LiveDetailsProps & { person: ActivityPerson }) {
   const theirs = nodes.agents.filter((a) => a.ownerId === person.id && !a.leadTag);
   return (
     <div className="space-y-3">
@@ -237,7 +242,7 @@ function PersonDetails({ person, nodes, preview, onSelect, onEditPerson }: LiveC
   );
 }
 
-function TethrDetails({ nodes, now, preview, onSelect }: LiveCardProps) {
+function TethrDetails({ nodes, now, preview, onSelect }: LiveDetailsProps) {
   const { running, since, context, runsOn } = nodes.tethr;
   const on = [runsOn?.model, runsOn?.effort].filter(Boolean).join(", ");
   return (
@@ -276,7 +281,7 @@ function TethrDetails({ nodes, now, preview, onSelect }: LiveCardProps) {
   );
 }
 
-function ConnectionDetails({ connection, nodes, preview, onSelect }: LiveCardProps & { connection: ActivityConnection }) {
+function ConnectionDetails({ connection, nodes, preview, onSelect }: LiveDetailsProps & { connection: ActivityConnection }) {
   const owner = connection.owner ? nodes.agents.find((a) => a.tag === connection.owner) : undefined;
   const used = connection.planned ?? connection.spent;
   return (

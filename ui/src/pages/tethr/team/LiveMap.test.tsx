@@ -78,7 +78,8 @@ describe("the live map", () => {
       "@paid-ads, working for 3 minutes, waiting on nobody",
       "@mailer, waiting for 1 minute, waiting on Sam Rivera",
       "@numbers, paused, waiting on nobody",
-      "@keywords, idle, waiting on nobody",
+      // A sub-agent has no label on the map: its name leads what is read aloud.
+      "keywords, @keywords, idle, waiting on nobody",
       "Google Ads, run by @paid-ads, $760 of $900 this month",
     ]);
     const svg = host.querySelector("svg")!;
@@ -86,7 +87,44 @@ describe("the live map", () => {
     expect(svg.getAttribute("aria-label")).toBe("The team as a map: tethr at the centre, 1 person, 4 agents, 1 connection. 1 working, 2 waiting on a person, 0 held.");
     // The words under each node are for the eye; the buttons carry them for a screen reader.
     expect([...host.querySelectorAll(".tethr-live-label")].every((l) => l.getAttribute("aria-hidden") === "true")).toBe(true);
-    expect([...host.querySelectorAll(".tethr-live-name")].map((n) => n.textContent)).toEqual(["tethr", "Sam Rivera", "paid-ads", "mailer", "numbers", "Google Ads"]);
+    expect([...host.querySelectorAll(".tethr-live-name")].map((n) => n.textContent)).toEqual(["tethr", "Sam Rivera", "paid-ads", "mailer", "numbers"]);
+  });
+
+  it("draws a connection as a pill with its name inside and its figures under it", () => {
+    render();
+    const port = button("Google Ads");
+    expect(port.getAttribute("data-kind")).toBe("port");
+    expect(port.querySelector(".tethr-live-port-name")!.textContent).toBe("Google Ads");
+    expect(port.querySelector("svg")).not.toBeNull();
+    const box = layout.nodes.find((n) => n.id === "connection:Google Ads")!.box!;
+    expect([port.style.left, port.style.top, port.style.width, port.style.height]).toEqual([`${box.x}px`, `${box.y}px`, `${box.w}px`, "24px"]);
+    // The figures are the only words outside the pill, under it.
+    const figures = [...host.querySelectorAll<HTMLElement>(".tethr-live-label")].find((l) => l.textContent === "$760 of $900")!;
+    expect(figures.querySelector(".tethr-live-name")).toBeNull();
+    expect(parseFloat(figures.style.top)).toBeGreaterThan(box.y + box.h);
+  });
+
+  it("draws a sub-agent as a small node of its own: its icon, its dot, its ring when it works, its name on hover and focus", () => {
+    const working = { ...NODES, agents: NODES.agents.map((a) => (a.tag === "@keywords" ? { ...a, state: "working" as const, since: new Date(NOW - 5_000).toISOString() } : a)) };
+    const onSelect = vi.fn();
+    act(() => {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      root.render(<LiveMap layout={layout} view={teamNodeView(working, statesOf(working), NOW, true)} pulses={[]} highlight={null} selected={null} onSelect={onSelect} contextFill={null} alt="" />);
+    });
+    const sub = button("keywords");
+    expect(sub.getAttribute("data-kind")).toBe("sub");
+    expect(sub.querySelector("svg")).not.toBeNull();
+    expect(sub.querySelector(".tethr-live-tip")!.textContent).toBe("keywords");
+    expect(sub.querySelector(".tethr-dot")!.className).toContain("tethr-dot-live");
+    // Both the lead and its sub-agent are working: a ring and an arc each.
+    expect(host.querySelectorAll(".tethr-live-arc")).toHaveLength(2);
+    // Selectable like any node.
+    act(() => sub.click());
+    expect(onSelect).toHaveBeenLastCalledWith("agent:@keywords");
+    // No gauge is drawn for a chat with no session yet.
+    expect(host.querySelector(".tethr-live-centre-fill")).toBeNull();
   });
 
   it("shows each state: a working ring, the dots, the count beside a person, a dimmed paused agent", () => {
@@ -99,7 +137,7 @@ describe("the live map", () => {
     expect(dotOf("@mailer")).toContain("tethr-dot-warn");
     expect(dotOf("Sam Rivera")).toContain("tethr-dot-warn");
     expect(dotOf("@numbers")).toContain("tethr-dot-paused");
-    expect(button("@keywords").querySelector(".tethr-dot")).toBeNull();
+    expect(button("keywords").querySelector(".tethr-dot")).toBeNull();
     expect(button("Sam Rivera").querySelector(".tethr-live-count")!.textContent).toBe("2");
     expect(button("@numbers").getAttribute("data-dim")).toBe("true");
     // Its quiet line: how long it has worked, whom it needs, when it runs.
