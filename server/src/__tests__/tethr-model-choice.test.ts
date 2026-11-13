@@ -182,6 +182,8 @@ describe("what a run would cost at API rates", () => {
     applyStreamLine(turn, line({ type: "system", subtype: "init", session_id: "s1", model: "claude-haiku-5-5" }), ctx);
     // Two model calls: each start carries its prompt, each end its output.
     applyStreamLine(turn, line({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 10, cache_creation_input_tokens: 400, cache_read_input_tokens: 2000, output_tokens: 1 } } } }), ctx);
+    applyStreamLine(turn, line({ type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 20 } } }), ctx);
+    // A call's output count is a running total: a second report for the same call adds only the difference.
     applyStreamLine(turn, line({ type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 50 } } }), ctx);
     applyStreamLine(turn, line({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 5, cache_creation_input_tokens: 60, cache_read_input_tokens: 2400 } } } }), ctx);
     applyStreamLine(turn, line({ type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 30 } } }), ctx);

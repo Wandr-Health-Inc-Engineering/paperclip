@@ -30,6 +30,8 @@ export interface TurnState {
   streamedUsage: TethrRunTokens;
   /** The largest prompt of any model call this turn (some models cost more on long prompts). */
   largestPromptTokens: number;
+  /** Internal: output tokens already counted for the model call that is streaming now. */
+  callOutputCounted: number;
   /** Internal: did the current assistant message stream deltas? */
   deltaInMessage: boolean;
   /** Internal: a new message started after some text, so add a paragraph break. */
@@ -49,6 +51,7 @@ export function newTurnState(): TurnState {
     usage: null,
     streamedUsage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
     largestPromptTokens: 0,
+    callOutputCounted: 0,
     deltaInMessage: false,
     pendingBreak: false,
   };
@@ -135,12 +138,16 @@ export function applyStreamLine(state: TurnState, line: string, ctx: EventContex
           state.streamedUsage.cacheWrite += started.cacheWrite;
           state.streamedUsage.cacheRead += started.cacheRead;
         }
+        state.callOutputCounted = 0;
         state.deltaInMessage = false;
         if (state.text) state.pendingBreak = true;
         return false;
       }
       if (event.type === "message_delta") {
-        state.streamedUsage.output += tokensOf(event.usage)?.output ?? 0;
+        // A call's output count is a running total: add only what's new since the last one.
+        const soFar = tokensOf(event.usage)?.output ?? 0;
+        state.streamedUsage.output += Math.max(0, soFar - state.callOutputCounted);
+        state.callOutputCounted = Math.max(state.callOutputCounted, soFar);
         return false;
       }
       const delta = (event.delta ?? {}) as Record<string, unknown>;

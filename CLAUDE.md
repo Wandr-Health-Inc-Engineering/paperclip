@@ -736,6 +736,79 @@ Integrations) edits the instance `.env` (`resolvePaperclipEnvPath()`, i.e.
 - Tests: `tethr-env.test.ts` (7). Verified live: added and removed a dummy key, and the real .env
   came back byte-identical.
 
+## Model and effort everywhere, and a cost meter (phase 29.1, 2026-11-12)
+
+Mark ran out of usage on one Claude login: every turn (main chat, side chats, every agent, scheduled runs,
+the Slack idea check, Sage's rooms) ran on one setting, Sonnet at the default effort. Now each turn asks one
+place what to run on, a person can choose per chat, per agent and per kind of work, and every run records
+what it used. Claude only: no other engines, no logins, no limit handling (phases 32 and 29.3). Plan:
+`tasks/phase-29.md` 29.1; DECISIONS E1-E9. Migration **0102** (`tethr_route_runs.run_meta`, nullable jsonb).
+- **One place decides** (`server/src/tethr/assistant/model-choice.ts`): `resolveModelChoice` returns
+  `{ model, effort, why }`. Effort is `auto` (nothing is sent: the model's own default) or
+  `low | medium | high | xhigh | max`. Each part (the model, the effort) takes the first setting that names
+  it: the chat's own pick → the agent's own setting, else its lead's → the row for this kind of work → the
+  chat default. `why` says which setting won for each part. **Nothing else reads the model setting**
+  (`adapter.ts` and `team-run.ts` ask `choiceForJob` / `choiceForTurn` for their run labels).
+- **Kinds of work** (`job`, `turnJob`): `chat`, `agents`, `scheduled`, `quick`, `study_plan`,
+  `study_research`, `study_apply`. A study step is `study_<room>` and a private turn is `quick` by how they
+  enter the runner (`sendStudyTurn`, `sendPrivate`); a caller names only `scheduled` (`rhythm.ts`,
+  `team-brain.ts`) through `SendInput.job`; every other turn in an agent's chat is `agents` (a person's
+  message there too, so the agent's session keeps one model), everything else is `chat`.
+- **The lists live in `packages/shared/src/tethr-models.ts`** (re-exported from `tethr.ts`): `TETHR_MODELS`
+  (haiku, sonnet, opus, fable, in tier order), `TETHR_EFFORTS`, `TETHR_MODEL_JOBS` + labels, the default rows,
+  `isTethrModelId` (letters, digits, dots, dashes, never a leading dash, an optional `[1m]`),
+  `tethrModelTier`, `tethrModelLabel`, `tethrChoiceWords` ("Sonnet · Auto"), `TethrRunMeta`. A person may
+  type any model id; tethr and leads pick from the list only.
+- **Settings** (`integrations.ts` `assistant`): `model`, `effort` (default `auto`) and `jobs` (a row per kind
+  of work, each part optional). Out of the box every kind follows the chat **except `quick`: Haiku, low
+  effort** (the one behaviour change for an existing install). A default row isn't written to the file; a
+  saved empty row (`quick: {}`, sent as `null`) means "same as chat". The chat has no row: it is the default.
+- **Per chat** (`chats.ts` `choices`, `getChoice` / `setChoice`): `GET|PUT
+  /tethr/:c/chats/:threadId/model-choice` (`routes/tethr-model.ts`; PUT is people only, null clears, an
+  agent's chat answers 409: its setting is the agent's).
+- **Sessions:** a saved session records its `model`. A turn on another model doesn't resume it
+  (`sessionFitsChoice`): it starts a fresh session with the recap, the same path as a changed instructions
+  fingerprint. **Effort never resets a session.** A session saved before this counts as made with the chat
+  default. Known cost: check-ins and the daily review run in the main chat, so a `scheduled` row on another
+  model than the chat's starts the main chat's session fresh each time (the row says so on Integrations).
+- **Agents:** `model` / `effort` on a team agent (`adapterConfig`, null = follow; a sub-agent may have its
+  own), in `TeamAgent`, `TeamPatch`, `TeamAgentSpec`, `PUT /team/:tag/settings` (a person: any id) and
+  `create_agent` / `update_agent` (listed names). **tethr's tier rule** (`aboveChatLimits`, `splitByLimits`):
+  at or below the chat's model tier and effort up to High applies at once; a heavier model or `xhigh`/`max`
+  is a `team_change` card with sensitivity **`spend`** (never auto-approved), and a new agent that asks for
+  one is a card even when new agents are Automatic. A model with no known tier counts as heavier. `GET /team`
+  and the settings sheet carry `modelChoice { own, now, follows }`; `team_list` prints "Thinks on: …".
+- **What a run ran on** (`assistant/run-meta.ts`): `run_meta = { model (asked), modelId (reported), effort,
+  job, tokens { input, cacheWrite, cacheRead, output }, apiUsd }`. The four counts come from tethr's own
+  parser (`events.ts`: the result event's usage, else the per-call sums of a stopped turn, else the adapter's
+  three counts); **core's adapter reports no cache writes, and no core file changed.**
+- **Prices** (`llm/pricing.ts`): per million tokens, input / 5-minute cache write / cache read / output:
+  Haiku 5.5 0.10 / 0.125 / 0.01 / 0.50 (a prompt over 100k: 0.50 / 0.625 / 0.05 / 2.50, decided by the turn's
+  largest prompt), Sonnet 5 2 / 2.50 / 0.20 / 10, Sonnet 5.5 2 / 2.50 / 0.10 / 10, Opus 5.5 4 / 5 / 0.20 / 20,
+  Fable 5.2 8 / 10 / 0.20 / 40. `apiCostUsd` returns **null for a model it doesn't know, never zero**; the
+  classic engine's `rateForModel` keeps its Sonnet-class fallback (its budget stops depend on it). The
+  `TETHR_PRICE_INPUT_PER_MTOK` / `TETHR_PRICE_OUTPUT_PER_MTOK` overrides still work (plus optional
+  `TETHR_PRICE_CACHE_WRITE_PER_MTOK` / `TETHR_PRICE_CACHE_READ_PER_MTOK`). `apiUsd` is tethr's own "would
+  cost" figure: **a subscription-billed turn still records 0 cents in core's cost events.**
+- **Cost meter:** `GET /tethr/:c/usage/cost?days=7` (people only; `assistant/usage-cost.ts`): totals and
+  breakdowns by agent, by kind of work and by model, with the turns on an unpriced model counted apart.
+- **UI:** a quiet chip in the composer's hint row (`chat/model-chip.tsx`, "Sonnet · Auto") opens a glass
+  popover above the composer (full width on phones): model, effort with a one-line hint, "applies to this chat
+  from your next message", Reset; in an agent's chat it edits the agent's setting. Radio groups follow the
+  arrow keys, Escape gives the chip the focus back. A finished turn's steps line ends "· Sonnet · High · 42s".
+  Integrations: "model and effort" (`settings/ThinkingCard.tsx`: the default, then "Where tethr thinks", a row
+  per kind of work) and "what this would cost" (`settings/CostCard.tsx`). The agent settings sheet has a
+  "model and effort" section by Limits. Shared controls `components/tethr/ModelEffort.tsx`; wording
+  `lib/tethr-model-choice.ts`.
+- **Not done here:** the spike (does `--resume` on another model keep the conversation) needs real Claude,
+  which a build never runs; until it's run a model change always starts fresh. The phase 30 change feed
+  wasn't in this branch, so model and effort changes aren't recorded in it yet.
+- Tests: `tethr-model-choice.test.ts` (20: the order, sanitizing, `[1m]`, prices, the stream's four counts,
+  the fake Claude's model and effort for a person's turn, an agent's task, a scheduled run, a private turn
+  and each of Sage's rooms, fresh session on a model change and resume on an effort change, lead then own,
+  the tier rule at once or a card, people-only routes, `run_meta`, the cost breakdown), UI
+  `lib/tethr-model-choice.test.ts` (11), `chat/model-chip.test.tsx` (6).
+
 ## The sidebar, regrouped; the growth map is the Skills page (2026-11-11)
 
 Mark, after a review of the sidebar (23 rows, three things called "Company", agents below the fold): "you

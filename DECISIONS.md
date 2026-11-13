@@ -390,6 +390,49 @@ M9. **The agent-reachable routes are people-only, not admin-only.** Roles arrive
     deletes, and the notes about a message are added to its turn. Hermes still holds past conversations and skills.
     Hermes Holographic was not used: a community plugin made for Hermes agent turns, which tethr never runs.
 
+## Phase 29.1 decisions (model, effort and a cost meter, 2026-11-12)
+
+Numbered E1 to E9 so they can't collide with the other work built at the same time.
+
+E1. **The model and the effort are decided apart.** Each takes the first setting that names it (chat,
+    agent, lead, row, default), so an agent with only its own effort still follows its lead's model.
+    `why` names the source of each part. Deciding them as one unit would make "Low effort for this chat"
+    silently pin the model too.
+E2. **An agent's chat has no pick of its own.** Every turn in an agent's thread is the agent's work (job
+    `agents`), a person's message included, and the per-chat route answers 409 there; the chip edits the
+    agent's setting. Two settings for one thread would flip its model between a task and a message, and
+    every flip starts its session over.
+E3. **A model change starts a fresh session; effort never does.** As planned: the saved session records
+    its model and is resumed only on a match, else the turn takes the recap path. A session saved before
+    this counts as made with the chat default, so nothing resets on upgrade. The cost is real where two
+    kinds of work share a thread: check-ins and the daily review run in the main chat, so a `scheduled`
+    row on another model starts the main chat's session fresh each time. The row says so; the default is
+    "same as chat". The spike that could relax this (does `--resume` keep the conversation on another
+    model) needs real Claude and wasn't run.
+E4. **A private turn is `quick` and a study step is `study_<room>` by where they enter the runner**, not
+    by what the caller says, so neither can be mislabelled into a heavier row. Callers name only
+    `scheduled`. (The brief listed `watch.ts` and `learn/study.ts` as callers that name their job; their
+    entry points do it for them and those files are unchanged.)
+E5. **A heavier model is a `spend` card, part by part.** With `update_agent`, the part within the limits
+    (at or below the chat's tier, effort up to High) applies at once and the heavier part goes on a
+    `team_change` card with sensitivity `spend`: it uses up the shared limit faster, and `spend` is
+    structurally outside auto-approve where `org` is not. A model whose tier tethr can't tell counts as
+    heavier. A new agent asking for one is a card even under Automatic (sensitivity `org`, like a proposal
+    with a tool on Automatic).
+E6. **`run_meta` keeps both the model asked for and the one reported.** The turn line shows what was
+    chosen ("Sonnet"); the price and the by-model breakdown use the full id the run reported
+    ("claude-sonnet-5"), so the meter stays right when a short name starts pointing at a newer model.
+E7. **Two answers for an unknown model.** The cost meter says "no price" (null) and counts those turns
+    apart; the classic engine's `rateForModel` still returns a Sonnet-class rate, because its budget hard
+    stops need a number. Its existing tests are unchanged. Sonnet 5 on the classic engine now prices at
+    2 / 10 instead of 3 / 15 (the current price).
+E8. **Haiku's long-prompt price is decided per turn, by its largest prompt.** A turn's totals aren't
+    split by call, so a turn with any prompt over 100k tokens is priced at the higher rate throughout: an
+    upper bound, on the one model where it applies.
+E9. **The quick-check default is a default row, not saved data.** `quick: Haiku, low` lives in
+    `TETHR_DEFAULT_JOB_CHOICES`; a saved empty row means "same as chat". So the default can change later
+    without rewriting anyone's file, and "same as chat" is still expressible.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.

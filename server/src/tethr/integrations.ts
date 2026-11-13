@@ -269,7 +269,8 @@ function sanitizeJobChoices(raw: unknown): JobChoices {
   const jobs: JobChoices = {};
   if (!raw || typeof raw !== "object") return jobs;
   for (const job of TETHR_MODEL_JOBS) {
-    if (job in (raw as object)) jobs[job] = sanitizeJobChoice((raw as Record<string, unknown>)[job]);
+    // The chat has no row: its setting is the default itself.
+    if (job !== "chat" && job in (raw as object)) jobs[job] = sanitizeJobChoice((raw as Record<string, unknown>)[job]);
   }
   return jobs;
 }

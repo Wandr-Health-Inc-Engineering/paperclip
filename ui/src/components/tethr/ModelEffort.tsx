@@ -22,13 +22,11 @@ export function OptionRow({
   value,
   options,
   onChange,
-  disabled,
 }: {
   label: string;
   value: string;
   options: Option[];
   onChange: (value: string) => void;
-  disabled?: boolean;
 }) {
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const chosen = options.findIndex((o) => o.value === value);
@@ -54,12 +52,11 @@ export function OptionRow({
             role="radio"
             aria-checked={selected}
             tabIndex={selected || (chosen < 0 && i === 0) ? 0 : -1}
-            disabled={disabled}
             title={o.title}
             onClick={() => !selected && onChange(o.value)}
             onKeyDown={(e) => onKey(e, i)}
             className={cn(
-              "tethr-touch-sized h-8 rounded-full px-3 text-[12.5px] transition-colors disabled:opacity-40 pointer-coarse:h-9",
+              "tethr-touch-sized h-8 rounded-full px-3 text-[12.5px] transition-colors pointer-coarse:h-9",
               selected ? "bg-foreground text-background" : cn("text-muted-foreground hover:text-foreground", CHIP_SURFACE, CHIP_HOVER),
             )}
           >
@@ -80,13 +77,11 @@ export function ModelEffortFields({
   effort,
   onChange,
   follow,
-  disabled,
 }: {
   model: string | null;
   effort: TethrEffort | null;
   onChange: (change: { model?: string | null; effort?: TethrEffort | null }) => void;
   follow?: string;
-  disabled?: boolean;
 }) {
   const followOption: Option[] = follow ? [{ value: FOLLOW, label: follow }] : [];
   return (
@@ -98,9 +93,8 @@ export function ModelEffortFields({
           value={model ?? FOLLOW}
           options={[...followOption, ...modelOptions(model).map((m) => ({ value: m.id, label: m.label, title: m.hint }))]}
           onChange={(v) => onChange({ model: v === FOLLOW ? null : v })}
-          disabled={disabled}
         />
-        <TypedModel onUse={(id) => onChange({ model: id })} disabled={disabled} />
+        <TypedModel onUse={(id) => onChange({ model: id })} />
       </div>
       <div className="space-y-1.5">
         <p className="tethr-eyebrow">Effort</p>
@@ -109,7 +103,6 @@ export function ModelEffortFields({
           value={effort ?? FOLLOW}
           options={[...followOption, ...TETHR_EFFORTS.map((e) => ({ value: e as string, label: TETHR_EFFORT_LABELS[e] }))]}
           onChange={(v) => onChange({ effort: v === FOLLOW ? null : (v as TethrEffort) })}
-          disabled={disabled}
         />
         {effort ? <p className="text-[12px] leading-snug text-muted-foreground">{effortHint(effort)}</p> : null}
       </div>
@@ -118,13 +111,13 @@ export function ModelEffortFields({
 }
 
 /** A model that isn't on the list: type its id. Folded away until asked for. */
-function TypedModel({ onUse, disabled }: { onUse: (id: string) => void; disabled?: boolean }) {
+function TypedModel({ onUse }: { onUse: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)} disabled={disabled} className="text-[11.5px] tethr-text-3 underline-offset-2 transition-colors hover:text-foreground hover:underline">
+      <button type="button" onClick={() => setOpen(true)} className="text-[11.5px] tethr-text-3 underline-offset-2 transition-colors hover:text-foreground hover:underline">
         Another model
       </button>
     );
@@ -157,7 +150,7 @@ function TypedModel({ onUse, disabled }: { onUse: (id: string) => void; disabled
           autoCorrect="off"
           className="tethr-inset h-8 min-w-0 flex-1 rounded-[10px] px-2.5 font-mono text-[12px] outline-none placeholder:text-[var(--tethr-text-3)]"
         />
-        <button type="button" onClick={use} disabled={disabled} className="tethr-btn tethr-btn-glass h-8 px-3 text-[12px]">
+        <button type="button" onClick={use} className="tethr-btn tethr-btn-glass h-8 px-3 text-[12px]">
           Use
         </button>
       </div>

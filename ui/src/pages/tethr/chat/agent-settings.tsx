@@ -363,7 +363,6 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                     effort={data.modelChoice.own.effort}
                     follow={`Same as ${data.settingsFrom ?? "tethr"}`}
                     onChange={(change) => save.mutate(change)}
-                    disabled={save.isPending}
                   />
                   <p className="text-[11.5px] leading-snug tethr-text-3">
                     Applies from its next turn. A different model starts its conversation fresh, with a recap. A lighter model and lower effort make your limit last longer.

@@ -83,7 +83,7 @@ export function ModelChip({ companyId, threadId }: { companyId: string; threadId
           aria-label="Model and effort"
           className="tethr-glass tethr-fix-panel absolute bottom-full left-0 right-0 z-30 mb-2 max-h-[min(30rem,calc(100dvh-11rem))] space-y-3 overflow-y-auto rounded-[14px] p-3.5 text-left sm:left-[50px] sm:right-auto sm:w-[23rem]"
         >
-          <ModelEffortFields model={choice.model} effort={choice.effort} onChange={(change) => save.mutate(change)} disabled={save.isPending} />
+          <ModelEffortFields model={choice.model} effort={choice.effort} onChange={(change) => save.mutate(change)} />
           <p className="text-[12px] leading-snug text-muted-foreground">
             {agentTag ? `Applies to ${agentTag} from its next turn.` : "Applies to this chat from your next message."} A different model starts the conversation fresh, with a recap of what was
             said.
