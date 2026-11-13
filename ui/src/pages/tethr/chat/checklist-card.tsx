@@ -5,7 +5,8 @@ import { formatRelative } from "@/components/tethr/primitives";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrChecklist } from "@/api/tethr";
 import { checklistProgress, checklistQuestionText } from "@/lib/tethr-cards";
 import { cn } from "@/lib/utils";
-import { CommentBox } from "./decision-cards";
+import { waitingOnLine } from "@/lib/tethr-rights";
+import { CommentBox, WaitingOn } from "./decision-cards";
 
 // A checklist tethr or an agent hands the person for something only they can do
 // outside tethr (Mark, 2026-11-10: "develop a way to help me get it set up like a
@@ -111,12 +112,14 @@ export function ChecklistCard({ checklist, companyId, from }: { checklist: Tethr
 
   if (checklist.status !== "open") return <ClosedChecklist checklist={checklist} />;
   const allTicked = progress.done === progress.total;
+  // Someone else's to do (phase 31): the steps show, the ticks are theirs.
+  const waiting = waitingOnLine(checklist);
   return (
     <div className={CARD}>
       <span className="tethr-eyebrow inline-flex items-center gap-1.5">
         <ListChecks className="h-3 w-3" />
         {/* Away from its chat (Needs you) the group already says "For you to do": say where it's from instead. */}
-        {[from ? null : "For you to do", checklist.agentTag ? `from ${who}` : null, from].filter(Boolean).join(" · ")}
+        {[from || waiting ? null : "For you to do", checklist.agentTag ? `from ${who}` : null, from].filter(Boolean).join(" · ") || "A checklist"}
       </span>
       <div className="space-y-1">
         <p className="text-[14.5px] font-medium leading-snug [overflow-wrap:anywhere]">{checklist.title}</p>
@@ -140,7 +143,7 @@ export function ChecklistCard({ checklist, companyId, from }: { checklist: Tethr
                 role="checkbox"
                 aria-checked={step.done}
                 aria-label={`Step ${i + 1}: ${step.do}`}
-                disabled={tick.isPending && tick.variables?.stepId === step.id}
+                disabled={!!waiting || (tick.isPending && tick.variables?.stepId === step.id)}
                 onClick={() => tick.mutate({ stepId: step.id, done: !step.done })}
                 className={cn(
                   "tethr-touch-sized mt-px grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full transition-colors pointer-coarse:h-7 pointer-coarse:w-7",
@@ -189,7 +192,8 @@ export function ChecklistCard({ checklist, companyId, from }: { checklist: Tethr
           onCancel={() => setAsking(false)}
         />
       ) : null}
-      {!asking && !confirmPutAway && !allTicked ? (
+      {waiting ? <WaitingOn line={waiting} /> : null}
+      {!waiting && !asking && !confirmPutAway && !allTicked ? (
         <div className="-ml-1 flex flex-wrap items-center gap-1.5">
           <button type="button" onClick={() => setAsking(true)} className={GHOST}>
             <CornerUpLeft className="h-3.5 w-3.5" />

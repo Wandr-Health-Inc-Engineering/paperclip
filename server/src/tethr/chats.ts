@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolvePaperclipInstanceRoot } from "../home-paths.js";
+import type { TethrJobChoice } from "@paperclipai/shared";
 import { serialize, writeAtomic } from "./atomic.js";
 
 // Chat-first Console (phase 17, Mark's model): one ongoing MAIN chat with
@@ -33,6 +34,10 @@ export interface ChatSession {
   contextTokens: number;
   /** The persona + skill it was made with (persona.ts instructionsFingerprint). */
   instructions?: string;
+  /** Phase 29.1: the model it was made with. A turn on another model starts a
+   * fresh session (assistant/model-choice.ts sessionFitsChoice). Missing on
+   * sessions saved before this. */
+  model?: string;
 }
 
 interface CompanyChats {
@@ -50,6 +55,8 @@ interface CompanyChats {
   /** Phase 26.1: which chat a Slack conversation drives, by its Slack source key
    * ("slack:im:D…" for a DM, "slack:C…:<thread ts>" for a channel thread). */
   slackLinks?: Record<string, string>;
+  /** Phase 29.1: the model and effort a person picked for one chat (by thread id). */
+  choices?: Record<string, TethrJobChoice>;
   /** Cards a person dismissed from the chat (run ids, newest last, at most
    * DISMISSED_KEPT). Kept here, not in the browser, so a card dismissed on the
    * computer is gone on the phone too. */
@@ -197,6 +204,25 @@ export function takeNotes(companyId: string, threadId: string): Promise<string[]
   });
 }
 
+// ---- Phase 29.1: a chat's own model and effort --------------------------------
+
+/** The model and effort a person picked for this chat, or null when it follows the settings. */
+export function getChoice(companyId: string, threadId: string): TethrJobChoice | null {
+  return readFile()[companyId]?.choices?.[threadId] ?? null;
+}
+
+/** Set this chat's own model and effort; null (or an empty pick) goes back to following the settings. */
+export function setChoice(companyId: string, threadId: string, choice: TethrJobChoice | null): Promise<void> {
+  return mutate((data) => {
+    const c = data[companyId] ?? { sideChats: [] };
+    const { [threadId]: before, ...rest } = c.choices ?? {};
+    const keep = choice && (choice.model !== undefined || choice.effort !== undefined);
+    if (!keep && !before) return { value: undefined, changed: false };
+    data[companyId] = { ...c, choices: keep ? { ...rest, [threadId]: choice } : rest };
+    return { value: undefined, changed: true };
+  });
+}
+
 /** The chat a Slack conversation drives, if it has one (phase 26.1). */
 export function slackLinkedThread(companyId: string, sourceKey: string): string | null {
   return readFile()[companyId]?.slackLinks?.[sourceKey] ?? null;
@@ -297,6 +323,9 @@ export function moveThreadState(companyId: string, from: string, to: string): Pr
     const notes = { ...(c.notes ?? {}) };
     const tainted = { ...(c.tainted ?? {}) };
     const restarted = { ...(c.restartedAt ?? {}) };
+    const choices = { ...(c.choices ?? {}) };
+    if (choices[from] && !choices[to]) choices[to] = choices[from];
+    delete choices[from];
     if (sessions[from] && !sessions[to]) sessions[to] = sessions[from];
     if (notes[from]?.length) notes[to] = [...(notes[to] ?? []), ...notes[from]];
     if (tainted[from] && !tainted[to]) tainted[to] = tainted[from];
@@ -305,7 +334,7 @@ export function moveThreadState(companyId: string, from: string, to: string): Pr
     delete notes[from];
     delete tainted[from];
     delete restarted[from];
-    data[companyId] = { ...c, sideChats: c.sideChats.filter((s) => s.threadId !== from), sessions, notes, tainted, restartedAt: restarted };
+    data[companyId] = { ...c, sideChats: c.sideChats.filter((s) => s.threadId !== from), sessions, notes, tainted, restartedAt: restarted, choices };
     return { value: undefined, changed: true };
   });
 }

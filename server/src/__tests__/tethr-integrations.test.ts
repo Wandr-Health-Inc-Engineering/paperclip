@@ -32,7 +32,9 @@ describe("tethr integrations config", () => {
     expect(modeFor(cfg, "Gmail")).toBe("ask");
     expect(modeFor(cfg, "Mercury")).toBe("off");
     expect(modeFor(cfg, "Canva")).toBe("off");
-    expect(cfg.assistant).toEqual({ engine: "session", model: "sonnet" });
+    // Phase 29.1: effort follows the model's default, and every kind of work follows the chat
+    // except quick checks (Haiku, low effort).
+    expect(cfg.assistant).toEqual({ engine: "session", model: "sonnet", effort: "auto", jobs: { quick: { model: "haiku", effort: "low" } } });
     expect(cfg.internalAddresses).toEqual(["travelwithwandr.com"]);
   });
 

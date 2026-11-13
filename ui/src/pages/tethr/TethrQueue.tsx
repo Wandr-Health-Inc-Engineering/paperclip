@@ -36,6 +36,7 @@ import { useCompany } from "../../context/CompanyContext";
 import { useNavigate, useParams } from "../../lib/router";
 import { cn } from "@/lib/utils";
 import { closedByComment } from "@/lib/tethr-cards";
+import { deciderWords, waitingOnLine } from "@/lib/tethr-rights";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrOutputListItem } from "@/api/tethr";
 import { NeedsYouList, NOTHING_NEEDS_YOU, useNeedsYou } from "./chat/needs-you";
 
@@ -341,6 +342,8 @@ function QueueDetail({
   }
   const { output, approval, subagent, revisions } = data;
   const decidable = ["gated", "changes_requested"].includes(output.status);
+  // Phase 31: a card that isn't this person's to decide says who it waits on.
+  const waiting = decidable ? waitingOnLine(output) : null;
   const hasNewerRevision = revisions.some(
     (r) => r.revisionNumber > (revisions.find((x) => x.id === output.id)?.revisionNumber ?? 1),
   );
@@ -421,7 +424,15 @@ function QueueDetail({
         ) : null}
 
         {/* Decision panel */}
-        {decidable ? (
+        {waiting ? (
+          <div className="tethr-rule border-t px-4 py-4" role="status">
+            <MonoTag>decision</MonoTag>
+            <p className="mt-1.5 flex items-center gap-2 text-sm">
+              <StatusDot tone="warn" />
+              <span>{waiting}. Only they or an admin can decide it.</span>
+            </p>
+          </div>
+        ) : decidable ? (
           <div className="tethr-rule space-y-3 border-t px-4 py-4">
             <MonoTag className="text-foreground">your decision</MonoTag>
             <Textarea
@@ -489,7 +500,7 @@ function QueueDetail({
                       ? "Rejected"
                       : "Changes requested"}
               </span>{" "}
-              by <span className="font-mono text-[13px]">{approval.decidedByUserId}</span>
+              by <span>{deciderWords(output, approval.decidedByUserId)}</span>
               {approval.decidedAt ? ` · ${formatRelative(approval.decidedAt)}` : null}
             </p>
             {approval.decisionNote ? (

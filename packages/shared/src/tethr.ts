@@ -206,3 +206,6 @@ export const TETHR_OUTPUT_APPROVAL_TYPE = "tethr_output" as const;
 
 /** Agent adapter type for Tethr LLM-routed agents. */
 export const TETHR_ADAPTER_TYPE = "tethr_llm" as const;
+
+// Models, effort levels and kinds of work a turn can run on (phase 29.1).
+export * from "./tethr-models.js";

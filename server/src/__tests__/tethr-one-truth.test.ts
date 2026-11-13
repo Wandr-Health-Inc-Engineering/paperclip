@@ -158,6 +158,22 @@ describe("one truth: the change feed in words", () => {
     expect(agentChanges(agent, agent)).toEqual([]);
   });
 
+  it("describes a change to what the chat, a kind of work or an agent runs on", () => {
+    const before = cfgWith({});
+    const after = { ...before, assistant: { ...before.assistant, model: "opus", effort: "high" as const, jobs: { ...before.assistant.jobs, scheduled: { model: "haiku" }, quick: {} } } };
+    expect(integrationsChanges(before, after).map((c) => `${c.kind}: ${c.summary}`)).toEqual([
+      "setting: set what the chat runs on from Sonnet · Auto to Opus · High",
+      'setting: set what "Scheduled work" runs on from the same as the chat to Haiku',
+      'setting: set what "Quick checks" runs on from Haiku, Low effort to the same as the chat',
+    ]);
+    const agent: AgentFacts = { tag: "@keywords", paused: false, connectors: [], settings: {}, schedule: null, budgetMonthlyCents: 1500, maxRunsPerDay: 4, owner: null };
+    expect(agentChanges(agent, { ...agent, model: "haiku", effort: "low" }).map((c) => `${c.kind}: ${c.summary}`)).toEqual([
+      "setting: set what @keywords runs on from the team's setting to Haiku, Low effort",
+    ]);
+    expect(agentChanges({ ...agent, model: "haiku" }, { ...agent, model: null }).map((c) => c.summary)).toEqual(["set what @keywords runs on from Haiku to the team's setting"]);
+    expect(agentChanges({ ...agent, model: null, effort: null }, agent)).toEqual([]);
+  });
+
   it("gives the check-in and the daily review what changed since the last one", () => {
     const lines = ["@paid-ads: set X (approved by Sam Rivera) · Nov 11, 2:00 am"];
     const checkIn = checkInBrief([{ tag: "@paid-ads", title: "Weekly check", outcome: "done", at: AT.toISOString() }], lines);
@@ -480,7 +496,7 @@ describePg("one truth: the budget incident, end to end", () => {
 
   it("ranks its sources: Right now, Recent changes, settings, and memory only as history", async () => {
     const md = (await runnerTurn(mainThread(), "What should we do next?")).claudeMd;
-    expect(md).toMatch(/^<!-- tethr:generated v10\./);
+    expect(md).toMatch(/^<!-- tethr:generated v11\./);
     expect(md).toContain("go by these in order: 1. Right now (live, read this turn). 2. Recent changes (what changed, who changed it, when). 3. The settings in this file (Connections, Goals, Your team). 4. Memory, and anything said earlier in a chat, as history only");
     expect(md).toContain("Never quote a budget, a spend figure or a campaign's state from memory, or from your own earlier messages, when Right now has it.");
     expect(md).toContain("Every figure in a reply or a report names its source and its time");

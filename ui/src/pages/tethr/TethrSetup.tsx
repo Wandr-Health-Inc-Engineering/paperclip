@@ -19,6 +19,8 @@ import { ConnectStep } from "./setup/ConnectStep";
 import { InterviewStep } from "./setup/InterviewStep";
 import { RhythmStep } from "./setup/RhythmStep";
 import { AutonomyStep } from "./setup/AutonomyStep";
+import { useMe } from "@/components/tethr/useMe";
+import { lacksRight, onlyLine } from "@/lib/tethr-rights";
 
 // Set up tethr, as a guided onboarding: a short welcome, then one step at a
 // time with a progress rail and, beside each form, why it matters, what tethr
@@ -37,6 +39,7 @@ export function TethrSetup() {
   const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const companyId = selectedCompanyId ?? "";
+  const me = useMe(selectedCompanyId);
   const { data, isLoading } = useQuery({
     queryKey: tethrKeys.setup(companyId),
     queryFn: () => tethrApi.setup(companyId),
@@ -59,6 +62,8 @@ export function TethrSetup() {
 
   if (!selectedCompanyId) return <EmptyState icon={Compass} message="Select a company first." />;
   if (isLoading || !data) return <PageSkeleton variant="detail" />;
+  // Setup is an admin's (phase 31); the server refuses every save from anyone else.
+  if (lacksRight(me, "setup")) return <EmptyState icon={Compass} message={`${onlyLine("setup", "change tethr's setup")} Everything else is open to you: start in the chat.`} />;
 
   const done = stepDone(data);
   const firstOpen = STEPS.find((s) => !done[s.key])?.key ?? LAST_STEP;

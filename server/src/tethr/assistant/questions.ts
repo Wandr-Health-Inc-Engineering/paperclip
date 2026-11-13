@@ -34,10 +34,22 @@ export interface QuestionAnswer {
   choice: string | null;
   comment: string | null;
   by: string;
+  /** Phase 31: the person on the team who answered, by their row and name. */
+  byMemberId?: string | null;
+  byName?: string | null;
   at: string;
   /** Answered on the card, or by writing in the chat instead. */
   via: "card" | "chat";
 }
+
+/** Who answered, for the record: a user id (or "<name> (Slack)"), and the person on the team when known. */
+export interface Answerer {
+  by: string;
+  memberId?: string | null;
+  name?: string | null;
+}
+
+const answererFields = (who: Answerer) => ({ by: who.by, ...(who.name ? { byMemberId: who.memberId ?? null, byName: who.name } : {}) });
 
 export interface Question {
   id: string;
@@ -176,7 +188,7 @@ function validChoice(q: Question, choice: string): boolean {
 export async function answerQuestion(
   companyId: string,
   id: string,
-  input: { choice?: unknown; comment?: unknown; by: string },
+  input: { choice?: unknown; comment?: unknown } & Answerer,
   now = new Date(),
 ): Promise<Question> {
   const choice = typeof input.choice === "string" && input.choice.trim() ? input.choice.trim() : null;
@@ -191,7 +203,7 @@ export async function answerQuestion(
     else if (q.status !== "open") refused = "That question was already answered.";
     else if (choice && !validChoice(q, choice)) refused = "That isn't one of this question's answers.";
     if (refused || !q) return s;
-    answered = { ...q, status: "answered", answer: { choice, comment: comment || null, by: input.by, at: now.toISOString(), via: "card" } };
+    answered = { ...q, status: "answered", answer: { choice, comment: comment || null, ...answererFields(input), at: now.toISOString(), via: "card" } };
     return { ...s, questions: questions.map((x) => (x.id === id ? answered! : x)) };
   });
   if (refused) throw new QuestionInputError(refused);
@@ -199,16 +211,18 @@ export async function answerQuestion(
 }
 
 /** The person wrote in the chat instead of using a card: that's their answer to what was open there.
- * A connection card stays: it's a fact to fix, and typing doesn't connect anything. */
-export async function closeQuestionsAnsweredInChat(companyId: string, threadId: string, by: string, now = new Date()): Promise<number> {
-  if (!openQuestions(companyId, { threadId }).some((q) => !q.connection)) return 0;
+ * A connection card stays: it's a fact to fix, and typing doesn't connect anything. `only` limits
+ * it to the questions that person may answer (phase 31); left out, every open one closes. */
+export async function closeQuestionsAnsweredInChat(companyId: string, threadId: string, who: string | Answerer, now = new Date(), only?: ReadonlySet<string>): Promise<number> {
+  const answerer = answererFields(typeof who === "string" ? { by: who } : who);
+  if (!openQuestions(companyId, { threadId }).some((q) => !q.connection && (!only || only.has(q.id)))) return 0;
   let closed = 0;
   await questionStore.update(companyId, (s) => ({
     ...s,
     questions: (s.questions ?? []).map((q) => {
-      if (q.status !== "open" || q.threadId !== threadId || q.connection) return q;
+      if (q.status !== "open" || q.threadId !== threadId || q.connection || (only && !only.has(q.id))) return q;
       closed += 1;
-      return { ...q, status: "answered" as const, answer: { choice: null, comment: null, by, at: now.toISOString(), via: "chat" as const } };
+      return { ...q, status: "answered" as const, answer: { choice: null, comment: null, ...answerer, at: now.toISOString(), via: "chat" as const } };
     }),
   }));
   return closed;

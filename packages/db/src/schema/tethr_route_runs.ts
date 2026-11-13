@@ -11,6 +11,7 @@ import { companies } from "./companies.js";
 import { agents } from "./agents.js";
 import { tethrSubagents } from "./tethr_subagents.js";
 import { heartbeatRuns } from "./heartbeat_runs.js";
+import type { TethrRunMeta } from "@paperclipai/shared";
 
 export interface TethrRouteHop {
   layer: "helm" | "agent" | "subagent" | "tool";
@@ -37,6 +38,9 @@ export const tethrRouteRuns = pgTable(
       .references(() => companies.id, { onDelete: "cascade" }),
     requestText: text("request_text").notNull(),
     requestedByUserId: text("requested_by_user_id"),
+    // Phase 31: the person on the team (tethr_members.id) a turn is from, in the
+    // app or from Slack. Null for turns tethr starts and for runs from before this.
+    requestedByMemberId: uuid("requested_by_member_id"),
     invocationSource: text("invocation_source").notNull().default("console"),
     // Console conversations: follow-ups share the first run's id as threadId.
     threadId: uuid("thread_id"),
@@ -59,6 +63,10 @@ export const tethrRouteRuns = pgTable(
     error: text("error"),
     llmProvider: text("llm_provider"),
     durationMs: integer("duration_ms"),
+    // Phase 29.1: what a chat turn ran on (model, effort, kind of work) and what
+    // it used (all four token counts, and the cost at API rates). Null for runs
+    // from before this, and for runs that never reached a model.
+    runMeta: jsonb("run_meta").$type<TethrRunMeta>(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

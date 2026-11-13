@@ -4,14 +4,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserRound, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { ChoiceChip } from "@/components/tethr/Chip";
-import { tethrApi, tethrKeys, type TethrMember, type TethrPersonInput } from "@/api/tethr";
+import { tethrApi, tethrKeys, type TethrMember, type TethrPersonInput, type TethrUnplacedUser } from "@/api/tethr";
+import { useMe } from "@/components/tethr/useMe";
+import { lacksRight, onlyLine } from "@/lib/tethr-rights";
 import { ErrorLine, Field, Toggle } from "../setup/controls";
 
 // Someone on the leadership (the Team page's level 1, 2026-11-11, Mark: "add ability to
 // change leadership and such"): add them, change their position or Slack ID, make them an
 // admin, or take them off. tethr answers to these people, and every agent answers to one
 // of them (its cards and questions go there). There's always one admin; the server says
-// so in plain words when a change would leave none.
+// so in plain words when a change would leave none. Phase 31: only an admin changes people
+// (so nobody raises their own role), and the sheet says whether a sign-in is tied to them.
 
 interface Form {
   name: string;
@@ -22,20 +25,27 @@ interface Form {
   admin: boolean;
 }
 
-const formOf = (m: TethrMember | null): Form => ({
-  name: m?.name ?? "",
+const formOf = (m: TethrMember | null, signIn?: TethrUnplacedUser | null): Form => ({
+  name: m?.name ?? signIn?.name ?? "",
   position: m?.position ?? "",
   positionTitle: m?.position === "other" ? m.title : "",
-  email: m?.email ?? "",
+  email: m?.email ?? signIn?.email ?? "",
   slackUserId: m?.slackUserId ?? "",
   admin: m?.role === "admin",
 });
+
+/** Whether a sign-in is tied to this person, in a line. On a single-user install nobody signs in. */
+export function signInWords(member: Pick<TethrMember, "signInLinked" | "email">, local: boolean): string {
+  if (local) return "Nobody signs in on this install: whoever opens tethr here is the admin.";
+  if (member.signInLinked) return "A sign-in is linked: what they do in tethr is recorded under their name.";
+  return member.email ? `No sign-in linked yet. It links by itself when they sign in with ${member.email} (an admin's seat is linked by hand).` : "No sign-in linked yet. Add their email, or link their sign-in from the Team page once they've signed in.";
+}
 
 /** Refresh what shows the people: the Team page, setup, and agents' "answers to". */
 export function useRefreshPeople(companyId: string) {
   const queryClient = useQueryClient();
   return () => {
-    for (const key of [tethrKeys.setup(companyId), tethrKeys.team(companyId), ["tethr", companyId, "people"], ["tethr", companyId, "team", "settings"]]) {
+    for (const key of [tethrKeys.setup(companyId), tethrKeys.team(companyId), tethrKeys.people(companyId), tethrKeys.me(companyId), ["tethr", companyId, "team", "settings"]]) {
       void queryClient.invalidateQueries({ queryKey: key });
     }
   };
@@ -45,6 +55,7 @@ export function PersonSheet({
   companyId,
   member,
   answering,
+  signIn,
   onClose,
 }: {
   companyId: string;
@@ -52,12 +63,19 @@ export function PersonSheet({
   member: TethrMember | null;
   /** The agents that answer to this person (shown before removing them). */
   answering?: string[];
+  /** Adding someone who already signs in: the new person is tied to this sign-in. */
+  signIn?: TethrUnplacedUser | null;
   onClose: () => void;
 }) {
-  const [form, setForm] = useState<Form>(() => formOf(member));
+  const [form, setForm] = useState<Form>(() => formOf(member, signIn));
   const [confirmRemove, setConfirmRemove] = useState(false);
   const refresh = useRefreshPeople(companyId);
-  const { data } = useQuery({ queryKey: ["tethr", companyId, "people"], queryFn: () => tethrApi.people(companyId) });
+  const me = useMe(companyId);
+  // Only an admin changes people; anyone else sees the sheet with its controls switched off.
+  const readOnly = lacksRight(me, "people");
+  const { data } = useQuery({ queryKey: tethrKeys.people(companyId), queryFn: () => tethrApi.people(companyId) });
+  // The server's own row says whether a sign-in is linked (the Team page's copy comes from setup).
+  const linked = member ? (data?.people.find((p) => p.id === member.id) ?? member) : null;
   const positions = data?.positions ?? [];
   const focus = positions.find((p) => p.key === form.position)?.focus;
   const update = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({ ...f, [key]: value }));
@@ -77,6 +95,7 @@ export function PersonSheet({
     email: form.email.trim() || null,
     slackUserId: form.slackUserId.trim() || null,
     role: form.admin ? "admin" : "member",
+    ...(!member && signIn ? { userId: signIn.userId } : {}),
   });
   const save = useMutation({
     mutationFn: () => (member ? tethrApi.updatePerson(companyId, member.id, body()) : tethrApi.addPerson(companyId, body())),
@@ -92,6 +111,7 @@ export function PersonSheet({
       onClose();
     },
   });
+  const unlink = useMutation({ mutationFn: () => tethrApi.unlinkSignIn(companyId, member!.id), onSuccess: refresh });
   const ready = !!form.name.trim() && !!form.position && (form.position !== "other" || !!form.positionTitle.trim());
   const title = member ? member.name : "Add someone to the leadership";
 
@@ -112,12 +132,19 @@ export function PersonSheet({
         </header>
 
         <form
-          className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+          className="min-h-0 flex-1 overflow-y-auto px-5 py-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
           onSubmit={(e) => {
             e.preventDefault();
-            if (ready && !save.isPending) save.mutate();
+            if (ready && !save.isPending && !readOnly) save.mutate();
           }}
         >
+          <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-5 border-0 p-0">
+          {readOnly ? <p className="tethr-inset px-3 py-2.5 text-[12.5px] leading-relaxed" role="status">{onlyLine("people", "change who is on the team")}</p> : null}
+          {signIn && !member ? (
+            <p className="tethr-inset px-3 py-2.5 text-[12.5px] leading-relaxed">
+              {signIn.name} ({signIn.email}) already signs in. Saving puts them on the team under this sign-in.
+            </p>
+          ) : null}
           <p className="text-[13px] leading-relaxed text-muted-foreground">
             tethr answers to the leadership, and each agent answers to one of them: its approval cards and questions go to that person.
           </p>
@@ -147,12 +174,27 @@ export function PersonSheet({
           <div className="flex items-start justify-between gap-4">
             <span className="min-w-0">
               <span className="block text-[12.5px] font-medium">Admin</span>
-              <span className="block text-[11.5px] tethr-text-3">Changes tethr's setup and the leadership; may approve from Slack. There's always at least one.</span>
+              <span className="block text-[11.5px] tethr-text-3">
+                Changes tethr's setup, Integrations and the leadership, and may decide any card. A member uses the chat and decides what belongs to their own agents. There's always at least one admin.
+              </span>
             </span>
             <Toggle on={form.admin} onChange={(on) => update("admin", on)} label="Admin" />
           </div>
+          {linked ? (
+            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12.5px] font-medium">Sign-in</span>
+                <span className="block text-[11.5px] tethr-text-3">{signInWords(linked, me?.local === true)}</span>
+              </span>
+              {linked.signInLinked && !me?.local ? (
+                <button type="button" onClick={() => unlink.mutate()} disabled={unlink.isPending} className="tethr-btn tethr-btn-ghost h-8 px-3 text-[12.5px]">
+                  {unlink.isPending ? "Unlinking…" : "Unlink"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
-          <ErrorLine error={save.error ?? remove.error} />
+          <ErrorLine error={save.error ?? remove.error ?? unlink.error} />
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button type="submit" disabled={!ready || save.isPending} className="tethr-btn tethr-btn-primary h-9 px-4 text-[13px]">
               {save.isPending ? "Saving…" : member ? "Save" : "Add"}
@@ -180,6 +222,7 @@ export function PersonSheet({
               )
             ) : null}
           </div>
+          </fieldset>
         </form>
       </aside>
     </div>,

@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, ChevronDown, Clock, CornerUpLeft, Lock, MessageCircleQuestion, Pause, Plug, Send } from "lucide-react";
 import { StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrChatOutput, type TethrQuestion } from "@/api/tethr";
 import { cardDetails, cardHeading, decidedLine, previewText } from "@/lib/tethr-cards";
+import { waitingOnLine } from "@/lib/tethr-rights";
 import { cn } from "@/lib/utils";
 import { DoneCheck } from "@/components/tethr/DoneCheck";
 import { Link } from "../../../lib/router";
@@ -59,6 +60,25 @@ function useDone(refresh: () => void): [string | null, (label: string) => void] 
   return [done, finish];
 }
 
+// ---- waiting on someone else ---------------------------------------------------------
+
+/**
+ * A card that isn't this person's to decide (phase 31): who it waits on, where
+ * the buttons would be. The server refuses the tap anyway; this only keeps the
+ * card honest about whose turn it is.
+ */
+export function WaitingOn({ line, children }: { line: string; children?: ReactNode }) {
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px]">
+      <StatusDot tone="warn" />
+      <span role="status" className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+        {line}
+      </span>
+      {children}
+    </div>
+  );
+}
+
 // ---- approvals -------------------------------------------------------------------
 
 /** A gated item, decided where you see it. `threadId` is the chat to talk to about it (none: no Comment). */
@@ -86,6 +106,13 @@ export function ApprovalCard({ output, companyId, threadId, from }: { output: Te
   const firstTask = output.kind === "team_agent" ? (details?.blocks.find((b) => b.heading === "First task")?.text.split("\n")[0]?.trim() ?? null) : null;
   const isAction = output.kind === "external_action";
   const actionBody = isAction ? output.body.split("\n").slice(2).join("\n").trim() : "";
+  const waiting = waitingOnLine(output);
+  const openLink = (
+    <Link to={`/queue/${output.id}`} className="-my-2 ml-auto inline-flex items-center gap-1 py-2 text-[12px] text-muted-foreground hover:text-foreground">
+      Open
+      <ArrowRight className="h-3 w-3" />
+    </Link>
+  );
   if (done && (output.status === "gated" || output.status === "changes_requested")) return <DoneCard label={done} />;
   return (
     <div className={CARD}>
@@ -133,24 +160,25 @@ export function ApprovalCard({ output, companyId, threadId, from }: { output: Te
           <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} />
         </button>
       ) : null}
-      <div className="mt-1 flex flex-wrap items-center gap-2">
-        <button type="button" disabled={decide.isPending} onClick={() => decide.mutate("approve")} className={PRIMARY}>
-          {decide.isPending && decide.variables === "approve" ? "Approving…" : isAction ? "Approve & run" : "Approve"}
-        </button>
-        <button type="button" disabled={decide.isPending} onClick={() => decide.mutate("reject")} className={GHOST}>
-          {decide.isPending && decide.variables === "reject" ? "Rejecting…" : "Reject"}
-        </button>
-        {threadId ? (
-          <button type="button" onClick={() => setReplying((v) => !v)} aria-expanded={replying} className={GHOST}>
-            <CornerUpLeft className="h-3.5 w-3.5" />
-            Comment
+      {waiting ? (
+        <WaitingOn line={waiting}>{openLink}</WaitingOn>
+      ) : (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <button type="button" disabled={decide.isPending} onClick={() => decide.mutate("approve")} className={PRIMARY}>
+            {decide.isPending && decide.variables === "approve" ? "Approving…" : isAction ? "Approve & run" : "Approve"}
           </button>
-        ) : null}
-        <Link to={`/queue/${output.id}`} className="-my-2 ml-auto inline-flex items-center gap-1 py-2 text-[12px] text-muted-foreground hover:text-foreground">
-          Open
-          <ArrowRight className="h-3 w-3" />
-        </Link>
-      </div>
+          <button type="button" disabled={decide.isPending} onClick={() => decide.mutate("reject")} className={GHOST}>
+            {decide.isPending && decide.variables === "reject" ? "Rejecting…" : "Reject"}
+          </button>
+          {threadId ? (
+            <button type="button" onClick={() => setReplying((v) => !v)} aria-expanded={replying} className={GHOST}>
+              <CornerUpLeft className="h-3.5 w-3.5" />
+              Comment
+            </button>
+          ) : null}
+          {openLink}
+        </div>
+      )}
       {decide.isError ? <p className="text-[12px] text-[var(--tethr-bad)]">{errorText(decide.error, "That didn't go through.")}</p> : null}
       {replying ? (
         <CardReply
@@ -194,9 +222,9 @@ function CardDetailsView({ body, details }: { body: string; details: ReturnType<
   );
 }
 
-/** A team card after its decision: one quiet line saying what happened. */
-export function DecidedLine({ output }: { output: TethrChatOutput }) {
-  const decided = decidedLine(output);
+/** A team card after its decision: one quiet line saying what happened, and who decided when it wasn't the person looking. */
+export function DecidedLine({ output, viewerMemberId }: { output: TethrChatOutput; /** The person looking (their row on the team), so their own decisions read "You". */ viewerMemberId?: string | null }) {
+  const decided = decidedLine(output, viewerMemberId);
   if (!decided) return null;
   return (
     <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
@@ -344,6 +372,7 @@ export function QuestionCard({ question, companyId, from }: { question: TethrQue
   };
   const [done, finish] = useDone(refresh);
   const who = question.agentTag ?? "tethr";
+  const waiting = waitingOnLine(question);
   const answer = useMutation({
     mutationFn: (body: { choice?: string; comment?: string }) => tethrApi.answerQuestion(companyId, question.id, body),
     onSuccess: (_r, body) => {
@@ -389,7 +418,7 @@ export function QuestionCard({ question, companyId, from }: { question: TethrQue
             <button
               key={option.label}
               type="button"
-              disabled={answer.isPending}
+              disabled={answer.isPending || !!waiting}
               onClick={() => answer.mutate({ choice: option.label })}
               className={cn("tethr-btn h-auto min-h-9 justify-start px-4 py-2 text-left text-[12.5px]", i === 0 ? "tethr-btn-primary" : "tethr-btn-glass")}
             >
@@ -401,22 +430,26 @@ export function QuestionCard({ question, companyId, from }: { question: TethrQue
           ))}
         </div>
       ) : null}
-      <div className="mt-1 flex flex-wrap items-center gap-2">
-        {question.options ? null : (
-          <>
-            <button type="button" disabled={answer.isPending} onClick={() => answer.mutate({ choice: "approve" })} className={PRIMARY}>
-              Approve
-            </button>
-            <button type="button" disabled={answer.isPending} onClick={() => answer.mutate({ choice: "reject" })} className={GHOST}>
-              Reject
-            </button>
-          </>
-        )}
-        <button type="button" onClick={() => setCommenting((v) => !v)} aria-expanded={commenting} className={question.options ? GLASS : GHOST}>
-          <CornerUpLeft className="h-3.5 w-3.5" />
-          Comment
-        </button>
-      </div>
+      {waiting ? (
+        <WaitingOn line={waiting} />
+      ) : (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          {question.options ? null : (
+            <>
+              <button type="button" disabled={answer.isPending} onClick={() => answer.mutate({ choice: "approve" })} className={PRIMARY}>
+                Approve
+              </button>
+              <button type="button" disabled={answer.isPending} onClick={() => answer.mutate({ choice: "reject" })} className={GHOST}>
+                Reject
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => setCommenting((v) => !v)} aria-expanded={commenting} className={question.options ? GLASS : GHOST}>
+            <CornerUpLeft className="h-3.5 w-3.5" />
+            Comment
+          </button>
+        </div>
+      )}
       {answer.isError && !commenting ? <p className="text-[12px] text-[var(--tethr-bad)]">{errorText(answer.error, "That didn't go through.")}</p> : null}
       {commenting ? (
         <CommentBox
@@ -474,6 +507,7 @@ function ConnectionCard({ question, connection, companyId, from }: { question: T
   const busy = answer.isPending || pause.isPending;
   const error = answer.error ?? pause.error;
   const pressed = (choice: string, label: string, busyLabel: string) => (answer.isPending && answer.variables === choice ? busyLabel : label);
+  const waiting = waitingOnLine(question);
   if (done) return <DoneCard label={done} />;
   // The connection works for the company; this agent just isn't given it.
   if (question.access && question.agentTag) {
@@ -490,7 +524,8 @@ function ConnectionCard({ question, connection, companyId, from }: { question: T
           {connection} is connected and working; {question.agentTag} just isn't allowed to use it yet. Nothing else needs setting up.
         </p>
         {question.detail ? <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed tethr-text-3 [overflow-wrap:anywhere]">{question.detail}</p> : null}
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        {waiting ? <WaitingOn line={waiting} /> : null}
+        <div className={cn("mt-1 flex flex-wrap items-center gap-2", waiting && "hidden")}>
           <button type="button" disabled={busy} onClick={() => answer.mutate("grant_auto")} className={PRIMARY}>
             {pressed("grant_auto", "Give access, on its own", "Giving access…")}
           </button>
@@ -518,7 +553,8 @@ function ConnectionCard({ question, connection, companyId, from }: { question: T
       <p className="text-[14.5px] font-medium leading-snug">{question.agentTag ? question.question : `Connect ${connection}`}</p>
       {question.detail ? <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{question.detail}</p> : null}
       {fixing ? <FixPanel fix={fixForConnection(connection)} companyId={companyId} onFixed={() => recheck.mutate()} /> : null}
-      <div className="mt-1 flex flex-wrap items-center gap-2">
+      {waiting ? <WaitingOn line={waiting} /> : null}
+      <div className={cn("mt-1 flex flex-wrap items-center gap-2", waiting && "hidden")}>
         <button type="button" onClick={() => setFixing((v) => !v)} aria-expanded={fixing} className={fixing ? GHOST : PRIMARY}>
           {fixing ? "Hide the fix" : `Connect ${connection}`}
         </button>

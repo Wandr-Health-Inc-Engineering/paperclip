@@ -13,6 +13,11 @@ import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { cn } from "@/lib/utils";
 import { ConnectorAutonomy } from "./settings/ConnectorAutonomy";
+import { CostCard } from "./settings/CostCard";
+import { ThinkingCard } from "./settings/ThinkingCard";
+import { applyAssistantPatch } from "@/lib/tethr-model-choice";
+import { lacksRight, onlyLine } from "@/lib/tethr-rights";
+import { useMe } from "@/components/tethr/useMe";
 import {
   tethrApi,
   tethrKeys,
@@ -47,14 +52,10 @@ const MODE_TONE: Record<TethrConnectorMode, "paused" | "idle" | "warn" | "ok"> =
   ask: "warn",
   auto: "ok",
 };
-const MODELS = [
-  { id: "sonnet", label: "Sonnet", hint: "balanced (default)" },
-  { id: "opus", label: "Opus", hint: "smartest, slower" },
-  { id: "haiku", label: "Haiku", hint: "fastest, lightest" },
-];
 
 export function TethrSettings() {
   const { selectedCompanyId } = useCompany();
+  const me = useMe(selectedCompanyId);
   const { setBreadcrumbs } = useBreadcrumbs();
   const queryClient = useQueryClient();
   const [classicOpen, setClassicOpen] = useState(false);
@@ -81,6 +82,9 @@ export function TethrSettings() {
     },
   });
 
+  // Phase 31: Integrations are an admin's. Anyone else reads them with the controls switched off.
+  const locked = lacksRight(me, "integrations");
+
   if (!selectedCompanyId) {
     return <EmptyState icon={Cog} message="Select a company first." />;
   }
@@ -94,6 +98,12 @@ export function TethrSettings() {
     update.mutate({ connectors: { [label]: { autonomy } } });
   };
 
+  // What tethr thinks on: shown at once, then saved.
+  const setAssistant = (patch: NonNullable<TethrIntegrationsPatch["assistant"]>) => {
+    queryClient.setQueryData<TethrIntegrations>(tethrKeys.integrations(selectedCompanyId), (prev) => (prev ? { ...prev, assistant: applyAssistantPatch(prev.assistant, patch) } : prev));
+    update.mutate({ assistant: patch });
+  };
+
   const setConnector = (label: string, mode: TethrConnectorMode, scope?: string) => {
     queryClient.setQueryData<TethrIntegrations>(tethrKeys.integrations(selectedCompanyId), (prev) =>
       prev
@@ -105,6 +115,14 @@ export function TethrSettings() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
+      {locked ? (
+        <p className="tethr-panel flex items-start gap-2.5 px-4 py-3 text-[13px] leading-relaxed" role="status">
+          <StatusDot tone="idle" className="mt-[0.5em]" />
+          <span>{onlyLine("integrations", "change Integrations")} You can read every setting here; ask an admin to change one.</span>
+        </p>
+      ) : null}
+      {/* A disabled fieldset switches off every control inside it; the server refuses the change anyway. */}
+      <fieldset disabled={locked} className="m-0 min-w-0 space-y-6 border-0 p-0">
       <ThrottleCard companyId={selectedCompanyId} />
 
       <section className="space-y-2">
@@ -159,18 +177,15 @@ export function TethrSettings() {
         </div>
       </section>
 
+      <ThinkingCard assistant={integrations.assistant} onChange={setAssistant} />
+
+      <CostCard companyId={selectedCompanyId} />
+
       <section className="space-y-2">
         <div className="px-1">
           <MonoTag>chat</MonoTag>
         </div>
         <div className="tethr-panel divide-y divide-[var(--tethr-rim)] overflow-hidden">
-          <SettingRow title="Model" help={MODELS.find((m) => m.id === integrations.assistant.model)?.hint ?? integrations.assistant.model}>
-            <PillChoice
-              value={integrations.assistant.model}
-              options={MODELS.map((m) => ({ value: m.id, label: m.label }))}
-              onChange={(v) => update.mutate({ assistant: { model: v } })}
-            />
-          </SettingRow>
           <SettingRow
             title="Engine"
             help={
@@ -277,6 +292,7 @@ export function TethrSettings() {
           </div>
         ) : null}
       </section>
+      </fieldset>
     </div>
   );
 }

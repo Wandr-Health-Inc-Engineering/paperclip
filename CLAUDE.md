@@ -736,6 +736,79 @@ Integrations) edits the instance `.env` (`resolvePaperclipEnvPath()`, i.e.
 - Tests: `tethr-env.test.ts` (7). Verified live: added and removed a dummy key, and the real .env
   came back byte-identical.
 
+## Model and effort everywhere, and a cost meter (phase 29.1, 2026-11-12)
+
+Mark ran out of usage on one Claude login: every turn (main chat, side chats, every agent, scheduled runs,
+the Slack idea check, Sage's rooms) ran on one setting, Sonnet at the default effort. Now each turn asks one
+place what to run on, a person can choose per chat, per agent and per kind of work, and every run records
+what it used. Claude only: no other engines, no logins, no limit handling (phases 32 and 29.3). Plan:
+`tasks/phase-29.md` 29.1; DECISIONS E1-E9. Migration **0102** (`tethr_route_runs.run_meta`, nullable jsonb).
+- **One place decides** (`server/src/tethr/assistant/model-choice.ts`): `resolveModelChoice` returns
+  `{ model, effort, why }`. Effort is `auto` (nothing is sent: the model's own default) or
+  `low | medium | high | xhigh | max`. Each part (the model, the effort) takes the first setting that names
+  it: the chat's own pick → the agent's own setting, else its lead's → the row for this kind of work → the
+  chat default. `why` says which setting won for each part. **Nothing else reads the model setting**
+  (`adapter.ts` and `team-run.ts` ask `choiceForJob` / `choiceForTurn` for their run labels).
+- **Kinds of work** (`job`, `turnJob`): `chat`, `agents`, `scheduled`, `quick`, `study_plan`,
+  `study_research`, `study_apply`. A study step is `study_<room>` and a private turn is `quick` by how they
+  enter the runner (`sendStudyTurn`, `sendPrivate`); a caller names only `scheduled` (`rhythm.ts`,
+  `team-brain.ts`) through `SendInput.job`; every other turn in an agent's chat is `agents` (a person's
+  message there too, so the agent's session keeps one model), everything else is `chat`.
+- **The lists live in `packages/shared/src/tethr-models.ts`** (re-exported from `tethr.ts`): `TETHR_MODELS`
+  (haiku, sonnet, opus, fable, in tier order), `TETHR_EFFORTS`, `TETHR_MODEL_JOBS` + labels, the default rows,
+  `isTethrModelId` (letters, digits, dots, dashes, never a leading dash, an optional `[1m]`),
+  `tethrModelTier`, `tethrModelLabel`, `tethrChoiceWords` ("Sonnet · Auto"), `TethrRunMeta`. A person may
+  type any model id; tethr and leads pick from the list only.
+- **Settings** (`integrations.ts` `assistant`): `model`, `effort` (default `auto`) and `jobs` (a row per kind
+  of work, each part optional). Out of the box every kind follows the chat **except `quick`: Haiku, low
+  effort** (the one behaviour change for an existing install). A default row isn't written to the file; a
+  saved empty row (`quick: {}`, sent as `null`) means "same as chat". The chat has no row: it is the default.
+- **Per chat** (`chats.ts` `choices`, `getChoice` / `setChoice`): `GET|PUT
+  /tethr/:c/chats/:threadId/model-choice` (`routes/tethr-model.ts`; PUT is people only, null clears, an
+  agent's chat answers 409: its setting is the agent's).
+- **Sessions:** a saved session records its `model`. A turn on another model doesn't resume it
+  (`sessionFitsChoice`): it starts a fresh session with the recap, the same path as a changed instructions
+  fingerprint. **Effort never resets a session.** A session saved before this counts as made with the chat
+  default. Known cost: check-ins and the daily review run in the main chat, so a `scheduled` row on another
+  model than the chat's starts the main chat's session fresh each time (the row says so on Integrations).
+- **Agents:** `model` / `effort` on a team agent (`adapterConfig`, null = follow; a sub-agent may have its
+  own), in `TeamAgent`, `TeamPatch`, `TeamAgentSpec`, `PUT /team/:tag/settings` (a person: any id) and
+  `create_agent` / `update_agent` (listed names). **tethr's tier rule** (`aboveChatLimits`, `splitByLimits`):
+  at or below the chat's model tier and effort up to High applies at once; a heavier model or `xhigh`/`max`
+  is a `team_change` card with sensitivity **`spend`** (never auto-approved), and a new agent that asks for
+  one is a card even when new agents are Automatic. A model with no known tier counts as heavier. `GET /team`
+  and the settings sheet carry `modelChoice { own, now, follows }`; `team_list` prints "Thinks on: …".
+- **What a run ran on** (`assistant/run-meta.ts`): `run_meta = { model (asked), modelId (reported), effort,
+  job, tokens { input, cacheWrite, cacheRead, output }, apiUsd }`. The four counts come from tethr's own
+  parser (`events.ts`: the result event's usage, else the per-call sums of a stopped turn, else the adapter's
+  three counts); **core's adapter reports no cache writes, and no core file changed.**
+- **Prices** (`llm/pricing.ts`): per million tokens, input / 5-minute cache write / cache read / output:
+  Haiku 5.5 0.10 / 0.125 / 0.01 / 0.50 (a prompt over 100k: 0.50 / 0.625 / 0.05 / 2.50, decided by the turn's
+  largest prompt), Sonnet 5 2 / 2.50 / 0.20 / 10, Sonnet 5.5 2 / 2.50 / 0.10 / 10, Opus 5.5 4 / 5 / 0.20 / 20,
+  Fable 5.2 8 / 10 / 0.20 / 40. `apiCostUsd` returns **null for a model it doesn't know, never zero**; the
+  classic engine's `rateForModel` keeps its Sonnet-class fallback (its budget stops depend on it). The
+  `TETHR_PRICE_INPUT_PER_MTOK` / `TETHR_PRICE_OUTPUT_PER_MTOK` overrides still work (plus optional
+  `TETHR_PRICE_CACHE_WRITE_PER_MTOK` / `TETHR_PRICE_CACHE_READ_PER_MTOK`). `apiUsd` is tethr's own "would
+  cost" figure: **a subscription-billed turn still records 0 cents in core's cost events.**
+- **Cost meter:** `GET /tethr/:c/usage/cost?days=7` (people only; `assistant/usage-cost.ts`): totals and
+  breakdowns by agent, by kind of work and by model, with the turns on an unpriced model counted apart.
+- **UI:** a quiet chip in the composer's hint row (`chat/model-chip.tsx`, "Sonnet · Auto") opens a glass
+  popover above the composer (full width on phones): model, effort with a one-line hint, "applies to this chat
+  from your next message", Reset; in an agent's chat it edits the agent's setting. Radio groups follow the
+  arrow keys, Escape gives the chip the focus back. A finished turn's steps line ends "· Sonnet · High · 42s".
+  Integrations: "model and effort" (`settings/ThinkingCard.tsx`: the default, then "Where tethr thinks", a row
+  per kind of work) and "what this would cost" (`settings/CostCard.tsx`). The agent settings sheet has a
+  "model and effort" section by Limits. Shared controls `components/tethr/ModelEffort.tsx`; wording
+  `lib/tethr-model-choice.ts`.
+- **Not done here:** the spike (does `--resume` on another model keep the conversation) needs real Claude,
+  which a build never runs; until it's run a model change always starts fresh. The phase 30 change feed
+  wasn't in this branch, so model and effort changes aren't recorded in it yet.
+- Tests: `tethr-model-choice.test.ts` (20: the order, sanitizing, `[1m]`, prices, the stream's four counts,
+  the fake Claude's model and effort for a person's turn, an agent's task, a scheduled run, a private turn
+  and each of Sage's rooms, fresh session on a model change and resume on an effort change, lead then own,
+  the tier rule at once or a card, people-only routes, `run_meta`, the cost breakdown), UI
+  `lib/tethr-model-choice.test.ts` (11), `chat/model-chip.test.tsx` (6).
+
 ## The sidebar, regrouped; the growth map is the Skills page (2026-11-11)
 
 Mark, after a review of the sidebar (23 rows, three things called "Company", agents below the fold): "you
@@ -2148,6 +2221,101 @@ of Phase 30 (Right now, the change feed, `set_budget`) is built separately and p
   auto-approve can't apply it; a person's note; the change seam; conflict marks and Still right; both
   render paths in a real turn; an agent's patch and remove; the sweep), `tethr-route-guards.test.ts` (3),
   `tethr-study.test.ts` (the tidy sees a mark), UI `lib/tethr-memory.test.ts` (2).
+
+## People: who is calling, and what they may do (phase 31, 2026-11-12)
+
+tethr used to ask only "is this a person or an agent". Now it knows which person is calling, checks on the
+server what that person may do, records who did what, and tells the model who is speaking. Plan:
+`tasks/enhancement-2026-11-12.md` (Finding 3, Phase 31). Migration **0103** (`tethr_route_runs.requested_by_member_id`,
+nullable; hand-written, no drizzle snapshot). No core file changed. **A single-user local install behaves as
+before: the implicit user is the admin.**
+- **Who is calling** (`server/src/tethr/identity.ts`): `currentMember(req, db, companyId)` and `callerOf(...)`
+  (a `Caller`: member, role, name; worked out once per request).
+  - `local_trusted`: the company's first admin (`firstAdmin`); the caller is an admin even before setup made one.
+  - Signed in (a session, a board API key, a cloud tenant): the active person whose `tethr_members.user_id` is
+    core's user id. Core's read-only membership (`viewer`) caps anyone at reading. An instance admin is an admin.
+    A sign-in with access and no person is "signed in, not on the team yet": role `viewer`.
+  - **Linking a sign-in:** by an admin (`placeUser`, `unlinkUser`; `POST|DELETE /tethr/:c/people/:id/link`, or
+    `POST /people` with `userId`), or by itself when the email **core holds** for that user (`authUsers.email`,
+    never the request's, never a name) equals exactly one unlinked active or invited person's email
+    (`linkByEmail`; their status becomes active). **An admin's seat is never claimed by an email alone** (core
+    doesn't verify emails) unless the sign-in already runs the instance: an admin places another admin by hand.
+  - `memberForUserId` names a stored user id (`"local-board"` is the first admin); `facts/who.ts personName` uses
+    the same rule for the change feed.
+- **Rights, in one small map** (`server/src/tethr/rights.ts`, pure): `RIGHTS` (`people`, `slackLink`,
+  `integrations`, `setup`, `pause`, `memory`, `learning`, `team` = admin; `work` = admin or member), `can`,
+  `refusalFor` ("Only an admin can change Integrations."), and:
+  - `canChangeAgent`: an admin, or the person the agent answers to (`TeamAgent.owner.memberId`).
+  - `canDecideCard` / `cardDeciders`: an admin always. Team, budget, skill and memory cards (and anything `org`):
+    admin only. Money (`spend`): the agent's person only when the card says the amount was read and sits inside
+    the connection's approved budget (`meta.spend.withinBudget`, written by the gate from `checkSpend`; unread,
+    above budget, held, or no budget = admin). Outward (`public`, `external`, `destructive`, `medical`): the
+    agent's person; tethr's own outward cards are an admin's (they run on the company's connectors). Anything
+    else: the agent's person or whoever's message the card came from.
+  - `canAnswer` (questions, checklists): an admin, the asking agent's person, or the person whose turn asked.
+  - `canChangeMessage`: the sender or an admin (a queued message).
+- **Enforced on the server.** `routes/tethr-people.ts`: `requireRight(req, res, db, companyId, right, what)`
+  (agents get the old "Only a person can …", a person without the right gets "Only an admin can ….");
+  `personHasRight` for the few routes an agent's key could always call (the internal Drive, run-now, digest,
+  propose, fsdrive, backfill): the agent passes as before, a person needs the right. `server/src/tethr/card-rights.ts`
+  gathers a card's facts (the agent's person from the roster, the sender from the run, the budget mark) and marks
+  what the app reads: every output, question and checklist carries `decide: { can, waitingOn }` (`marker`), in the
+  chat runs, `/outputs`, `/outputs/:id` and `/needs-you` (whose `count` is what waits on the caller; `total` is
+  everything). **Every tethr route that changes state asks for a right**; what's left with only `requirePerson`
+  are reads (goals, people, memory search, usage cost).
+  - Admin only: people and their roles, Slack links, sign-in links; Integrations, the chat engine, the engine
+    mode, Jev decision settings; all of setup (company, focus, steps, interview, rhythm, on its own, complete);
+    the pause switch; memory tidy, retiring or removing a note, removing a skill, seeding; the learner's switch
+    and settings; divisions, classic agents, org changes, overseers, specialists, import, Drive folders shown,
+    mirror backfill, run-now, propose.
+  - Any member (`work`): the chat (messages, side chats, stop, start over, attachments, dismissing a card, a
+    chat's model), goals and measurements, the Inbox, lessons and studies, saving and rewording notes, the
+    growth map, the Drive's files, notifications, idea feedback, rechecking connections, asking tethr to
+    suggest agents. Goals stay any member's because the chat's `save_goal` already is.
+  - An agent's settings and pausing: `canChangeAgent`; its person can't change who it answers to or a
+    connection's approved budget (those are an admin's).
+  - Writing in a chat closes only the open questions the writer may answer (`cardRights.answerable`).
+- **Who did it is recorded:** a decision keeps `meta.decidedBy { memberId, name, at }` (stamped before anything
+  is applied, `gating.stampDecider`) and `byMemberId`/`byName` in its activity entry; `reviewer` stays the user id
+  (or "<name> (Slack)"). Answers keep `byMemberId`/`byName`. Activity entries for people, Integrations, setup,
+  decisions, memory and learning carry `actedBy(caller)`. The change feed names the person. The pause switch
+  says who flipped it.
+- **tethr knows who is speaking.** A person's turn is stored with `requested_by_member_id` (the app's caller, or
+  the Slack sender; `SendInput.fromMemberId`, else worked out from `requestedByUserId`) and its prompt opens with
+  `fromLine` ("[From Alec Rivera, COO / Operations] …"): the team list's name, one line, letters and plain
+  punctuation only, dropped if it reads as an instruction. System turns keep "[From Tethr, not the user]". The
+  finished run's `run_meta.from` keeps `{ memberId, name }`. The explanation is a bullet in "Talking with the
+  team" (CLAUDE.md v11): only the first bracket line counts. The company text no longer says "You're talking
+  with <admin>". **`persona.ts` was not touched** (changing it resets every session).
+- **Slack** (`slack-chat.ts`, `slack.ts`): any active person whose Slack account is linked drives the chat, and
+  the turn runs as them (`chatBrainAsker` → `slackMember`). A Slack account nobody has is linked by itself only
+  when Slack says its email is exactly one person's (`slackUserEmail`, needs `users:read.email`;
+  `linkSlackByEmail`), never an admin's seat: that stays the admin-confirmed "That's me" flow, which now links
+  the admin who taps it. Approving from Slack asks the same rights (`cardRights.decideViews`); the overseer
+  roster and `TETHR_SLACK_APPROVER_IDS` still name approvers an admin vouched for. "pause" / "resume" in Slack
+  need an admin (a linked admin, or someone on those lists).
+- **The app** (`ui/src/lib/tethr-rights.ts`, `components/tethr/useMe.ts`, `IfRight.tsx`): `GET /tethr/:c/me`
+  (member, role, rights; never a sign-in's id, which `/setup` and `/people` no longer send either:
+  `signInLinked` instead). A card that isn't yours shows "Waiting on <name>" where its buttons were
+  (`WaitingOn` in `chat/decision-cards.tsx`; checklists too); decided cards and the Queue record name the
+  decider (`decidedLine(output, viewerMemberId)`, `deciderWords`). Needs you lists what waits on someone else
+  in its own last group (`splitNeedsYou`); its count is yours. Integrations and an agent's settings sheet
+  are a disabled `fieldset` with a line saying who can change them; "Add someone" and Edit show to admins; the
+  person sheet has the role toggle, whether a sign-in is linked, and Unlink; admins see "Signed in, not on the
+  team yet" on the Team page (`team/unplaced-sign-ins.tsx`: link to someone, or add them). Setup points only
+  admins at itself.
+- **Keep true:** never link a sign-in or a Slack account by a display name; never read the linking email from
+  the request; a new route that changes state asks `requireRight`; a new card kind is classified in
+  `cardDeciders` (unknown kinds fall to "the agent's person or whoever asked", so a kind that changes the team
+  or spends must be added to `ADMIN_CARD_KINDS`).
+- **Not in this phase** (Phase 33): chats are still company-wide, connectors are still the company's, and the
+  chat's own tools act for whoever is speaking (a member can ask tethr to save a goal or remove a note).
+- Tests: `tethr-identity.test.ts` (33: the rights map as a table, `fromLine`, both modes, email linking, the
+  admin seat, every guarded group as admin / member / viewer / not on the team / agent, people and roles,
+  Integrations and the pause switch, agent settings, cards and budgets, questions and checklists, who is
+  speaking in the app and from Slack, Slack linking, Slack approvals and pause, queued messages); UI
+  `lib/tethr-rights.test.ts`, `chat/decision-cards.test.tsx` (+5), `lib/tethr-cards.test.ts`,
+  `team/unplaced-sign-ins.test.ts`.
 
 ## Six UI notes: cards that fold, agents that say when they run, level-ups, a lighter sidebar (2026-11-10)
 

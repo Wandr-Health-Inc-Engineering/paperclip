@@ -7,7 +7,7 @@ import { inboxStore } from "../tethr/inbox/store.js";
 import { mirrorDir } from "../tethr/mirror.js";
 import { TeamInputError } from "../tethr/team-spec.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { requirePerson } from "./tethr-people.js";
+import { requireRight } from "./tethr-people.js";
 
 // Phase 26.3: tethr's Inbox for the page and the chat card. The items with
 // tethr's suggestions, the folders it files into, the rules; and a person's
@@ -42,13 +42,15 @@ export function tethrInboxRoutes(db: Db): Router {
     });
   });
 
-  const person = (handler: (companyId: string, id: string, body: Record<string, unknown>, userId: string | null) => Promise<unknown>) =>
+  // Filing is everyday work: anyone on the team (phase 31). `who` is the name kept on what they filed.
+  const person = (handler: (companyId: string, id: string, body: Record<string, unknown>, userId: string | null, who: string) => Promise<unknown>) =>
     async (req: Parameters<Parameters<typeof router.post>[1]>[0], res: Response) => {
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
-      if (!requirePerson(req, res)) return;
+      const caller = await requireRight(req, res, db, companyId, "work", "file what's in the Inbox");
+      if (!caller) return;
       try {
-        res.json(await handler(companyId, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>, getActorInfo(req).actorId ?? null));
+        res.json(await handler(companyId, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>, getActorInfo(req).actorId ?? null, caller.name ?? "a person"));
       } catch (err) {
         fail(res, err);
       }
@@ -56,7 +58,7 @@ export function tethrInboxRoutes(db: Db): Router {
 
   router.post(
     "/tethr/:companyId/inbox/:id/file",
-    person((companyId, id, body) => inbox.fileTo(companyId, id, String(body.destination ?? ""), { by: "a person" })),
+    person((companyId, id, body, _userId, who) => inbox.fileTo(companyId, id, String(body.destination ?? ""), { by: who })),
   );
   router.post("/tethr/:companyId/inbox/:id/leave", person((companyId, id) => inbox.leave(companyId, id)));
   router.post("/tethr/:companyId/inbox/:id/put-back", person((companyId, id) => inbox.putBack(companyId, id)));

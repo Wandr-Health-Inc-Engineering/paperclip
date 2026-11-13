@@ -196,6 +196,7 @@ export async function runTaskInOperationsChat(
     threadId,
     text: scheduledTurnText(issue, getSetup(companyId).timezone, input.now?.() ?? new Date()),
     kind: "system",
+    job: "scheduled",
   });
   const waitMs = input.waitMs ?? SCHEDULED_TURN_MAX_MS;
   const { row, timedOut } = await waitForTurn(db, routeRunId, { waitMs, pollMs: input.pollMs ?? 2 * SECOND });

@@ -390,6 +390,48 @@ M9. **The agent-reachable routes are people-only, not admin-only.** Roles arrive
     deletes, and the notes about a message are added to its turn. Hermes still holds past conversations and skills.
     Hermes Holographic was not used: a community plugin made for Hermes agent turns, which tethr never runs.
 
+## Phase 29.1 decisions (model, effort and a cost meter, 2026-11-12)
+
+Numbered E1 to E9 so they can't collide with the other work built at the same time.
+
+E1. **The model and the effort are decided apart.** Each takes the first setting that names it (chat,
+    agent, lead, row, default), so an agent with only its own effort still follows its lead's model.
+    `why` names the source of each part. Deciding them as one unit would make "Low effort for this chat"
+    silently pin the model too.
+E2. **An agent's chat has no pick of its own.** Every turn in an agent's thread is the agent's work (job
+    `agents`), a person's message included, and the per-chat route answers 409 there; the chip edits the
+    agent's setting. Two settings for one thread would flip its model between a task and a message, and
+    every flip starts its session over.
+E3. **A model change starts a fresh session; effort never does.** As planned: the saved session records
+    its model and is resumed only on a match, else the turn takes the recap path. A session saved before
+    this counts as made with the chat default, so nothing resets on upgrade. The cost is real where two
+    kinds of work share a thread: check-ins and the daily review run in the main chat, so a `scheduled`
+    row on another model starts the main chat's session fresh each time. The row says so; the default is
+    "same as chat". The spike that could relax this (does `--resume` keep the conversation on another
+    model) needs real Claude and wasn't run.
+E4. **A private turn is `quick` and a study step is `study_<room>` by where they enter the runner**, not
+    by what the caller says, so neither can be mislabelled into a heavier row. Callers name only
+    `scheduled`. (The brief listed `watch.ts` and `learn/study.ts` as callers that name their job; their
+    entry points do it for them and those files are unchanged.)
+E5. **A heavier model is a `spend` card, part by part.** With `update_agent`, the part within the limits
+    (at or below the chat's tier, effort up to High) applies at once and the heavier part goes on a
+    `team_change` card with sensitivity `spend`: it uses up the shared limit faster, and `spend` is
+    structurally outside auto-approve where `org` is not. A model whose tier tethr can't tell counts as
+    heavier. A new agent asking for one is a card even under Automatic (sensitivity `org`, like a proposal
+    with a tool on Automatic).
+E6. **`run_meta` keeps both the model asked for and the one reported.** The turn line shows what was
+    chosen ("Sonnet"); the price and the by-model breakdown use the full id the run reported
+    ("claude-sonnet-5"), so the meter stays right when a short name starts pointing at a newer model.
+E7. **Two answers for an unknown model.** The cost meter says "no price" (null) and counts those turns
+    apart; the classic engine's `rateForModel` still returns a Sonnet-class rate, because its budget hard
+    stops need a number. Its existing tests are unchanged. Sonnet 5 on the classic engine now prices at
+    2 / 10 instead of 3 / 15 (the current price).
+E8. **Haiku's long-prompt price is decided per turn, by its largest prompt.** A turn's totals aren't
+    split by call, so a turn with any prompt over 100k tokens is priced at the higher rate throughout: an
+    upper bound, on the one model where it applies.
+E9. **The quick-check default is a default row, not saved data.** `quick: Haiku, low` lives in
+    `TETHR_DEFAULT_JOB_CHOICES`; a saved empty row means "same as chat". So the default can change later
+    without rewriting anyone's file, and "same as chat" is still expressible.
 ## Phase 30 decisions (one truth, shared facts)
 
 Mark, 2026-11-12: "one agent changed budget to 900 but my main tethr thought budget was higher so there
@@ -491,6 +533,44 @@ UI for tethr on the team." Plan: `tasks/enhancement-2026-11-12.md`, Phase 30b.
 - **30b.13 Ports are pills, sub-agents are nodes.** A connection carries its name inside a pill, so nothing
   hangs beside it, and the pills on a side line up on one edge. A sub-agent has its own icon, dot and ring
   at a smaller size, and says its name when pointed at or focused, instead of being an anonymous dot.
+
+## Phase 31 decisions (identity and roles, 2026-11-12)
+
+Plan: `tasks/enhancement-2026-11-12.md`, Finding 3 and Phase 31. Numbered 31.x.
+
+- **31.1 Rights are one pure map; the routes only ask it.** `server/src/tethr/rights.ts` takes who is asking
+  and the thing and answers yes or no. `requireRight` in the routes and the Slack paths call it; nothing else
+  decides. Agents keep being refused first, with the old wording, so the phase 30 guards stand.
+- **31.2 An email links a sign-in only when core holds it, and never to an admin's seat.** Core doesn't verify
+  emails (`requireEmailVerification: false`), so an email is a weak proof. It is enough to become an ordinary
+  member whose row an admin already made with that email (and only for a sign-in that already has access to
+  the company); an admin's seat is placed by hand, unless the sign-in already runs the instance. Names never
+  link anything.
+- **31.3 Core's roles cap tethr's.** Core's read-only membership stays read-only whatever the person's row
+  says; an instance admin is an admin (they can already reset and edit the environment). A sign-in with access
+  and no person only reads until an admin places it.
+- **31.4 Money and outward cards belong to the agent's person, not to whoever was chatting.** An outward card
+  runs on the company's connectors, so "the person whose chat it came from" is not enough: tethr's own outward
+  cards are an admin's, an agent's are its person's. Money goes further: its person may approve only an amount
+  tethr read and found inside the connection's approved budget, and the card records that when the gate makes
+  it (the account was just read there). Team, budget, skill and memory cards are an admin's.
+- **31.5 The run records the sender in a column, and in `run_meta` when it finishes.** Cards and questions are
+  made mid-turn and need the sender then; `run_meta` is written once, at the end, and the cost meter expects it
+  whole. So `requested_by_member_id` (migration 0103) is set when the turn is queued, and `run_meta.from` keeps
+  the name as it was.
+- **31.6 The reviewer stays an id; the name is kept beside it.** `reviewer` is read in many places ("auto:@tag",
+  "<name> (Slack)", the approval row). The person's row and name go on the card (`meta.decidedBy`) and in the
+  activity entry, and the app shows those.
+- **31.7 Goals stay any member's; removing memory is an admin's.** The chat's `save_goal` already lets anyone
+  on the team change a goal, so the route follows. Retiring or removing a note, tidying, and removing a skill
+  are an admin's, as the brief says. The chat's own tools still act for whoever is speaking (Phase 33).
+- **31.8 Slack's own email may link a member, never an admin.** Slack checks the emails of its workspace, so a
+  member's Slack account links without a tap. An admin's seat keeps the admin-confirmed "That's me" flow, which
+  links the admin who taps it. The pause command in Slack needs an admin now: before, anyone who could message
+  the bot could pause every agent.
+- **31.9 The app is told, it doesn't work it out.** The server marks every card with `decide { can, waitingOn }`
+  and `/me` carries the rights as yes or no; the UI only hides, disables and words. The sign-in's id is never
+  sent to the app.
 
 ## Core changes (keep merge-safe)
 

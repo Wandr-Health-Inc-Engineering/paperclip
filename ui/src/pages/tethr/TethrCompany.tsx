@@ -18,6 +18,8 @@ import { AgentSettingsSheet } from "./chat/agent-settings";
 import { TeamLive } from "./team/LiveView";
 import { PersonSheet } from "./team/person-sheet";
 import { TeamViewSwitch, useTeamView } from "./team/view-switch";
+import { UnplacedSignIns } from "./team/unplaced-sign-ins";
+import { IfRight } from "@/components/tethr/IfRight";
 import { TETHR_ARCHIVE_PAUSE_REASON, tethrApi, tethrKeys, type TethrMember, type TethrTeamAgent } from "@/api/tethr";
 
 // The Team page is an org chart (Mark, 2026-11-11: "formatted as an org structure and
@@ -109,12 +111,16 @@ export function TethrCompany() {
         )}
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <TeamViewSwitch view={view} onChange={setView} />
-          <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">
-            <UserPlus className="h-3.5 w-3.5" />
-            Add someone
-          </button>
+          <IfRight right="people">
+            <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">
+              <UserPlus className="h-3.5 w-3.5" />
+              Add someone
+            </button>
+          </IfRight>
         </div>
       </header>
+
+      <UnplacedSignIns companyId={selectedCompanyId} />
 
       {view === "live" ? (
         <TeamLive
@@ -547,12 +553,14 @@ function Detail({
           {theirs.length ? theirs.map((a) => a.name).join(", ") : "None answer to them yet"}
         </Fact>
         <Fact label="On Slack">{m.slackUserId ? <span className="font-mono text-[12.5px]">{m.slackUserId}</span> : m.role === "admin" ? "Not linked yet" : "Not linked: their agents' Slack notes go to the admin instead"}</Fact>
+        <IfRight right="people">
         <Actions>
           <button type="button" onClick={() => onEditPerson(m)} className="tethr-btn tethr-btn-glass h-9 px-4 text-[13px]">
             <Pencil className="h-3.5 w-3.5" />
             Edit
           </button>
         </Actions>
+        </IfRight>
       </DetailFrame>
     );
   }

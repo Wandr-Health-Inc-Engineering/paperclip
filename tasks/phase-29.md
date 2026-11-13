@@ -234,6 +234,11 @@ should cover it but this exact case (same folder, different account) hasn't been
 
 ### 29.1 Model and effort (Claude only). Small
 
+**Built 2026-11-12** with the cost meter from `tasks/enhancement-2026-11-12.md` (migration 0102; CLAUDE.md
+"Model and effort everywhere, and a cost meter"; DECISIONS E1-E9). Not done: the spike below (it needs real
+Claude on a throwaway), so a model change always starts a fresh session with the recap, and the "done when"
+check on a throwaway.
+
 Server:
 - `model-choice.ts` with the resolver, the job list, the model list and tiers (shared with the UI
   through `packages/shared`), the effort list.

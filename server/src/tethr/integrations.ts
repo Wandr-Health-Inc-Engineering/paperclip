@@ -1,5 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  isTethrEffort,
+  isTethrModelId,
+  TETHR_DEFAULT_JOB_CHOICES,
+  TETHR_DEFAULT_MODEL,
+  TETHR_MODEL_JOBS,
+  type TethrEffort,
+  type TethrJobChoice,
+  type TethrModelJob,
+} from "@paperclipai/shared";
 import { resolvePaperclipInstanceRoot } from "../home-paths.js";
 import { serialize, writeAtomic } from "./atomic.js";
 import type { ConnectorMode } from "./assistant/policy.js";
@@ -90,12 +100,25 @@ export interface ConnectorSetting {
   owner?: string | null;
 }
 
+/** Phase 29.1: a model and effort per kind of work. A kind with no row follows the chat. */
+export type JobChoices = Partial<Record<TethrModelJob, TethrJobChoice>>;
+
+/** The chat engine and what it thinks on. Only assistant/model-choice.ts decides a turn's model from this. */
+export interface AssistantSettings {
+  engine: ChatEngine;
+  /** The chat's default model. */
+  model: string;
+  /** The chat's default effort ("auto" sends none). */
+  effort: TethrEffort;
+  jobs: JobChoices;
+}
+
 export interface IntegrationsConfig {
   defaultMode: ConnectorMode;
   connectors: Record<string, ConnectorSetting>;
   internalAddresses: string[];
   shell: "off" | "ask";
-  assistant: { engine: ChatEngine; model: string };
+  assistant: AssistantSettings;
   team: TeamSettings;
   /** Tool names seen per connector (filled from real turns). */
   discovered?: { at: string; connectors: Record<string, string[]> };
@@ -113,9 +136,18 @@ export const DEFAULT_INTEGRATIONS: IntegrationsConfig = {
   },
   internalAddresses: ["travelwithwandr.com"],
   shell: "off",
-  assistant: { engine: "session", model: "sonnet" },
+  assistant: { engine: "session", model: TETHR_DEFAULT_MODEL, effort: "auto", jobs: TETHR_DEFAULT_JOB_CHOICES },
   team: DEFAULT_TEAM,
 };
+
+/** Assistant settings with every field filled in. A saved row for a kind of work replaces its default row. */
+function mergeAssistant(...parts: Array<Partial<AssistantSettings> | undefined>): AssistantSettings {
+  let merged: AssistantSettings = { ...DEFAULT_INTEGRATIONS.assistant, jobs: { ...DEFAULT_INTEGRATIONS.assistant.jobs } };
+  for (const part of parts) {
+    if (part) merged = { ...merged, ...part, jobs: { ...merged.jobs, ...(part.jobs ?? {}) } };
+  }
+  return merged;
+}
 
 interface FileShape {
   [companyId: string]: Partial<IntegrationsConfig>;
@@ -141,7 +173,7 @@ export function getIntegrations(companyId: string): IntegrationsConfig {
     ...DEFAULT_INTEGRATIONS,
     ...saved,
     connectors: { ...DEFAULT_INTEGRATIONS.connectors, ...(saved.connectors ?? {}) },
-    assistant: { ...DEFAULT_INTEGRATIONS.assistant, ...(saved.assistant ?? {}) },
+    assistant: mergeAssistant(saved.assistant),
     team: mergeTeam(saved.team),
     internalAddresses: saved.internalAddresses ?? DEFAULT_INTEGRATIONS.internalAddresses,
   };
@@ -162,7 +194,7 @@ export async function updateIntegrations(
       ...patch,
       // One connector's patch changes only what it names (its mode, its scope or its autonomy).
       connectors: mergeConnectors(current.connectors ?? {}, patch.connectors ?? {}),
-      assistant: { ...(current.assistant ?? DEFAULT_INTEGRATIONS.assistant), ...(patch.assistant ?? {}) },
+      assistant: mergeAssistant(current.assistant, patch.assistant),
       team: mergeTeam(current.team, patch.team),
     };
     await writeAtomic(file, JSON.stringify(data, null, 2));
@@ -227,6 +259,24 @@ function sanitizeAutonomy(raw: unknown): ConnectorAutonomy | null {
   return { spend: { mode: spendMode, monthlyCapUsd }, outside: kind(r.outside), deletes: kind(r.deletes) };
 }
 
+/** One kind of work's row from the Integrations page: null (or nothing usable) = the same as the chat. */
+function sanitizeJobChoice(raw: unknown): TethrJobChoice {
+  if (!raw || typeof raw !== "object") return {};
+  const r = raw as Record<string, unknown>;
+  const model = typeof r.model === "string" ? r.model.trim() : "";
+  return { ...(isTethrModelId(model) ? { model } : {}), ...(isTethrEffort(r.effort) ? { effort: r.effort } : {}) };
+}
+
+function sanitizeJobChoices(raw: unknown): JobChoices {
+  const jobs: JobChoices = {};
+  if (!raw || typeof raw !== "object") return jobs;
+  for (const job of TETHR_MODEL_JOBS) {
+    // The chat has no row: its setting is the default itself.
+    if (job !== "chat" && job in (raw as object)) jobs[job] = sanitizeJobChoice((raw as Record<string, unknown>)[job]);
+  }
+  return jobs;
+}
+
 /** A connection's owner from the Integrations page: an agent's @tag, null to clear it, undefined when not given or malformed. */
 function sanitizeOwner(raw: unknown): string | null | undefined {
   if (raw === null) return null;
@@ -268,12 +318,13 @@ export function sanitizeIntegrationsPatch(body: Record<string, unknown>): Partia
   if (body.shell === "off" || body.shell === "ask") patch.shell = body.shell;
   if (body.assistant && typeof body.assistant === "object") {
     const a = body.assistant as Record<string, unknown>;
-    const assistant: Partial<IntegrationsConfig["assistant"]> = {};
+    const assistant: Partial<AssistantSettings> = {};
     if (a.engine === "session" || a.engine === "routing") assistant.engine = a.engine;
-    // A model name only: letters, digits, dots and dashes, never starting with a
-    // dash (it's passed to the CLI as --model <value>).
-    if (typeof a.model === "string" && /^[a-z0-9][a-z0-9.\-]{1,59}$/i.test(a.model.trim())) assistant.model = a.model.trim();
-    patch.assistant = assistant as IntegrationsConfig["assistant"];
+    // A model name only (it's passed to the CLI as --model <value>): see isTethrModelId.
+    if (typeof a.model === "string" && isTethrModelId(a.model.trim())) assistant.model = a.model.trim();
+    if (isTethrEffort(a.effort)) assistant.effort = a.effort;
+    if (a.jobs !== undefined) assistant.jobs = sanitizeJobChoices(a.jobs);
+    patch.assistant = assistant as AssistantSettings;
   }
   if (body.team && typeof body.team === "object") {
     const t = body.team as Record<string, unknown>;

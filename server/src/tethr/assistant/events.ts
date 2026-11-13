@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { TethrRouteHop } from "@paperclipai/db";
+import type { TethrRunTokens } from "@paperclipai/shared";
 import { classify, type PolicyContext } from "./policy.js";
 import { SAVED_FILE_RE } from "./tethr-tools.js";
 
@@ -19,6 +20,18 @@ export interface TurnState {
   /** Prompt size of the latest model call (input + cache read + cache write):
    * the session's real context size, used to decide when to rotate it. */
   contextTokens: number | null;
+  /** The full model id the run said it's on (the init event). */
+  model: string | null;
+  /** What the whole turn used, from its closing result event: all four counts.
+   * (Core's adapter reads only three of them: cache writes are missing there.) */
+  usage: TethrRunTokens | null;
+  /** The same, added up call by call as the turn streams: what's known when a
+   * turn is stopped or dies before its result event. */
+  streamedUsage: TethrRunTokens;
+  /** The largest prompt of any model call this turn (some models cost more on long prompts). */
+  largestPromptTokens: number;
+  /** Internal: output tokens already counted for the model call that is streaming now. */
+  callOutputCounted: number;
   /** Internal: did the current assistant message stream deltas? */
   deltaInMessage: boolean;
   /** Internal: a new message started after some text, so add a paragraph break. */
@@ -34,6 +47,11 @@ export function newTurnState(): TurnState {
     resultText: null,
     resultIsError: false,
     contextTokens: null,
+    model: null,
+    usage: null,
+    streamedUsage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
+    largestPromptTokens: 0,
+    callOutputCounted: 0,
     deltaInMessage: false,
     pendingBreak: false,
   };
@@ -55,12 +73,27 @@ function appendText(state: TurnState, chunk: string) {
   state.text += chunk;
 }
 
-function noteUsage(state: TurnState, usage: unknown) {
-  if (!usage || typeof usage !== "object") return;
+/** A usage object's four counts (missing ones are zero), or null when it isn't one. */
+function tokensOf(usage: unknown): TethrRunTokens | null {
+  if (!usage || typeof usage !== "object") return null;
   const u = usage as Record<string, unknown>;
-  const n = (k: string) => (typeof u[k] === "number" ? (u[k] as number) : 0);
-  const total = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+  const n = (k: string) => (typeof u[k] === "number" && Number.isFinite(u[k]) ? Math.max(0, u[k] as number) : 0);
+  return { input: n("input_tokens"), cacheWrite: n("cache_creation_input_tokens"), cacheRead: n("cache_read_input_tokens"), output: n("output_tokens") };
+}
+
+function noteUsage(state: TurnState, usage: unknown) {
+  const t = tokensOf(usage);
+  if (!t) return;
+  const total = t.input + t.cacheRead + t.cacheWrite;
   if (total > 0) state.contextTokens = total;
+  state.largestPromptTokens = Math.max(state.largestPromptTokens, total);
+}
+
+/** What the turn used: its result event's totals, else what streamed so far, else null (no model call was seen). */
+export function turnTokens(state: TurnState): TethrRunTokens | null {
+  if (state.usage) return state.usage;
+  const s = state.streamedUsage;
+  return s.input + s.cacheWrite + s.cacheRead + s.output > 0 ? { ...s } : null;
 }
 
 function relativeFile(file: string, ctx: EventContext): string {
@@ -90,14 +123,31 @@ export function applyStreamLine(state: TurnState, line: string, ctx: EventContex
   switch (ev.type) {
     case "system": {
       if (ev.subtype === "init" && typeof ev.session_id === "string") state.sessionId = ev.session_id;
+      if (ev.subtype === "init" && typeof ev.model === "string" && ev.model.trim()) state.model = ev.model.trim();
       return false;
     }
     case "stream_event": {
       const event = (ev.event ?? {}) as Record<string, unknown>;
       if (event.type === "message_start") {
-        noteUsage(state, ((event.message ?? {}) as Record<string, unknown>).usage);
+        const usage = ((event.message ?? {}) as Record<string, unknown>).usage;
+        noteUsage(state, usage);
+        // One per model call: its prompt is counted here, its output when it ends.
+        const started = tokensOf(usage);
+        if (started) {
+          state.streamedUsage.input += started.input;
+          state.streamedUsage.cacheWrite += started.cacheWrite;
+          state.streamedUsage.cacheRead += started.cacheRead;
+        }
+        state.callOutputCounted = 0;
         state.deltaInMessage = false;
         if (state.text) state.pendingBreak = true;
+        return false;
+      }
+      if (event.type === "message_delta") {
+        // A call's output count is a running total: add only what's new since the last one.
+        const soFar = tokensOf(event.usage)?.output ?? 0;
+        state.streamedUsage.output += Math.max(0, soFar - state.callOutputCounted);
+        state.callOutputCounted = Math.max(state.callOutputCounted, soFar);
         return false;
       }
       const delta = (event.delta ?? {}) as Record<string, unknown>;
@@ -175,6 +225,7 @@ export function applyStreamLine(state: TurnState, line: string, ctx: EventContex
     case "result": {
       state.resultText = typeof ev.result === "string" ? ev.result : null;
       state.resultIsError = ev.is_error === true;
+      state.usage = tokensOf(ev.usage) ?? state.usage;
       if (!state.text && state.resultText && !state.resultIsError) {
         appendText(state, state.resultText);
         return true;

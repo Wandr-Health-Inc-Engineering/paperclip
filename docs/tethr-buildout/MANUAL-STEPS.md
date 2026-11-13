@@ -289,6 +289,36 @@ Either:
 
 Nothing spends on its own because of this: spending still follows each agent's Spending setting.
 
+### C6g · Before a second person signs in: switch to signed-in mode (phase 31) — ~15 min, yours alone
+
+On this Mac tethr runs with nobody signing in: whoever opens it is the admin. That is unchanged, and
+nothing here is needed while you are the only one using it. Do this only when a teammate should get
+their own sign-in.
+
+1. **Check your own row first.** Team page → your name → Edit: your email is the one you will sign in
+   with, and Admin is on.
+2. **Switch the mode.** In the instance `.env` (Environment page, core settings): set
+   `PAPERCLIP_DEPLOYMENT_MODE=authenticated` and a `BETTER_AUTH_SECRET` (a long random string), then
+   restart tethr. Create your sign-in on the first visit. Because the instance was a local one before,
+   tethr's start-up log prints a one-time link to claim ownership: open it while signed in. That makes
+   your sign-in the instance admin with access to the company.
+3. **You are an admin at once** (the instance admin always is). If your sign-in's email matches your
+   row, tethr links the two by itself. If it doesn't: Team page → "Signed in, not on the team yet" →
+   pick your name → Link.
+4. **Add each teammate** on the Team page (name, position, their email; Admin off unless they should
+   run tethr with you), then invite them from Company settings → Invites. When they sign in with that
+   same email they are on the team as that person. An admin's seat is never taken by an email alone:
+   link another admin by hand from "Signed in, not on the team yet".
+5. **Link Slack accounts** so cards and Slack reach the right person: Team page → the person → Slack
+   member ID. A member's account also links by itself the first time they write to tethr in Slack, if
+   Slack says the email is theirs (the Slack app needs `users:read.email`).
+6. **Check it took:** sign in as a teammate (or ask them): Integrations shows "Only an admin can change
+   Integrations", and a card from an agent that isn't theirs says "Waiting on <name>".
+
+What a member can do: use the chat, work with files, goals and the Inbox, and decide the cards and
+settings of the agents that answer to them (money only inside the approved budget). Everything else is
+an admin's. Until Phase 33, the chat and the connected tools are still shared by everyone on the team.
+
 ### C7 · Deferred (no action needed now)
 
 - **Ads pair (Tailwind/Ledger):** excluded until Google Ads MCP auth + Chrome-action layer works

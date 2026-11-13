@@ -11,6 +11,7 @@ import { adminFirstName, companyProfileService } from "../tethr/company.js";
 import { autonomyFor, getIntegrations, modeFor } from "../tethr/integrations.js";
 import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, type AgentSettings } from "../tethr/agent-settings.js";
 import { kindsForConnector } from "../tethr/assistant/policy.js";
+import { choiceForTurn, ModelChoiceError, parseChoicePatch } from "../tethr/assistant/model-choice.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
 import { getRoster } from "../tethr/overseers.js";
 import { getSetup } from "../tethr/setup.js";
@@ -18,7 +19,11 @@ import { AGENT_REPORT_SOURCE } from "../tethr/team-report.js";
 import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposalBrief, validateConnectors, validateIcon } from "../tethr/team-spec.js";
 import { describePatch, teamConnectorLabels, teamService, type TeamAgent, type TeamPatch } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { requirePerson } from "./tethr-people.js";
+import { refuse, requireRight } from "./tethr-people.js";
+import { firstNameOf } from "../tethr/company.js";
+import { canChangeAgent } from "../tethr/rights.js";
+import { cardRightsService } from "../tethr/card-rights.js";
+import { callerOf } from "../tethr/identity.js";
 import { setApprovedBudget } from "../tethr/facts/budget.js";
 import { personBy } from "../tethr/facts/who.js";
 
@@ -45,6 +50,7 @@ export function tethrTeamRoutes(db: Db): Router {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const team = teamService(db);
+    const caller = await callerOf(req, db, companyId);
     const agents = await team.list(companyId);
     const ids = agents.map((a) => a.agentId);
     const tz = getSetup(companyId).timezone;
@@ -105,6 +111,8 @@ export function tethrTeamRoutes(db: Db): Router {
           ownerName: a.owner?.name ?? (roster[a.ownerRole]?.name || null),
           // The person on the leadership it answers to (people.ts): picked, or whoever fits its job.
           owner: a.owner ? { memberId: a.owner.memberId, name: a.owner.name, title: a.owner.title, chosen: a.owner.chosen } : null,
+          // Phase 31: may the person looking change its settings or pause it (an admin, or its person)?
+          canChange: canChangeAgent(caller, { ownerMemberId: a.owner?.memberId ?? null }),
           maxRunsPerDay: a.maxRunsPerDay,
           runsToday: await team.runsToday(a.agentId),
           openTasks: await team.openTasks(a.agentId),
@@ -121,6 +129,8 @@ export function tethrTeamRoutes(db: Db): Router {
           settingsSummary: summaryFor(a, agents),
           // Phase 28: the learned skills it's told to load.
           skills: a.skills.map((s) => s.name),
+          // Phase 29.1: what its turns think on, and which setting decides it.
+          modelChoice: modelChoiceFor(companyId, a, agents),
         })),
       ),
     });
@@ -133,6 +143,17 @@ export function tethrTeamRoutes(db: Db): Router {
     return settingsSummary(Object.keys(owner.settings).length ? owner.settings : undefined, a.connectors);
   }
 
+  /** What an agent thinks on now, its own setting, and what it would follow without one. */
+  function modelChoiceFor(companyId: string, a: TeamAgent, all: TeamAgent[]) {
+    const lead = all.find((x) => x.tag === a.leadTag) ?? null;
+    const base = { companyId, threadId: a.threadId, job: "agents" as const, lead };
+    return {
+      own: { model: a.model, effort: a.effort },
+      now: choiceForTurn({ ...base, agent: a }),
+      follows: choiceForTurn({ ...base, agent: { tag: a.tag, model: null, effort: null } }),
+    };
+  }
+
   router.get("/tethr/:companyId/team/:tag/settings", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -143,6 +164,7 @@ export function tethrTeamRoutes(db: Db): Router {
       return;
     }
     const cfg = getIntegrations(companyId);
+    const viewer = await callerOf(req, db, companyId);
     const lead = all.find((a) => a.tag === agent.leadTag) ?? null;
     const owner = settingsOwner(agent, lead);
     const tools = agent.connectors.filter((c) => !SETTINGLESS_TOOLS.has(c));
@@ -152,6 +174,9 @@ export function tethrTeamRoutes(db: Db): Router {
       icon: agent.icon,
       // A sub-agent's settings live on its lead.
       settingsFrom: lead ? lead.tag : null,
+      // Phase 31: its person or an admin changes it; the approved budget and its person are an admin's.
+      canChange: canChangeAgent(viewer, { ownerMemberId: agent.owner?.memberId ?? null }),
+      adminOnly: viewer.role !== "admin" ? ["ownerMemberId", "monthlyCapUsd"] : [],
       connectors: agent.connectors,
       tools: tools.map((connector) => {
         const effective = effectiveSettings(cfg, owner, connector);
@@ -172,6 +197,8 @@ export function tethrTeamRoutes(db: Db): Router {
       ),
       summary: summaryFor(agent, all),
       limits: { budgetMonthlyUsd: agent.budgetMonthlyCents / 100, maxRunsPerDay: agent.maxRunsPerDay, spentMonthlyUsd: agent.spentMonthlyCents / 100 },
+      // Its own model and effort (a sub-agent may have its own), and what it follows without them.
+      modelChoice: modelChoiceFor(companyId, agent, all),
       paused: agent.paused,
       // Whom it answers to, and who could be picked (a sub-agent answers to its lead's person).
       owner: agent.owner ? { memberId: agent.owner.memberId, name: agent.owner.name, title: agent.owner.title, chosen: agent.owner.chosen } : null,
@@ -189,7 +216,8 @@ export function tethrTeamRoutes(db: Db): Router {
   router.put("/tethr/:companyId/team/:tag/settings", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "change an agent's settings");
+    if (!caller) return;
     const actor = getActorInfo(req);
     const team = teamService(db);
     const agent = await team.get(companyId, String(req.params.tag));
@@ -198,6 +226,16 @@ export function tethrTeamRoutes(db: Db): Router {
       return;
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
+    // Phase 31: an agent's settings are its person's or an admin's. Its person works inside what an
+    // admin set: the connection's approved budget and who the agent answers to stay an admin's.
+    if (!canChangeAgent(caller, { ownerMemberId: agent.owner?.memberId ?? null })) {
+      refuse(res, `Only an admin or ${agent.owner?.name ?? "the person it answers to"} can change ${agent.tag}'s settings.`);
+      return;
+    }
+    if (caller.role !== "admin" && (body.ownerMemberId !== undefined || capsGiven(body.tools).length)) {
+      refuse(res, body.ownerMemberId !== undefined ? `Only an admin can change who ${agent.tag} answers to.` : "Only an admin can change a connection's approved budget.");
+      return;
+    }
     try {
       const patch: TeamPatch = {};
       const cfg = getIntegrations(companyId);
@@ -231,7 +269,7 @@ export function tethrTeamRoutes(db: Db): Router {
         patch.settings = { ...before, ...parseAgentSettings(body.tools, tools, { byPerson: true, before }) };
         // There is one budget per connection (phase 30): a cap typed in an agent's sheet is the
         // connection's approved budget, for tethr and every agent that uses it.
-        const who = { by: await personBy(db, companyId, actor.actorId), how: "by_hand" as const };
+        const who = { by: caller.name ? { kind: "person" as const, name: caller.name } : await personBy(db, companyId, actor.actorId), how: "by_hand" as const };
         for (const tool of capsGiven(body.tools)) {
           const cap = patch.settings[tool]?.autonomy.spend.monthlyCapUsd ?? null;
           await setApprovedBudget(db, companyId, tool, cap, who);
@@ -249,6 +287,8 @@ export function tethrTeamRoutes(db: Db): Router {
       }
       // Its icon is its own, a sub-agent's too (it's not one of the settings that live on a lead).
       if (body.icon !== undefined) patch.icon = validateIcon(body.icon);
+      // So are its model and effort. A person may set anything, a typed model id included; null follows.
+      Object.assign(patch, parseChoicePatch({ model: body.model, effort: body.effort }, { byPerson: true }));
       // The person it answers to: someone on the leadership, or null for whoever fits its job.
       if (body.ownerMemberId !== undefined) {
         if (agent.leadTag) {
@@ -275,9 +315,9 @@ export function tethrTeamRoutes(db: Db): Router {
       if (job.length) {
         await chats.addNote(companyId, chats.mainThreadId(companyId), `${updated.tag}'s job was changed by hand in tethr: ${job.join("; ")}.`).catch(() => {});
       }
-      res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner });
+      res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner, model: updated.model, effort: updated.effort });
     } catch (err) {
-      if (err instanceof TeamInputError || err instanceof AgentSettingsError) {
+      if (err instanceof TeamInputError || err instanceof AgentSettingsError || err instanceof ModelChoiceError) {
         res.status(400).json({ error: err.message });
         return;
       }
@@ -290,7 +330,18 @@ export function tethrTeamRoutes(db: Db): Router {
   router.get("/tethr/:companyId/needs-you", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    res.json(await needsYou(db, companyId));
+    const all = await needsYou(db, companyId);
+    // Phase 31: each item says whether the person looking may act on it; `count` is what waits on them.
+    const asks = [...all.questions, ...all.connections, ...all.checklists];
+    const mark = await cardRightsService(db).marker(companyId, await callerOf(req, db, companyId), all.approvals, asks);
+    const marked = {
+      approvals: all.approvals.map(mark.card),
+      questions: all.questions.map(mark.ask),
+      connections: all.connections.map(mark.ask),
+      checklists: all.checklists.map(mark.ask),
+    };
+    const mine = [...marked.approvals, ...marked.questions, ...marked.connections, ...marked.checklists].filter((item) => item.decide.can).length;
+    res.json({ ...marked, count: mine, total: all.count });
   });
 
   // After a key or a connector setting was saved from a card: close the cards it
@@ -298,7 +349,7 @@ export function tethrTeamRoutes(db: Db): Router {
   router.post("/tethr/:companyId/team/recheck", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    if (!(await requireRight(req, res, db, companyId, "work", "check the connections again"))) return;
     res.json(await recheckConnections(db, companyId));
   });
 
@@ -306,8 +357,14 @@ export function tethrTeamRoutes(db: Db): Router {
   router.post("/tethr/:companyId/team/:tag/pause", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "pause or resume an agent");
+    if (!caller) return;
     const actor = getActorInfo(req);
+    const target = await teamService(db).get(companyId, String(req.params.tag));
+    if (target && !canChangeAgent(caller, { ownerMemberId: target.owner?.memberId ?? null })) {
+      refuse(res, `Only an admin or ${target.owner?.name ?? "the person it answers to"} can pause or resume ${target.tag}.`);
+      return;
+    }
     try {
       // tethr hears through the change feed (team.setPaused).
       const agent = await teamService(db).setPaused(companyId, String(req.params.tag), req.body?.paused !== false, { userId: actor.actorId });
@@ -325,14 +382,15 @@ export function tethrTeamRoutes(db: Db): Router {
   router.post("/tethr/:companyId/team/propose", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res)) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "ask tethr to suggest agents");
+    if (!caller) return;
     const actor = getActorInfo(req);
     const profile = await companyProfileService(db).get(companyId);
     const ids = await getAssistantRunner(db).send({
       companyId,
       threadId: chats.mainThreadId(companyId),
       kind: "system",
-      text: teamProposalBrief(adminFirstName(profile)),
+      text: teamProposalBrief(firstNameOf(caller.member?.name) ?? adminFirstName(profile)),
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
     });
     res.json(ids);

@@ -1,4 +1,5 @@
 import type { Db } from "@paperclipai/db";
+import { TETHR_EFFORT_LABELS, TETHR_JOB_LABELS, TETHR_MODEL_JOBS, tethrChoiceWords, tethrModelLabel, type TethrEffort, type TethrJobChoice } from "@paperclipai/shared";
 import type { AgentSettings } from "../agent-settings.js";
 import { autonomyFor, getIntegrations, modeFor, updateIntegrations, type ConnectorAutonomy, type IntegrationsConfig } from "../integrations.js";
 import { scheduleWords, type TeamSchedule } from "../team-spec.js";
@@ -57,7 +58,29 @@ function settingLines(tool: string, before: ToolSetting, after: ToolSetting, who
   return lines;
 }
 
-/** What a save on Integrations changed: modes, what runs on its own, budgets, owners, the team's limits. */
+/** A model and effort setting in a few words; nothing set = it follows the setting above it. */
+function choiceWords(choice: { model?: string | null; effort?: TethrEffort | null } | undefined, follows: string): string {
+  const parts = [choice?.model ? tethrModelLabel(choice.model) : null, choice?.effort ? `${TETHR_EFFORT_LABELS[choice.effort]} effort` : null].filter(Boolean);
+  return parts.length ? parts.join(", ") : follows;
+}
+
+const SAME_AS_CHAT = "the same as the chat";
+
+/** What tethr thinks on, as feed entries: the chat's default and each kind of work's own row. */
+function thinkingChanges(before: IntegrationsConfig, after: IntegrationsConfig): Array<{ summary: string; subject: string; from: string; to: string }> {
+  const out: Array<{ summary: string; subject: string; from: string; to: string }> = [];
+  const [was, now] = [tethrChoiceWords(before.assistant), tethrChoiceWords(after.assistant)];
+  if (was !== now) out.push({ summary: `set what the chat runs on from ${was} to ${now}`, subject: "model", from: was, to: now });
+  for (const job of TETHR_MODEL_JOBS) {
+    if (job === "chat") continue;
+    const rowWords = (row: TethrJobChoice | undefined) => choiceWords(row, SAME_AS_CHAT);
+    const [rowWas, rowNow] = [rowWords(before.assistant.jobs[job]), rowWords(after.assistant.jobs[job])];
+    if (rowWas !== rowNow) out.push({ summary: `set what "${TETHR_JOB_LABELS[job].label}" runs on from ${rowWas} to ${rowNow}`, subject: "model", from: rowWas, to: rowNow });
+  }
+  return out;
+}
+
+/** What a save on Integrations changed: modes, what runs on its own, budgets, owners, the team's limits, what tethr thinks on. */
 export function integrationsChanges(before: IntegrationsConfig, after: IntegrationsConfig): Array<Pick<ChangeInput, "kind" | "summary" | "subject" | "connector" | "from" | "to">> {
   const out: Array<Pick<ChangeInput, "kind" | "summary" | "subject" | "connector" | "from" | "to">> = [];
   const setting = (summary: string, subject: string, connector: string | null = null) => out.push({ kind: "setting", summary, subject, connector });
@@ -77,6 +100,7 @@ export function integrationsChanges(before: IntegrationsConfig, after: Integrati
   if (before.team.maxAgents !== after.team.maxAgents || before.team.monthlyBudgetUsd !== after.team.monthlyBudgetUsd) {
     setting(`set the team's limits to ${after.team.maxAgents} active agents and $${after.team.monthlyBudgetUsd} a month together`, "team");
   }
+  for (const change of thinkingChanges(before, after)) out.push({ kind: "setting", connector: null, ...change });
   return out;
 }
 
@@ -98,6 +122,9 @@ export interface AgentFacts {
   budgetMonthlyCents: number;
   maxRunsPerDay: number;
   owner: { name: string } | null;
+  /** Its own model and effort (phase 29.1); null or missing = it follows its lead or the team's setting. */
+  model?: string | null;
+  effort?: TethrEffort | null;
 }
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
@@ -121,6 +148,9 @@ export function agentChanges(before: AgentFacts, after: AgentFacts, timezone?: s
     out.push({ kind: "setting", summary: `set ${tag}'s own monthly budget from ${dollars(before.budgetMonthlyCents)} to ${dollars(after.budgetMonthlyCents)}`, from: dollars(before.budgetMonthlyCents), to: dollars(after.budgetMonthlyCents) });
   }
   if (before.maxRunsPerDay !== after.maxRunsPerDay) out.push({ kind: "setting", summary: `set ${tag}'s runs a day from ${before.maxRunsPerDay} to ${after.maxRunsPerDay}`, from: String(before.maxRunsPerDay), to: String(after.maxRunsPerDay) });
+  const follows = "the team's setting";
+  const [ranOn, runsOn] = [choiceWords(before, follows), choiceWords(after, follows)];
+  if (ranOn !== runsOn) out.push({ kind: "setting", summary: `set what ${tag} runs on from ${ranOn} to ${runsOn}`, from: ranOn, to: runsOn });
   if (before.connectors.join("|") !== after.connectors.join("|")) out.push({ kind: "setting", summary: `changed ${tag}'s tools to ${after.connectors.join(", ") || "none"}`, from: before.connectors.join(", ") || "none", to: after.connectors.join(", ") || "none" });
   for (const [tool, next] of Object.entries(after.settings)) {
     const prev = before.settings[tool];
