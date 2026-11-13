@@ -26,6 +26,7 @@ import { cardRightsService } from "../tethr/card-rights.js";
 import { callerOf } from "../tethr/identity.js";
 import { setApprovedBudget } from "../tethr/facts/budget.js";
 import { personBy } from "../tethr/facts/who.js";
+import { agentRunsOn } from "../tethr/assistant/brains.js";
 
 // Phase 23: tethr's team for the UI. The roster with what each agent is doing
 // right now, pause/resume (a person's call, applied at once), and "propose a
@@ -199,6 +200,8 @@ export function tethrTeamRoutes(db: Db): Router {
       limits: { budgetMonthlyUsd: agent.budgetMonthlyCents / 100, maxRunsPerDay: agent.maxRunsPerDay, spentMonthlyUsd: agent.spentMonthlyCents / 100 },
       // Its own model and effort (a sub-agent may have its own), and what it follows without them.
       modelChoice: modelChoiceFor(companyId, agent, all),
+      // Phase 32: where its work runs, once agents' work was moved off this Mac's login.
+      runsOn: agentRunsOn(companyId, agent),
       paused: agent.paused,
       // Whom it answers to, and who could be picked (a sub-agent answers to its lead's person).
       owner: agent.owner ? { memberId: agent.owner.memberId, name: agent.owner.name, title: agent.owner.title, chosen: agent.owner.chosen } : null,

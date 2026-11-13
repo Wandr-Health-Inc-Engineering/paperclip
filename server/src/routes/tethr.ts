@@ -99,6 +99,7 @@ import { cardRightsService, type AskedItem } from "../tethr/card-rights.js";
 import { tethrSetupRoutes } from "./tethr-setup.js";
 import { tethrTeamRoutes } from "./tethr-team.js";
 import { tethrModelRoutes } from "./tethr-model.js";
+import { tethrBrainRoutes } from "./tethr-brains.js";
 import { tethrMemoryRoutes } from "./tethr-memory.js";
 import { tethrGrowthMapRoutes } from "./tethr-growth-map.js";
 import { tethrDecisionRoutes } from "./tethr-decisions.js";
@@ -1297,6 +1298,7 @@ export function tethrRoutes(db: Db) {
   // ---- tethr's team of agents (phase 23): routes/tethr-team.ts ----
   router.use(tethrTeamRoutes(db));
   router.use(tethrModelRoutes(db));
+  router.use(tethrBrainRoutes(db));
   router.use(tethrMemoryRoutes(db));
   router.use(tethrGrowthMapRoutes(db));
   router.use(tethrDecisionRoutes(db));

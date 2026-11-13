@@ -8,6 +8,7 @@ import { agents, companies, goals, issues, projectGoals, projects, routines, tet
 import { resolvePaperclipInstanceRoot } from "../home-paths.js";
 import { companyService } from "../services/companies.js";
 import { serialize, writeAtomic } from "./atomic.js";
+import { loginsRoot } from "./assistant/logins.js";
 import { assistantHome, workspaceDir } from "./assistant/workspace.js";
 import { mirrorDir } from "./mirror.js";
 
@@ -89,13 +90,26 @@ function storeFiles(): string[] {
     pick("TETHR_SKILL_USE_FILE", "tethr-skill-use.json"),
     // What tethr did in each connector, and what it committed this month (spend/log.ts).
     pick("TETHR_CONNECTOR_CHANGES_FILE", "tethr-connector-changes.json"),
+    // Phase 32: the Claude logins, which brain runs what, and the holds. A login's folder
+    // (its sign-in) stays on disk; only tethr's record of it goes.
+    pick("TETHR_LOGINS_FILE", "tethr-logins.json"),
   ];
 }
 
 /** Claude Code keeps a session's transcript under ~/.claude/projects/<cwd with
  * every non-alphanumeric character turned into "-">. */
-export function transcriptDirFor(cwd: string, home = os.homedir()): string {
-  return path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+export function transcriptDirFor(cwd: string, home = os.homedir(), configDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude")): string {
+  return path.join(configDir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+}
+
+/** The Claude folders of every added login (phase 32): each keeps its own transcripts of the same chats. */
+function loginFolders(): string[] {
+  const root = loginsRoot();
+  if (!fs.existsSync(root)) return [];
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith("claude-"))
+    .map((entry) => path.join(root, entry.name));
 }
 
 export function archiveFolderName(now: Date): string {
@@ -156,8 +170,10 @@ export async function planReset(db: Db, prefixes: string[], now = new Date()): P
     from: path.join(sandboxRoot, n),
     to: path.join(assistantHome(), "archive", archiveFolderName(now), "sandbox", n),
   }));
+  // The default Claude folder, and each added login's: a chat that ran on a login left its transcript there.
+  const chatFolders = [workspaceDir().dir, ...sandboxMoves.map((m) => m.from)];
   const transcriptDirs = touchShared
-    ? [workspaceDir().dir, ...sandboxMoves.map((m) => m.from)].map((cwd) => transcriptDirFor(cwd)).filter((d) => fs.existsSync(d))
+    ? [undefined, ...loginFolders()].flatMap((configDir) => chatFolders.map((cwd) => transcriptDirFor(cwd, os.homedir(), configDir))).filter((d) => fs.existsSync(d))
     : [];
   return { companies: out, stores: storeFiles().filter((f) => fs.existsSync(f)), driveMoves, archiveDir, transcriptDirs, sandboxMoves, keptCompanies: kept };
 }

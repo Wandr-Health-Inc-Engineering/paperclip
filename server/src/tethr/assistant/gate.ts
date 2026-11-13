@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { writeAtomic } from "../atomic.js";
+import { loginsRoot } from "./logins.js";
 import type { SandboxRoom } from "./sandbox.js";
 import { assistantHome } from "./workspace.js";
 
@@ -133,15 +134,22 @@ export const SECRET_READ_DENY = [
   "~/.claude.json",
   "~/.paperclip/**/.env",
   "~/.paperclip/**/secrets/**",
+  // Phase 32: the Claude folders of added logins hold their sign-ins.
+  "~/.paperclip/**/logins/**",
   "~/.hermes/**/.env",
 ].map((p) => `Read(${p})`);
+
+/** The logins folder as it is on this instance (it can live outside the home folder), for the same deny list. */
+function loginsFolderDeny(): string {
+  return `Read(/${path.resolve(loginsRoot())}/**)`;
+}
 
 export function buildSettings(opts: { nodePath: string; hookScript: string; deny: string[]; claudeMdExcludes?: string[] }) {
   const cmd = (phase: "pre" | "post") => `${shellQuote(opts.nodePath)} ${shellQuote(opts.hookScript)} ${phase}`;
   return {
     autoMemoryEnabled: false,
     ...(opts.claudeMdExcludes?.length ? { claudeMdExcludes: opts.claudeMdExcludes } : {}),
-    permissions: { deny: [...new Set([...opts.deny, ...SECRET_READ_DENY])] },
+    permissions: { deny: [...new Set([...opts.deny, ...SECRET_READ_DENY, loginsFolderDeny()])] },
     hooks: {
       PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: cmd("pre"), timeout: 30 }] }],
       PostToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: cmd("post"), timeout: 30 }] }],

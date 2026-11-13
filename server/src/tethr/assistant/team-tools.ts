@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrOutputs } from "@paperclipai/db";
 import { TETHR_EFFORTS, TETHR_MODELS, tethrChoiceWhyWords, tethrChoiceWords } from "@paperclipai/shared";
+import { agentRunsOn } from "./brains.js";
 import { gatingService } from "../gating.js";
 import { goalsService } from "../goals.js";
 import { getIntegrations } from "../integrations.js";
@@ -296,11 +297,14 @@ async function teamList(ctx: Scoped, caller: Caller): Promise<TethrToolResult> {
     const [runs, open] = await Promise.all([team.runsToday(a.agentId), team.openTasks(a.agentId)]);
     const reports = `${a.leadTag ?? "tethr"} · answers to ${a.owner ? personWords(a.owner) : "the admin"}`;
     const choice = agentChoice(ctx.companyId, a, all);
+    // Phase 32: said only once agents' work was moved off this Mac's login.
+    const runsOn = agentRunsOn(ctx.companyId, a);
     return [
       `${indent}- ${a.tag} · ${a.name} · ${a.title}${a.lead ? " · lead" : ""} · ${a.paused ? "paused" : "active"} · ${a.schedule ? scheduleWords(a.schedule.cron, tz) : "on assignment only"}`,
       `${indent}  Mission: ${a.mission}${a.goalTitle ? ` · Goal: ${a.goalTitle}` : ""}`,
       `${indent}  Tools: ${a.connectors.join(", ") || "web search and files only"} · reports to ${reports}`,
       `${indent}  Thinks on: ${tethrChoiceWords(choice)} (${tethrChoiceWhyWords(choice.why)})`,
+      ...(runsOn ? [`${indent}  Runs on: ${runsOn.staysOn ?? runsOn.label}`] : []),
       `${indent}  Skills: ${a.skills.length ? a.skills.map((s) => `${s.name}${s.given ? "" : " (its area's)"}`).join(", ") : "no learned skill for its job yet"}${a.playbooks.length ? ` · playbooks: ${a.playbooks.join(", ")}` : ""}`,
       `${indent}  Today: ${runs} of ${a.maxRunsPerDay} runs · open tasks: ${open} of ${TEAM_LIMITS.openTasksMax} · spend: ${dollars(a.spentMonthlyCents)} of ${dollars(a.budgetMonthlyCents)} this month`,
     ];

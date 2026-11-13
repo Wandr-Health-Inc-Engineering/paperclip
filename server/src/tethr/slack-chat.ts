@@ -29,7 +29,8 @@ import {
   slackUserName,
   toSlackMrkdwn,
 } from "./slack.js";
-import { updateSetup } from "./setup.js";
+import { getSetup, updateSetup } from "./setup.js";
+import { slackLimitText } from "./assistant/limits.js";
 import { HOUR, SECOND } from "./time.js";
 
 // Phase 26.1: one brain behind every door. A message to tethr in Slack from a
@@ -373,8 +374,11 @@ export async function deliverSlackTurn(
 
   const [row] = await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, input.runId));
   if (!row) return;
-  const answer =
-    row.status === "failed"
+  // Phase 32: a turn that ran into a usage limit says so in one plain line (never raw error text).
+  const limit = row.runMeta?.limit;
+  const answer = limit
+    ? slackLimitText(limit.until, getSetup(input.companyId).timezone)
+    : row.status === "failed"
       ? `That didn't work: ${(row.error ?? row.resultText ?? "unknown error").slice(0, 500)}`
       : row.status === "stopped"
         ? "Stopped."

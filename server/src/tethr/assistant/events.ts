@@ -30,6 +30,8 @@ export interface TurnState {
   streamedUsage: TethrRunTokens;
   /** The largest prompt of any model call this turn (some models cost more on long prompts). */
   largestPromptTokens: number;
+  /** Phase 32: the stream's usage-limit events (the last few), for limits.ts. Never content. */
+  limitEvents: unknown[];
   /** Internal: output tokens already counted for the model call that is streaming now. */
   callOutputCounted: number;
   /** Internal: did the current assistant message stream deltas? */
@@ -51,11 +53,15 @@ export function newTurnState(): TurnState {
     usage: null,
     streamedUsage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
     largestPromptTokens: 0,
+    limitEvents: [],
     callOutputCounted: 0,
     deltaInMessage: false,
     pendingBreak: false,
   };
 }
+
+/** How many usage-limit events a turn keeps. */
+const LIMIT_EVENTS_KEPT = 5;
 
 export interface EventContext {
   policy: PolicyContext;
@@ -221,6 +227,10 @@ export function applyStreamLine(state: TurnState, line: string, ctx: EventContex
         changed = true;
       }
       return changed;
+    }
+    case "rate_limit_event": {
+      state.limitEvents = [...state.limitEvents, ev].slice(-LIMIT_EVENTS_KEPT);
+      return false;
     }
     case "result": {
       state.resultText = typeof ev.result === "string" ? ev.result : null;

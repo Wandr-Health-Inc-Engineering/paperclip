@@ -63,6 +63,9 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // map is the Skills page since 2026-11-11).
   const { startLevelWatch } = await import("./growth-map/levels.js");
   startLevelWatch(db);
+  // Phase 32: a brain that ran out of usage is held until its reset; holds lift once a minute.
+  const { startLimitWatch } = await import("./assistant/brains.js");
+  startLimitWatch(db);
 }
 
 /**

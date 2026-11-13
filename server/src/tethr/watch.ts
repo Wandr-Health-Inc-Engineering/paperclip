@@ -2,7 +2,7 @@ import { and, desc, eq, gte, isNull, lte } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrIdeas, tethrRouteRuns } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
-import { waitForTurn, wasSkippedByThrottle } from "./assistant/turns.js";
+import { didNotRun, waitForTurn } from "./assistant/turns.js";
 import { logFailure } from "./best-effort.js";
 import * as chats from "./chats.js";
 import { companyProfileService } from "./company.js";
@@ -407,7 +407,8 @@ export async function askForIdea(
     pollMs: options.pollMs ?? WATCH.ideaPollMs,
     stopGraceMs: 0,
   });
-  const answer = row?.status === "done" && !wasSkippedByThrottle(row) ? (row.resultText ?? "").trim() : "";
+  // Paused, or its brain out of usage: nothing ran, so there is no idea (its allowance is given back).
+  const answer = row?.status === "done" && !didNotRun(row) ? (row.resultText ?? "").trim() : "";
   if (!answer || answer.includes(NO_IDEA)) return { text: null, runId: routeRunId };
   return { text: answer.slice(0, WATCH.ideaMaxChars), runId: routeRunId };
 }

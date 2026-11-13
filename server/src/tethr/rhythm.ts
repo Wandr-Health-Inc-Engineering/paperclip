@@ -6,6 +6,7 @@ import { getDefaultCompanyGoal } from "../services/goals.js";
 import { goalsService, metricSummaryLines } from "./goals.js";
 import { routineService } from "../services/routines.js";
 import { chatTaskResult, turnOutputs, waitForTurn, type ChatTaskResult } from "./assistant/turns.js";
+import { workHold } from "./assistant/brains.js";
 export { chatTaskResult, type ChatTaskResult } from "./assistant/turns.js";
 import * as chats from "./chats.js";
 import { stableThreadId } from "./ids.js";
@@ -190,6 +191,9 @@ export async function runTaskInOperationsChat(
   const { companyId, issue } = input;
   const threadId = operationsThreadId(companyId);
   await chats.addSideChat(companyId, threadId, "Operations");
+  // Phase 32: the brain scheduled work runs on is out of usage: skipped, like the throttle.
+  const out = await workHold(db, companyId, { job: "scheduled" });
+  if (out) return { status: "skipped", text: `Skipped: ${out.message}`, runId: null, outputs: [], held: { until: out.hold.until } };
   const { getAssistantRunner } = await import("./assistant/runner.js");
   const { routeRunId } = await getAssistantRunner(db).send({
     companyId,

@@ -102,6 +102,59 @@ export interface TethrRunMeta {
   apiUsd: number | null;
   /** The person on the team the turn was from (phase 31); absent for turns tethr started. */
   from?: { memberId: string; name: string } | null;
+  /** Phase 32: the brain the turn ran on (a Claude login or the company key), by its name at the time. */
+  brain?: TethrRunBrain | null;
+  /** What the turn really cost, in dollars: only a turn on the company key is billed. */
+  billedUsd?: number | null;
+  /** The usage limit that stopped this turn (the chat draws a limit card). */
+  limit?: TethrRunLimit | null;
+  /** The turn couldn't start or finish for want of a working sign-in (the chat draws a sign-in card). */
+  signIn?: TethrRunSignIn | null;
+  /** The turn ran on another brain because the first was out: the line above its answer. */
+  switchedFrom?: { label: string; until: string } | null;
+}
+
+export interface TethrRunBrain {
+  kind: "login" | "company_key";
+  /** The login's id (kind "login"). */
+  loginId?: string;
+  label: string;
+}
+
+export const TETHR_LIMIT_KINDS = ["session", "weekly", "model", "key_budget"] as const;
+export type TethrLimitKind = (typeof TETHR_LIMIT_KINDS)[number];
+
+export interface TethrRunLimit {
+  kind: TethrLimitKind;
+  /** The one model that ran out (kind "model"), as its family: "opus". */
+  model?: string;
+  /** The brain that ran out, by name. */
+  brain: string;
+  /** When it has room again (ISO). */
+  until: string;
+  /** Another brain this person's message can run on now, by name: the card offers to switch. */
+  switchTo?: string | null;
+  /** A lighter model to offer when only one model ran out. */
+  lighterModel?: string | null;
+  /** This person's own monthly share of the company key ran out (not the whole key). */
+  personal?: boolean;
+}
+
+export interface TethrRunSignIn {
+  /** needs_sign_in: the login's sign-in expired. no_brain: nothing this person may run on. missing: the CLI isn't installed. key_refused: the company key was refused. */
+  reason: "needs_sign_in" | "no_brain" | "missing" | "key_refused";
+  /** The login to sign in again. */
+  loginId?: string;
+  label?: string;
+  /** The command to run in a terminal. */
+  command?: string;
+}
+
+/** The next lighter listed model than this one, or null when it is already the lightest (or isn't a listed family). */
+export function tethrLighterModel(model: string): string | null {
+  const tier = tethrModelTier(model);
+  const at = tier ? TETHR_MODEL_TIERS.indexOf(tier) : -1;
+  return at > 0 ? TETHR_MODEL_TIERS[at - 1]! : null;
 }
 
 export interface TethrRunTokens {
