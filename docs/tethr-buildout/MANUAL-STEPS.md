@@ -450,12 +450,12 @@ The ones tethr actually runs, with the version that fixes them:
 | `better-auth` | 1.4.18 | ≥ 1.7.7 | every sign-in in signed-in mode. **Do this before a teammate signs in over a public address** |
 | `sharp` | 0.34.5 | ≥ 0.35.5 | decodes every image sent to tethr in Slack |
 | `multer` | 2.1.1 | ≥ 2.5.0 | chat attachments |
-| `dompurify` | 3.3.2 | ≥ 3.4.9 | the server's assets route; the app's diagrams (through `mermaid`, fixed ≥ 11.16.1) |
+| `dompurify` | 3.3.2 | ≥ 3.4.17 (one advisory has no fixed version yet) | the server's assets route; the app's diagrams (through `mermaid`, fixed ≥ 11.16.1) |
 | `react-router` | 7.13.0 | ≥ 7.18.2 | the app |
-| `undici` | 5.29.0, 7.24.4 | ≥ 7.30.1 | outgoing requests (through `better-auth` and the Cursor adapter) |
+| `undici` | 5.29.0, 7.24.4 | ≥ 6.29.1 or ≥ 7.30.1 | outgoing requests (through `better-auth` and the Cursor adapter) |
 | `ws` | 8.19.0 | ≥ 8.21.0 | the live-events socket |
-| `nanoid`, `image-size` | 3.3.11 / 5.1.7, 1.2.1 | ≥ 5.1.16, ≥ 2.0.3 | document making (`docx`, `pptxgenjs`) |
-| `vite` | 6.4.1, 7.3.1 | ≥ 7.3.7 | the development server only (the desktop app runs it today; a production build doesn't) |
+| `nanoid`, `image-size` | 3.3.11 and 5.1.7, 1.2.1 | ≥ 3.3.18 and ≥ 5.1.16, ≥ 2.0.3 | document making (`docx`, `pptxgenjs`) |
+| `vite` | 6.4.1, 7.3.1 | ≥ 6.4.4 and ≥ 7.3.7 | the development server only (the desktop app runs it today; a production build doesn't) |
 
 Also reported, from parts tethr doesn't run or only at build and test time: `tar`, `proxy-addr`,
 `body-parser`, `path-to-regexp`, `qs`, `hono`, `@hono/node-server`, `@modelcontextprotocol/sdk`,
