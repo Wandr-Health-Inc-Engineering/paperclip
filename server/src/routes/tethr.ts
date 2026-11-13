@@ -100,6 +100,7 @@ import { chatGuards } from "./tethr-chat-access.js";
 import { actedBy, callerOf, deciderOf, meView, type Caller } from "../tethr/identity.js";
 import { canAnswer, canChangeAgent, canChangeMessage } from "../tethr/rights.js";
 import { cardRightsService, type AskedItem } from "../tethr/card-rights.js";
+import { cardVisibilityService } from "../tethr/card-visibility.js";
 import { tethrSetupRoutes } from "./tethr-setup.js";
 import { tethrTeamRoutes } from "./tethr-team.js";
 import { tethrModelRoutes } from "./tethr-model.js";
@@ -145,6 +146,13 @@ export function tethrRoutes(db: Db) {
   const worker = workerService(db);
   const cardRights = cardRightsService(db);
   const chatGuard = chatGuards(db);
+  const cardVisibility = cardVisibilityService(db);
+  /** Phase 33: the cards the caller may see (an agent's key: only work that came from no chat). */
+  const visibleCards = async <O extends typeof tethrOutputs.$inferSelect>(req: Request, companyId: string, outputs: O[]): Promise<O[]> => {
+    const who = getActorInfo(req).actorType === "user" ? await callerOf(req, db, companyId) : null;
+    const seen = new Set((await cardVisibility.visibleTo(companyId, who, outputs)).map((o) => o.id));
+    return outputs.filter((o) => seen.has(o.id));
+  };
 
   // ---- Phase 31: who may act on a card, a question or a checklist ---------------
   /** Approve, reject, comment on or revise a card: an admin, the asking agent's person, or (for an ordinary card) the person who asked. */
@@ -536,7 +544,7 @@ export function tethrRoutes(db: Db) {
           description: t.description,
         })),
       })),
-      outputs: outputs.map((o) => ({ ...o, body: o.body.slice(0, 400) })),
+      outputs: (await visibleCards(req, companyId, outputs)).map((o) => ({ ...o, body: o.body.slice(0, 400) })),
       runs: runs.map((r) => ({
         id: r.id,
         status: r.status,
@@ -1480,7 +1488,7 @@ export function tethrRoutes(db: Db) {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const status = req.query.status ? String(req.query.status) : undefined;
-    const outputs = await gating.listOutputs(companyId, { status });
+    const outputs = await visibleCards(req, companyId, await gating.listOutputs(companyId, { status }));
     const mark = await cardRights.marker(companyId, await callerOf(req, db, companyId), outputs, []);
     res.json(
       outputs.map((o) => mark.card({ ...o, body: undefined, preview: o.body.slice(0, 320) })),
@@ -1490,7 +1498,8 @@ export function tethrRoutes(db: Db) {
   router.get("/tethr/:companyId/outputs/:id", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const output = await gating.getOutput(companyId, req.params.id as string);
+    const found = await gating.getOutput(companyId, req.params.id as string);
+    const [output] = found ? await visibleCards(req, companyId, [found]) : [];
     if (!output) {
       res.status(404).json({ error: "Output not found" });
       return;
@@ -2099,25 +2108,33 @@ export function tethrRoutes(db: Db) {
   });
 
   // ---- Notifications ---------------------------------------------------------
+  // Phase 33: the bell is the caller's own. They see what is for everyone, what is
+  // for them, and (an admin) what is for the admins; reading marks it read for them alone.
+  const bellViewer = (caller: Caller) => ({ memberId: caller.memberId, admin: caller.role === "admin" });
+
   router.get("/tethr/:companyId/notifications", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const unreadOnly = req.query.unread === "true";
-    res.json(await notify.list(companyId, { unreadOnly }));
+    // An agent's key reads only what is for everyone.
+    const viewer = getActorInfo(req).actorType === "user" ? bellViewer(await callerOf(req, db, companyId)) : { memberId: null, admin: false, agent: true };
+    res.json(await notify.list(companyId, viewer, { unreadOnly }));
   });
 
   router.post("/tethr/:companyId/notifications/:id/read", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "mark notifications read"))) return;
-    res.json(await notify.markRead(companyId, req.params.id as string));
+    const caller = await requireRight(req, res, db, companyId, "work", "mark notifications read");
+    if (!caller) return;
+    res.json(await notify.markRead(companyId, bellViewer(caller), req.params.id as string));
   });
 
   router.post("/tethr/:companyId/notifications/read-all", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "mark notifications read"))) return;
-    await notify.markAllRead(companyId);
+    const caller = await requireRight(req, res, db, companyId, "work", "mark notifications read");
+    if (!caller) return;
+    await notify.markAllRead(companyId, bellViewer(caller));
     res.json({ ok: true });
   });
 

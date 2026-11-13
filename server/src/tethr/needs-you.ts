@@ -4,8 +4,10 @@ import { tethrOutputs } from "@paperclipai/db";
 import { openQuestions, type Question } from "./assistant/questions.js";
 import { openChecklists, type Checklist } from "./assistant/checklists.js";
 import * as chats from "./chats.js";
+import { chatAccess, ownChatsService } from "./own-chats.js";
+import type { Who } from "./rights.js";
 import { AGENT_REPORT_SOURCE } from "./team-report.js";
-import { teamService, type TeamAgent } from "./team.js";
+import { teamService } from "./team.js";
 
 // Phase 27: everything that waits on a person, as one list. Mark: "I don't feel
 // the UI is really intuitive on knowing what is required of me." Three kinds:
@@ -27,13 +29,20 @@ export interface NeedsYou {
   count: number;
 }
 
-/** Where a card came from, in a few words: the agent, or the chat. */
-function chatName(companyId: string, threadId: string, agents: TeamAgent[]): string {
-  if (threadId === chats.mainThreadId(companyId)) return "your chat with tethr";
-  const agent = agents.find((a) => a.threadId === threadId);
-  if (agent) return `${agent.tag}'s chat`;
-  const side = chats.listSideChats(companyId).find((c) => c.threadId === threadId);
-  return side ? `side chat "${side.title}"` : "a side chat";
+type ChatWorld = Awaited<ReturnType<ReturnType<typeof ownChatsService>["world"]>>;
+
+/**
+ * Where a card came from, in a few words, for the person looking: the agent, or
+ * the chat. A chat they can't open is named by whose it is, never by its title.
+ */
+function chatName(world: ChatWorld, viewer: Who, threadId: string): string {
+  const access = chatAccess(world, viewer, threadId);
+  if (access.kind === "agent") return `${access.agentTag}'s chat`;
+  const whose = access.ownerMemberId ? world.names.get(access.ownerMemberId) : null;
+  if (access.kind === "main") return access.read || !whose ? "your chat with tethr" : `${whose}'s chat with tethr`;
+  const side = chats.listSideChats(world.companyId).find((c) => c.threadId === threadId);
+  if (side && access.read) return `side chat "${side.title}"`;
+  return whose && !access.read ? `a side chat of ${whose}'s` : "a side chat";
 }
 
 async function pendingOutputs(db: Db, companyId: string, agentIds?: string[]): Promise<OutputRow[]> {
@@ -52,20 +61,21 @@ function threadOfOutput(output: OutputRow): string | null {
   return typeof meta.threadId === "string" ? meta.threadId : null;
 }
 
-/** Everything in the company that waits on a person, newest first. */
-export async function needsYou(db: Db, companyId: string): Promise<NeedsYou> {
+/** Everything in the company that waits on a person, newest first, each named for the person looking. */
+export async function needsYou(db: Db, companyId: string, viewer: Who): Promise<NeedsYou> {
   const agents = await teamService(db).list(companyId);
+  const world = await ownChatsService(db).world(companyId);
   const outputs = await pendingOutputs(db, companyId);
-  const open = [...openQuestions(companyId)].reverse().map((q) => ({ ...q, from: chatName(companyId, q.threadId, agents) }));
+  const open = [...openQuestions(companyId)].reverse().map((q) => ({ ...q, from: chatName(world, viewer, q.threadId) }));
   const approvals = outputs.map((o) => {
     const threadId = threadOfOutput(o);
-    return { ...o, threadId, from: threadId ? chatName(companyId, threadId, agents) : (agents.find((a) => a.agentId === o.agentId)?.tag ?? null) };
+    return { ...o, threadId, from: threadId ? chatName(world, viewer, threadId) : (agents.find((a) => a.agentId === o.agentId)?.tag ?? null) };
   });
   const questions = open.filter((q) => !q.connection);
   // A connection that works but isn't given to the agent asks for access, not a key.
   const { withAccess } = await import("./team-needs.js");
   const connections = await withAccess(db, companyId, open.filter((q) => !!q.connection));
-  const checklists = [...openChecklists(companyId)].reverse().map((c) => ({ ...c, from: chatName(companyId, c.threadId, agents) }));
+  const checklists = [...openChecklists(companyId)].reverse().map((c) => ({ ...c, from: chatName(world, viewer, c.threadId) }));
   return { approvals, questions, connections, checklists, count: approvals.length + questions.length + connections.length + checklists.length };
 }
 

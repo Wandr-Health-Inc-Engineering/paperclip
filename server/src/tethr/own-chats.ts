@@ -236,6 +236,18 @@ export function ownChatsService(db: Db) {
       return memberId ? { memberId, name: w.names.get(memberId) ?? null } : null;
     },
 
+    /** The person each of these chats belongs to: their own main chat or a side chat of theirs. An agent's chat and tethr's own chats belong to nobody. */
+    async ownersOf(companyId: string, threadIds: string[]): Promise<Map<string, string>> {
+      const ids = [...new Set(threadIds)];
+      const w = await worldFor(companyId, ids);
+      const owners = new Map<string, string>();
+      for (const id of ids) {
+        const chat = chatAccess(w, { role: "viewer", memberId: null }, id);
+        if (chat.kind !== "agent" && chat.kind !== "system" && chat.ownerMemberId) owners.set(id, chat.ownerMemberId);
+      }
+      return owners;
+    },
+
     /** What kind of chat this is and whose, for callers that file or label a chat (not an access check). */
     async describe(companyId: string, threadId: string): Promise<{ kind: ChatKind; ownerMemberId: string | null; firstAdminId: string | null; agentTag: string | null }> {
       const w = await worldFor(companyId, [threadId]);

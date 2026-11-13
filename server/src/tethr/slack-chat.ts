@@ -168,6 +168,7 @@ export async function answerUnknownSlackSender(
       body: `${name ?? slackUserId} isn't linked to a person in tethr, so the message wasn't acted on. If that's you, link it in Setup → Connections.`,
       href: "/setup?step=connect",
       agentTag: "@tethr",
+      to: { admins: true },
     })
     .catch(logFailure("unknown Slack sender bell", { companyId }));
 }

@@ -182,7 +182,16 @@ export async function deliverAgentReport(db: Db, r: AgentReport, deps: { post?: 
   const { notificationService } = await import("./notify.js");
   await notificationService(db)
     // Tapping it opens the report's card in the chat, read in full.
-    .send({ companyId: r.companyId, kind: "run", title: headline, body: summary ?? undefined, href: chats.chatHref(r.companyId, threadId, card.id), agentTag: r.agent.tag })
+    // A report is for the person the agent answers to; with nobody named, the admins.
+    .send({
+      companyId: r.companyId,
+      kind: "run",
+      title: headline,
+      body: summary ?? undefined,
+      href: chats.chatHref(r.companyId, threadId, card.id),
+      agentTag: r.agent.tag,
+      to: r.agent.owner ? { memberId: r.agent.owner.memberId } : { admins: true },
+    })
     .catch(logFailure("agent report bell", { tag: r.agent.tag }));
 
   // Phase 26.4: Jev may judge whether it needs the owner now (report.urgency).

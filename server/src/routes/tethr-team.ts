@@ -20,7 +20,7 @@ import { AGENT_REPORT_SOURCE } from "../tethr/team-report.js";
 import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposalBrief, validateConnectors, validateIcon } from "../tethr/team-spec.js";
 import { describePatch, teamConnectorLabels, teamService, type TeamAgent, type TeamPatch } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { refuse, requireRight } from "./tethr-people.js";
+import { refuse, requirePerson, requireRight } from "./tethr-people.js";
 import { firstNameOf } from "../tethr/company.js";
 import { canChangeAgent } from "../tethr/rights.js";
 import { cardRightsService } from "../tethr/card-rights.js";
@@ -334,18 +334,32 @@ export function tethrTeamRoutes(db: Db): Router {
   router.get("/tethr/:companyId/needs-you", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const all = await needsYou(db, companyId);
-    // Phase 31: each item says whether the person looking may act on it; `count` is what waits on them.
+    if (!requirePerson(req, res, "see what needs a person")) return;
+    const caller = await callerOf(req, db, companyId);
+    const all = await needsYou(db, companyId, caller);
+    // Phase 31: each item says whether the person looking may act on it.
     const asks = [...all.questions, ...all.connections, ...all.checklists];
-    const mark = await cardRightsService(db).marker(companyId, await callerOf(req, db, companyId), all.approvals, asks);
+    const mark = await cardRightsService(db).marker(companyId, caller, all.approvals, asks);
     const marked = {
       approvals: all.approvals.map(mark.card),
       questions: all.questions.map(mark.ask),
       connections: all.connections.map(mark.ask),
       checklists: all.checklists.map(mark.ask),
     };
-    const mine = [...marked.approvals, ...marked.questions, ...marked.connections, ...marked.checklists].filter((item) => item.decide.can).length;
-    res.json({ ...marked, count: mine, total: all.count });
+    // Phase 33: the list is the caller's own (their chats' cards, their agents' cards, what is put to
+    // the admins when they are one). An admin may ask for everyone's; `count` is always what is theirs.
+    const everyone = caller.role === "admin" && req.query.scope === "everyone";
+    const shown = <T extends { yours: boolean }>(items: T[]) => (everyone ? items : items.filter((item) => item.yours));
+    const mine = [...marked.approvals, ...marked.questions, ...marked.connections, ...marked.checklists].filter((item) => item.yours).length;
+    res.json({
+      approvals: shown(marked.approvals),
+      questions: shown(marked.questions),
+      connections: shown(marked.connections),
+      checklists: shown(marked.checklists),
+      count: mine,
+      total: all.count,
+      scope: everyone ? "everyone" : "mine",
+    });
   });
 
   // After a key or a connector setting was saved from a card: close the cards it

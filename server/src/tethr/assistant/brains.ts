@@ -597,7 +597,7 @@ export function setLimitSlackPosterForTests(post: Poster | null): void {
 /** A bell for the admins, and a Slack note to each admin who has Slack (else the team's channel). */
 async function tellAdmins(db: Db, companyId: string, note: { kind: "system" | "budget"; title: string; body: string; slack: boolean }): Promise<void> {
   const { notificationService } = await import("../notify.js");
-  await notificationService(db).send({ companyId, kind: note.kind, title: note.title, body: note.body, href: "/tethr-settings" });
+  await notificationService(db).send({ companyId, kind: note.kind, title: note.title, body: note.body, href: "/tethr-settings", to: { admins: true } });
   if (!note.slack) return;
   const slack = await import("../slack.js");
   if (!slackPoster && !slack.slackConfigured()) return;
@@ -644,7 +644,7 @@ export async function liftHolds(db: Db, now: Date = new Date()): Promise<number>
     if (labels.length) {
       const { notificationService } = await import("../notify.js");
       await notificationService(db)
-        .send({ companyId, kind: "system", title: `${wordList(labels)} ${labels.length === 1 ? "has" : "have"} room again`, body: "The limit reset. Work that waited starts by itself.", href: "/tethr-settings" })
+        .send({ companyId, kind: "system", title: `${wordList(labels)} ${labels.length === 1 ? "has" : "have"} room again`, body: "The limit reset. Work that waited starts by itself.", href: "/tethr-settings", to: { admins: true } })
         .catch(logFailure("the limit reset bell", { companyId }));
     }
     await startWaitingWork(db, companyId);

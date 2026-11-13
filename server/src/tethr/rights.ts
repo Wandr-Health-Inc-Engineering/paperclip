@@ -84,6 +84,13 @@ export function cardDeciders(card: CardFacts): CardDeciders {
   return "owner_or_asker";
 }
 
+/** Who a card is put to besides the admins: the agent's person, else (an ordinary card) whoever asked. Null: the admins alone. */
+export function cardPerson(card: CardFacts): string | null {
+  const deciders = cardDeciders(card);
+  if (deciders === "admin") return null;
+  return card.ownerMemberId ?? (deciders === "owner_or_asker" ? card.askedByMemberId : null);
+}
+
 /** Approve, reject or comment on a card. */
 export function canDecideCard(who: Who, card: CardFacts): boolean {
   if (isAdmin(who)) return true;
@@ -99,6 +106,24 @@ export interface AskFacts {
   ownerMemberId: string | null;
   /** The person whose turn the question or checklist came from. */
   askedByMemberId: string | null;
+}
+
+/** Who a question or a checklist is put to: the asking agent's person, else whoever's turn asked. Null: the admins. */
+export function askPerson(ask: AskFacts): string | null {
+  return ask.ownerMemberId ?? ask.askedByMemberId;
+}
+
+/**
+ * Is this one the person's own to look after (phase 33's "yours")? For a member
+ * that is what they may decide. An admin may decide everything, so theirs is
+ * what is put to them by name and what is put to the admins as a group.
+ */
+export function isYours(who: Who, mayDecide: boolean, person: string | null, firstAdminId: string | null): boolean {
+  if (!mayDecide) return false;
+  if (!isAdmin(who)) return true;
+  if (person === null) return true;
+  // An admin with no row on the team stands in for the first admin.
+  return who.memberId ? who.memberId === person : person === firstAdminId;
 }
 
 /** Answer a question or tick a checklist: an admin, the asking agent's person, or the person it was put to. */

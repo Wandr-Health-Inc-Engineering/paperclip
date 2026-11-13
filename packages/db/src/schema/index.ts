@@ -89,7 +89,7 @@ export type { TethrDrivePermissions } from "./tethr_drive.js";
 export { tethrDriveNodes, tethrDriveVersions } from "./tethr_drive.js";
 export { tethrOutputs } from "./tethr_outputs.js";
 export { tethrMemories } from "./tethr_memories.js";
-export { tethrNotifications } from "./tethr_notifications.js";
+export { tethrNotifications, tethrNotificationReads } from "./tethr_notifications.js";
 export { tethrOrgChanges } from "./tethr_org_changes.js";
 export { tethrGoalMetrics } from "./tethr_goal_metrics.js";
 export type { TethrMetricAdjustment, TethrMetricPoint } from "./tethr_goal_metrics.js";

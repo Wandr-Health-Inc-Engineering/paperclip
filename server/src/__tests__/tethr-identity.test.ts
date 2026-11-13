@@ -10,6 +10,7 @@ import { activityLog, authUsers, companyMemberships, createDb, tethrAgentProfile
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { askQuestion, getQuestion } from "../tethr/assistant/questions.ts";
 import { createChecklist, getChecklist } from "../tethr/assistant/checklists.ts";
+import { addSideChat, setSideChatShared } from "../tethr/chats.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { fromLine } from "../tethr/identity.ts";
 import { getIntegrations } from "../tethr/integrations.ts";
@@ -98,6 +99,8 @@ const support = await getEmbeddedPostgresTestSupport();
 const describePg = support.supported ? describe : describe.skip;
 
 const NO_SUCH = "00000000-0000-4000-8000-00000000abcd";
+/** Phase 33: a side chat shared with the team, so a card made there can be seen by everyone these tests ask as. */
+const TEAM_CHAT = "00000000-0000-4000-8000-00000000c4a7";
 
 describePg("identity and rights on the server", () => {
   let db!: ReturnType<typeof createDb>;
@@ -207,6 +210,8 @@ describePg("identity and rights on the server", () => {
     adsTag = ads.tag;
     adsAgentId = ads.agentId;
     otherAgentId = (await make("Books", mark.id)).agentId;
+    await addSideChat(companyId, TEAM_CHAT, "Team", mark.id);
+    await setSideChatShared(companyId, TEAM_CHAT, true);
 
     apps = {
       local: await appFor({ type: "board", source: "local_implicit", userId: "local-board", isInstanceAdmin: true }),
@@ -472,7 +477,7 @@ describePg("identity and rights on the server", () => {
       title: `Change a setting for ${agentTag}`,
       body: "What it would do.",
       sensitivity: over.sensitivity ?? "external",
-      meta: { threadId: companyId, toolName: "mcp__claude_ai_Gmail__create_draft", toolInput: {}, ...over.meta },
+      meta: { threadId: TEAM_CHAT, toolName: "mcp__claude_ai_Gmail__create_draft", toolInput: {}, ...over.meta },
     });
 
   it("a member decides their own agent's card, not another agent's, and the decider is recorded by name", async () => {
@@ -484,11 +489,13 @@ describePg("identity and rights on the server", () => {
     expect(seen.find((o) => o.id === mine.id)!.decide).toEqual({ can: true, waitingOn: null });
     expect(seen.find((o) => o.id === theirs.id)!.decide).toEqual({ can: false, waitingOn: "Mark Karam" });
     expect(seen.find((o) => o.id === tethrs.id)!.decide).toEqual({ can: false, waitingOn: "Mark Karam" });
-    // What waits on Alec is his own agent's card; an admin sees all of it as theirs.
+    // What waits on Alec is his own agent's card. Phase 33: an admin's own list is what is put to them;
+    // everyone's, when they ask for it, is all of it.
     const needs = (await api("alec").get(url("/needs-you")).expect(200)).body;
     expect(needs.count).toBeLessThan(needs.total);
-    const all = (await api("admin").get(url("/needs-you")).expect(200)).body;
-    expect(all.count).toBe(all.total);
+    const all = (await api("admin").get(url("/needs-you?scope=everyone")).expect(200)).body;
+    expect(all.approvals.length + all.questions.length + all.connections.length + all.checklists.length).toBe(all.total);
+    expect(all.count).toBeLessThan(all.total);
 
     for (const id of [theirs.id, tethrs.id]) {
       const refused = await api("alec").post(url(`/outputs/${id}/decide`)).send({ decision: "approve" });

@@ -6,9 +6,13 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
-import { createDb, tethrAgentProfiles, tethrMembers, tethrRouteRuns } from "@paperclipai/db";
+import { createDb, tethrAgentProfiles, tethrMembers, tethrNotifications, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
+import { askQuestion } from "../tethr/assistant/questions.ts";
+import { tellPersonAboutQuestion } from "../tethr/assistant/person-tools.ts";
 import * as chats from "../tethr/chats.ts";
+import { gatingService } from "../tethr/gating.ts";
+import { notificationService } from "../tethr/notify.ts";
 import { stableThreadId } from "../tethr/ids.ts";
 import { chatAccess, mainThreadOf, systemThreads, type ChatWorld } from "../tethr/own-chats.ts";
 import type { Who } from "../tethr/rights.ts";
@@ -103,7 +107,10 @@ describePg("own chats on the server", () => {
   let noor!: typeof tethrMembers.$inferSelect;
   let adsThread!: string;
   let adsTag!: string;
+  let adsAgentId!: string;
   let booksTag!: string;
+  let booksAgentId!: string;
+  let booksThread!: string;
   let historyRunId!: string;
   const prompts: string[] = [];
 
@@ -211,7 +218,11 @@ describePg("own chats on the server", () => {
     const ads = await make("Ads", alec.id);
     adsThread = ads.threadId;
     adsTag = ads.tag;
-    booksTag = (await make("Books", mark.id)).tag;
+    adsAgentId = ads.agentId;
+    const books = await make("Books", mark.id);
+    booksTag = books.tag;
+    booksAgentId = books.agentId;
+    booksThread = books.threadId;
   }, 120_000);
 
   afterAll(async () => {
@@ -459,5 +470,145 @@ describePg("own chats on the server", () => {
     expect(row).toMatchObject({ threadId: beas, sourceKey: "chat-system" });
     const [inMarks] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, proposed.routeRunId), eq(tethrRouteRuns.threadId, companyId)));
     expect(inMarks).toBeUndefined();
+  });
+
+  // ---- yours, not everyone's ---------------------------------------------------------
+
+  type Bell = Array<{ id: string; title: string; readAt: string | null }>;
+  const bell = async (who: AppName, unread = false) => (await api(who).get(url(`/notifications${unread ? "?unread=true" : ""}`)).expect(200)).body as Bell;
+  const titles = async (who: AppName, unread = false) => (await bell(who, unread)).map((n) => n.title);
+  const card = (agentId: string, agentTag: string, threadId: string, over: { kind?: "external_action" | "team_agent"; sensitivity?: "external" | "org" } = {}) =>
+    gatingService(db).createOutput({
+      companyId,
+      agentId,
+      agentTag,
+      kind: over.kind ?? "external_action",
+      title: `Send the note for ${agentTag}`,
+      body: "Dear supplier, the private words of the note.",
+      sensitivity: over.sensitivity ?? "external",
+      meta: { threadId, toolName: "mcp__claude_ai_Gmail__send_message", toolInput: {} },
+    });
+
+  it("gives a notification to the people it is for, and each of them their own read state", async () => {
+    await db.delete(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
+    const notify = notificationService(db);
+    await notify.send({ companyId, kind: "level", title: "For everyone" });
+    await notify.send({ companyId, kind: "run", title: "For Alec", to: { memberId: alec.id } });
+    await notify.send({ companyId, kind: "system", title: "For the admins", to: { admins: true } });
+    await notify.send({ companyId, kind: "approval", title: "For Alec and the admins", to: { memberId: alec.id, admins: true } });
+
+    expect((await titles("alec")).sort()).toEqual(["For Alec", "For Alec and the admins", "For everyone"]);
+    expect(await titles("bea")).toEqual(["For everyone"]);
+    expect((await titles("mark")).sort()).toEqual(["For Alec and the admins", "For everyone", "For the admins"]);
+    expect((await titles("noor")).sort()).toEqual(["For Alec and the admins", "For everyone", "For the admins"]);
+    // The single user of a local install is the first admin.
+    expect((await titles("local")).sort()).toEqual((await titles("mark")).sort());
+    // Not on the team: nothing. An agent's key: refused.
+    expect(await titles("stranger")).toEqual([]);
+    // An agent's key reads only what is for everyone.
+    expect(((await api("agent").get(url("/notifications")).expect(200)).body as Bell).map((n) => n.title)).toEqual(["For everyone"]);
+
+    // Reading is each person's own.
+    const everyone = (await bell("alec")).find((n) => n.title === "For everyone")!;
+    await api("alec").post(url(`/notifications/${everyone.id}/read`)).send({}).expect(200);
+    expect((await bell("alec")).find((n) => n.id === everyone.id)!.readAt).not.toBeNull();
+    expect((await bell("bea")).find((n) => n.id === everyone.id)!.readAt).toBeNull();
+    expect(await titles("alec", true)).not.toContain("For everyone");
+    expect(await titles("bea", true)).toContain("For everyone");
+    // One that isn't yours can't be marked read by its id.
+    const alecs = (await bell("alec")).find((n) => n.title === "For Alec")!;
+    expect((await api("bea").post(url(`/notifications/${alecs.id}/read`)).send({}).expect(200)).body).toBeNull();
+    expect((await bell("alec")).find((n) => n.id === alecs.id)!.readAt).toBeNull();
+
+    // "Read all" marks only the caller's.
+    await api("mark").post(url("/notifications/read-all")).send({}).expect(200);
+    expect(await titles("mark", true)).toEqual([]);
+    expect((await titles("noor", true)).sort()).toEqual(["For Alec and the admins", "For everyone", "For the admins"]);
+    expect((await titles("alec", true)).sort()).toEqual(["For Alec", "For Alec and the admins"]);
+  });
+
+  it("sends a card, a question and a report to the people they are put to", async () => {
+    await db.delete(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
+    const team = teamService(db);
+    // An agent's card: its person and the admins. A new agent: the admins alone.
+    const adsCard = await card(adsAgentId, adsTag, adsThread);
+    const newAgent = await card(tethrAgentId, "@tethr", companyId, { kind: "team_agent", sensitivity: "org" });
+    const cardBell = `${adsTag} staged`;
+    expect((await titles("alec")).some((t) => t.startsWith(cardBell))).toBe(true);
+    expect((await titles("mark")).some((t) => t.startsWith(cardBell))).toBe(true);
+    expect(await titles("bea")).toEqual([]);
+    expect((await titles("alec")).some((t) => t.startsWith("@tethr staged"))).toBe(false);
+    expect((await titles("noor")).some((t) => t.startsWith("@tethr staged"))).toBe(true);
+
+    // A question from Alec's agent: Alec and the admins.
+    const question = await askQuestion(companyId, { question: "Use the spring list?", detail: null, options: null, threadId: adsThread, runId: null, agentTag: adsTag });
+    await tellPersonAboutQuestion(db, companyId, question, true);
+    expect(await titles("alec")).toContain(`${adsTag} asks: Use the spring list?`);
+    expect(await titles("mark")).toContain(`${adsTag} asks: Use the spring list?`);
+    expect(await titles("bea")).toEqual([]);
+
+    // A report: the agent's person alone.
+    await deliverAgentReport(db, { companyId, agent: (await team.get(companyId, adsTag))!, title: "Weekly check", outcome: "done", text: "Report: fine.", runId: null });
+    expect(await titles("alec")).toContain(`${adsTag} finished Weekly check`);
+    expect(await titles("mark")).not.toContain(`${adsTag} finished Weekly check`);
+    expect(await titles("bea")).toEqual([]);
+
+    for (const c of [adsCard, newAgent]) await api("mark").post(url(`/outputs/${c.id}/decide`)).send({ decision: "reject" }).expect(200);
+    await settle((await api("alec").post(url(`/questions/${question.id}/answer`)).send({ choice: "approve" }).expect(200)).body.routeRunId);
+    await db.delete(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
+  });
+
+  it("shows each person what needs them, and an admin everyone's when they ask", async () => {
+    const alecsMain = await mainOf("alec");
+    const beasMain = await mainOf("bea");
+    const adsCard = await card(adsAgentId, adsTag, adsThread);
+    const booksCard = await card(booksAgentId, booksTag, booksThread);
+    const teamCard = await card(tethrAgentId, "@tethr", alecsMain, { kind: "team_agent", sensitivity: "org" });
+    // tethr asked Bea something in a turn it started in her own chat: it is put to her.
+    const toBea = await askQuestion(companyId, { question: "Which launch date?", detail: null, options: null, threadId: beasMain, runId: null, agentTag: null });
+
+    type Needs = { approvals: Array<{ id: string; from: string | null }>; questions: Array<{ id: string; from: string }>; count: number; total: number; scope: string };
+    const needs = async (who: AppName, scope = "") => (await api(who).get(url(`/needs-you${scope}`)).expect(200)).body as Needs;
+    const ids = (n: Needs) => [...n.approvals, ...n.questions].map((i) => i.id).sort();
+
+    // A member sees their own: their agent's card. Asking for everyone's changes nothing for them.
+    const alecs = await needs("alec");
+    expect(ids(alecs)).toEqual([adsCard.id]);
+    expect(alecs).toMatchObject({ count: 1, scope: "mine" });
+    expect(ids(await needs("alec", "?scope=everyone"))).toEqual([adsCard.id]);
+    expect(ids(await needs("bea"))).toEqual([toBea.id]);
+
+    // An admin sees what is theirs: their agent's card, and what is put to the admins as a group.
+    const marks = await needs("mark");
+    expect(ids(marks)).toEqual([booksCard.id, teamCard.id].sort());
+    expect(marks.count).toBe(2);
+    expect(ids(await needs("noor"))).toEqual([teamCard.id]);
+    // Everyone's, when an admin asks: every card, named by whose chat it came from, never by a chat's words.
+    const all = await needs("mark", "?scope=everyone");
+    expect(all).toMatchObject({ scope: "everyone", count: 2, total: 4 });
+    expect(ids(all)).toEqual([adsCard.id, booksCard.id, teamCard.id, toBea.id].sort());
+    expect(all.approvals.find((a) => a.id === teamCard.id)!.from).toBe("Alec Rivera's chat with tethr");
+    expect(all.questions.find((q) => q.id === toBea.id)!.from).toBe("Bea Lind's chat with tethr");
+    await api("agent").get(url("/needs-you")).expect(403);
+
+    // The cards themselves: only for the people they concern.
+    const seen = async (who: AppName) => ((await api(who).get(url("/outputs?status=gated")).expect(200)).body as Array<{ id: string }>).map((o) => o.id);
+    expect(await seen("bea")).toEqual([]);
+    expect(await seen("alec")).toEqual(expect.arrayContaining([adsCard.id, teamCard.id]));
+    expect(await seen("alec")).not.toContain(booksCard.id);
+    expect(await seen("mark")).toEqual(expect.arrayContaining([adsCard.id, booksCard.id, teamCard.id]));
+    await api("bea").get(url(`/outputs/${adsCard.id}`)).expect(404);
+    await api("alec").get(url(`/outputs/${booksCard.id}`)).expect(404);
+    expect(JSON.stringify((await api("bea").get(url("/outputs")).expect(200)).body)).not.toContain("private words");
+    // An admin decides a card from a chat they can't open: the card, never the conversation.
+    expect((await api("noor").get(url(`/outputs/${teamCard.id}`)).expect(200)).body.output.id).toBe(teamCard.id);
+    await api("noor").get(url(`/chats/${alecsMain}/runs`)).expect(403);
+    await api("noor").post(url(`/outputs/${teamCard.id}/decide`)).send({ decision: "reject" }).expect(200);
+    // Bea answers what was put to her; Alec can't.
+    await api("alec").post(url(`/questions/${toBea.id}/answer`)).send({ choice: "approve" }).expect(403);
+    const answered = await api("bea").post(url(`/questions/${toBea.id}/answer`)).send({ choice: "approve" }).expect(200);
+    await settle(answered.body.routeRunId);
+    for (const c of [adsCard, booksCard]) await api("mark").post(url(`/outputs/${c.id}/decide`)).send({ decision: "reject" }).expect(200);
+    expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, adsCard.id)))[0]!.status).toBe("rejected");
   });
 });

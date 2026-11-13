@@ -736,6 +736,13 @@
       "when": 1794578276009,
       "tag": "0104_store_mirror",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1794589076009,
+      "tag": "0107_own_chats",
+      "breakpoints": true
     }
   ]
 }
