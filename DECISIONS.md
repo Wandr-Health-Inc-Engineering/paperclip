@@ -441,6 +441,47 @@ items 1-3 and 5-7. Numbered 30.x so they don't collide with the memory lane buil
   server process, so "did this turn record a change" never needs to outlive it; no query, no module-level
   database handle. The other two feed functions take `db` like the rest of tethr.
 
+## Phase 30b decisions (the live team map)
+
+Mark, 2026-11-12, on a Claude Code plugin that draws a live map beside the chat: "I found this and love the
+UI for tethr on the team." Plan: `tasks/enhancement-2026-11-12.md`, Phase 30b.
+
+- **30b.1 The idea, none of the code.** The stations and the reading rules follow alexeyw/lot-map (MIT),
+  credited in the classifier's header. Nothing was copied: tethr's sessions are headless (no pane to draw
+  in), and a plugin there would receive every tool call's full input.
+- **30b.2 One classifier, in `packages/shared`.** `tethr-activity.ts` is imported by subpath, so the shared
+  package's index (a core file) is untouched. The server names a connector with the gate's own helper
+  (`parseMcpTool`); the browser passes the label the server already wrote on the hop. Both read a step
+  through the same rules, so the Team map and a chat's map can't disagree.
+- **30b.3 Names only, by what is read, not by filtering afterwards.** The feed's queries never select a
+  turn's answer; of a request they select its first 120 characters, read only to tell a task from a roll-up
+  or a check-in. A card is described by its kind and sensitivity, a report by its outcome. A hop's summary
+  is read for a web host and a read file's name and nothing else. The change feed's summaries pass through
+  as they are: they were screened and masked when recorded (30.9).
+- **30b.4 One event per real thing.** A tool call that became a change, an approval card, a question or a
+  checklist is told by that event; its step is dropped. A task turn's report is how it ended; a decided card
+  isn't repeated by the change feed's own record of the decision. The feed stays short enough to read.
+- **30b.5 The page polls.** Every three seconds while the tab is visible. tethr has no publish helper on
+  core's live-events socket and its event types are a fixed list in core; adding one would be a core edit
+  for a three-second gain.
+- **30b.6 The map never waits on an ad account.** A connection's planned spend comes from the last read
+  (`peekAccount`), with a refresh started in the background. The route is polled; a slow account must not
+  slow it, and must not be read more often because someone has the Team page open.
+- **30b.7 Laid out in pixels, not scaled.** The layout takes the panel's measured size and answers in its
+  pixels, so 12px stays 12px at every width. Labels get boxes of a computed width and an ellipsis; names are
+  never measured in the browser. That keeps the layout pure, and lets a test sweep every team size for
+  overlaps without a browser.
+- **30b.8 The lines are a drawing; the nodes are buttons.** An SVG underneath for rings, spokes and pulses,
+  and real buttons and text over it at the same coordinates: every node can be tabbed to and read aloud, and
+  tethr's nebula (an HTML mark) sits at the centre unchanged.
+- **30b.9 A node lights when its pulse lands, and a backlog is never replayed.** New events wait their turn
+  (a short gap each); the node a start is headed to stays at rest until the pulse arrives. After the tab was
+  away, or with more than fourteen waiting, the map shows where things stand and plays nothing.
+- **30b.10 The chat's map costs the chat page 21 lines.** Its state, its panel and its toggle are in
+  `chat/chat-map.tsx`; it is built in the browser from the turn's own steps, which the chat already has.
+  Only how full the session is comes from the server (`?thread=`). What a chat runs on is read from a
+  `run_meta` field when one exists and left out otherwise (model settings are built in a separate lane).
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.

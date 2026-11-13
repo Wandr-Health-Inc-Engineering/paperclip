@@ -847,6 +847,8 @@ to be cleaner", "growth should be called analytics".
   audit by tethr scores it out of 100." (map.ts). The explore route stays on the server, unused by the UI.
 - **Analytics** is the Growth page's name (sidebar, palette, breadcrumb, icon ChartColumn; route still
   `/growth`); tethr's "What's switched on" says "Analytics → Edit goals".
+- **Since phase 30b the page opens on a live map**, with this org chart as its second view ("Chart"): see
+  "The live team map".
 - **Team page = an org chart** (`TethrCompany.tsx`, on `GET /team` + `GET /setup` for the people; Mark, same
   day: "I absolutely hate the team page. it should be formatted as an org structure and even show levels", then
   "tethr answers to us so it should have like the board / c-suite above tethr and a proper mapping"). Four
@@ -888,6 +890,94 @@ to be cleaner", "growth should be called analytics".
   - **Core fix found on the way** (DECISIONS.md): `heartbeat.ts finalizeAgentStatus` read the status, then wrote
     "idle" at a run's end, so pausing an agent mid-run could be silently undone. Its update now skips paused and
     terminated agents.
+
+## The live team map (phase 30b, 2026-11-12)
+
+Mark saw a Claude Code plugin, lot-map (a centre, a ring of stations, a pulse out when a call starts and back
+when it ends, a feed of the last events), and wanted the Team page to work like that. He had removed the
+growth-map galaxy the day before as "an overwhelming bunch of dots", so the bar is: calm, legible, nothing
+moves unless something is really happening, every pulse is explained in words. Plan:
+`tasks/enhancement-2026-11-12.md` "Phase 30b"; DECISIONS 30b.1-30b.10. No migration. No code is lot-map's
+(the classifier's header credits the idea: alexeyw/lot-map, MIT).
+- **The classifier** (`packages/shared/src/tethr-activity.ts`, imported as `@paperclipai/shared/tethr-activity`;
+  server wrapper `server/src/tethr/activity/classify.ts classifyHop`): one tool step → a station (`you`,
+  `memory`, `files`, `web`, `team`, `skills`, `approvals`, `goals`, `tools`, or `connection:<Label>`), a label and
+  a verb phrase ("read plans/q4.md"). A step the gate stopped goes to `approvals`. The same file holds the
+  payload types (`TeamActivity`, `ActivityEvent`, the node ids), so the server and the UI share one contract.
+  - **Names only:** a tool's plain name, a file's last two path parts, a web host with no port, path or query
+    (last three labels), a connector's label. A hop's `decision` is read ONLY for a web host and a read file's
+    name; its `reason` never. Control and direction characters are stripped; 80 characters at most.
+  - A tethr tool with no row in `TETHR_TOOLS` lands on `tools`; a test lists the only two that should
+    (`keyword_ideas`, `score_list`), so a new tool has to be placed.
+- **The feed** (`server/src/tethr/activity/`: `cast.ts` who is who, `nodes.ts`, `events.ts`, `feed.ts
+  teamActivity(db, companyId, {since, limit, viewer, thread, now})` → `{now, nodes, events, thread?}`):
+  - `nodes`: `people` (name, initials, title, how many things wait on them), `tethr` (a turn running in the
+    main chat, how full its session is against `ROTATE_CONTEXT_TOKENS`, and what it runs on, read from a
+    `run_meta` column **if the row has one**), `agents` (state `working | waiting | held | idle`, since when,
+    what it waits on, why it's held, schedule in short words, next run, open tasks, its person, its chat),
+    `connections` (the ones an agent may change, and the ones that can spend: owner, approved budget, planned
+    or spent). **The map never waits on an ad account:** `facts/live.ts peekAccount` shows the last read and a
+    refresh runs in the background.
+  - `events`, newest first (60 by default, 200 at most, the last day): turns starting and ending, each tool
+    step of a turn (the last 12), the change feed, approval cards made and decided, questions and checklists,
+    reports, holds, joins, studies. Each has `from`/`to` node ids (`tethr`, `person:<id>`, `agent:<tag>`,
+    `connection:<Label>`, `station:<name>`), a tone and one plain sentence built on the server.
+  - **One event per real thing:** a change, a card, a question or a checklist claims the tool step that made it;
+    a task turn's report stands for its ending; a decided card isn't told again by the change feed's own
+    `approval` row; an automatic approval is told once.
+  - **Nothing a turn said is ever in it.** Of a request only its first 120 characters are read, and only to tell
+    a task from a roll-up or a check-in (`readOpening`); a card is named by its kind, never its title; a report
+    by its outcome (`team-report.ts readReportHeadline`). The change feed's own summaries pass through (they
+    were screened when recorded). `tethr-activity.test.ts` asserts the whole payload carries no marker text.
+  - `viewer` is accepted and unused: `feed.ts seenBy` is the one place a per-person filter goes.
+  - Route `GET /tethr/:companyId/activity?since=&limit=&thread=` (`routes/tethr-activity.ts`): people only
+    (agents 403). `thread` adds one chat's own context figures. The page polls every 3 seconds: tethr has no
+    hook into core's live-events socket, and its event types are a fixed list in core.
+- **The Team page has two views** (`team/view-switch.tsx`, top right): **Live** (default on a wide screen) and
+  **Chart** (the org chart, unchanged). The choice is per device (`tethr.team.view`).
+- **The map's layout is pure** (`ui/src/lib/tethr-live-map.ts layoutMap(model, size, shape)`), in pixels of its
+  panel (one unit is one pixel, so no text is ever scaled under 10px): tethr at the centre inside a ring that
+  fills with the main chat's context; people on the upper arc of one orbit, agents (leads and solo, the learner
+  last) on the lower, evenly spaced and mirrored; a lead's sub-agents as small satellites on its far side (four
+  at most, fewer on a crowded ring, the rest "+n"); connections as ports on a second, fainter ring at the left
+  and right (three a side, then "+n more"), each label beside its port. Labels sit outward, anchored by side,
+  in boxes of a computed width: when an arc is crowded the sub-line drops first, then names shorten, then rows
+  stagger (with a faint leader). `routeBetween` gives a pulse's path: the spoke when one end is the centre,
+  else a gentle curve that bows around it. `TEAM_SHAPE` and `CHAT_SHAPE` are the two arrangements.
+- **The rules are pure too** (`ui/src/lib/tethr-live-events.ts`): each node's dot (`dotOf`: live, warn, bad,
+  paused, none when idle), `pulseFor` (out when work starts, back when a report lands, to a person when
+  something waits on them; a hold never moves; nothing travels to what isn't on the map), the playback queue
+  (`takeIn` / `playNext`: what was there on arrival, a backlog after 25 seconds away or more than 14 waiting,
+  show at once and are never replayed), `beforeArrival` (a node lights when its pulse lands), `applyEvent`
+  (states from events, for Replay and the preview), the feed's rows (a run of the same step is one row),
+  `eventHref`, the words for a screen reader, `liveArrangement` (under 640px: no map), `chatMap`.
+- **Components** (`ui/src/pages/tethr/team/`): `LiveMap.tsx` (an SVG for lines, rings and pulses; buttons and
+  labels laid over it at the same coordinates), `LiveFeed.tsx` (three figures, then 16 rows; a live region;
+  hover or focus lights the row's two nodes and the path between them; a click opens the chat, the card on
+  Needs you, or the agent), `live-card.tsx` (the key, three lines, closable per device; a selected node's
+  details and actions; it moves to the other corner when it would cover its node, and the key waits behind a
+  button where it would cover anything), `LiveStrip.tsx` (the last 60 minutes, a tick per event, Replay),
+  `LiveView.tsx` (`TeamLive`: wide = feed beside the map, narrower = under it, phone = figures, chips, feed),
+  `live-hooks.ts` (playback, replay, the preview's frames), `live-nodes.tsx`. Styles `.tethr-live*`.
+- **Motion:** a pulse is three dashed copies of its route (a dot, a short trail, a faint tail) animated with
+  `stroke-dashoffset` over 820ms, then one ripple. A working node gets a brighter ring and a quarter arc
+  turning. Nothing else moves. Colour only in the 6px status dots. `prefers-reduced-motion`: no pulses (CSS
+  hides them and the hook never queues them), no turning arc, no fades.
+- **`?demo` on the Team page** plays a scripted loop (`lib/tethr-live-demo.ts demoScript`, `demoFrame`) through
+  the same map and feed, labelled Preview. It fetches nothing and writes nothing; its actions are hidden.
+- **The same map in a chat** (`ui/src/pages/tethr/chat/chat-map.tsx`): a button on the working pill opens it in
+  the right-hand panel (the file panel's slot; a file opening covers it). The stations are what a turn can
+  touch, with each connection it used along the bottom, built in the browser from that turn's own steps
+  through the same classifier; the ring is that chat's session (`?thread=`). It closes when the turn ends
+  unless pinned (`tethr.chat.mapPinned`). TethrChat.tsx gained 21 lines; the rest is in the new file.
+- **Keep:** the activity payload stays names only (add a source → add its marker to the no-leak test); the map
+  never animates on its own; a new event kind needs a `pulseFor` and an `applyEvent` decision; layout changes
+  must keep `tethr-live-map.test.ts`'s no-overlap sweep green (1-6 people, 1-10 agents, with sub-agents and
+  ports, 640-960px).
+- Tests: server `tethr-activity.test.ts` (24: every station, label privacy, the feed end to end on embedded
+  Postgres, the no-leak assertion, the people-only route); UI `lib/tethr-live-map.test.ts` (51),
+  `team/LiveFeed.test.tsx` (7), `team/LiveMap.test.tsx` (4), `team/live-hooks.test.tsx` (4: playback, the
+  arrival rule, reduced motion, Replay), `team/view-switch.test.tsx` (3), `chat/chat-map.test.tsx` (5).
 
 ## Version number (2026-11-11)
 

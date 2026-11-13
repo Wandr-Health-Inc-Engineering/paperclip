@@ -2434,6 +2434,14 @@ html.tethr-intro-hold .tethr-welcome * {
     border-radius: 6px;
     color: var(--muted-foreground);
   }
+  /* A sub-agent's dot and a port are small: each takes a click from a little further out. */
+  .tethr-live-node[data-kind="sub"]::after,
+  .tethr-live-node[data-kind="port"]::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+    border-radius: inherit;
+  }
   /* A node's status dot, on its rim at the upper right, ringed so it reads over the lines. */
   .tethr-live-dot {
     position: absolute;
