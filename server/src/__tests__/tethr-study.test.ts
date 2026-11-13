@@ -390,10 +390,14 @@ describePg("a study from plan to skills", () => {
     const notes = notesService(db);
     const a = (await notes.add(companyId, { target: "company", text: "Partners send about one order a month, mostly travel clinics.", by: "@tethr" })).note;
     const b = (await notes.add(companyId, { target: "company", text: "Referral partners bring roughly one customer each month in total.", by: "@paid-ads" })).note;
+    // Phase 30: an older figure a newer note states differently is marked, and the tidy is shown the mark.
+    const planned = (await notes.add(companyId, { target: "company", text: "Campaign 24459419164 was planned at $45/day by the team.", by: "@tethr" })).note;
     const stale = (await notes.add(companyId, { target: "company", text: "Campaign 24459419164 went live at $30/day on 11/10.", by: "@paid-ads" })).note;
     const persons = (await notes.add(companyId, { target: "company", text: "Mark wants weekly updates on Fridays.", by: "Mark" })).note;
     const before = calls.length;
     behave.apply = async (call) => {
+      const listing = fs.readFileSync(path.join(calls.at(-1)!.cwd, "context", "notes.md"), "utf8");
+      expect(listing).toMatch(new RegExp(`\\[${planned.id}\\] \\(.*; may be out of date since \\d{4}-\\d{2}-\\d{2}: @paid-ads saved a newer note with a different figure\\) Campaign 24459419164 was planned`));
       expect((await call("tidy_note", { action: "merge", ids: [a.id, b.id], text: "Referral partners (mostly travel clinics) bring about one order a month in total.", why: "Same fact twice." })).text).toContain("Done");
       expect((await call("tidy_note", { action: "retire", ids: [stale.id], why: "A launch date, nothing lasting." })).text).toContain("Done");
       expect((await call("tidy_note", { action: "rewrite", ids: [persons.id], text: "Mark wants a short update every Friday.", why: "Clearer." })).text).toContain("card");
@@ -411,6 +415,8 @@ describePg("a study from plan to skills", () => {
     expect((await notes.get(companyId, a.id))!.text).toContain("mostly travel clinics");
     expect((await notes.get(companyId, b.id))!.status).toBe("retired");
     expect((await notes.get(companyId, stale.id))!.status).toBe("retired");
+    // The newer note it was marked against is gone, so the mark is too.
+    expect((await notes.get(companyId, planned.id))!.staleSince).toBeNull();
     expect((await notes.get(companyId, persons.id))!.text).toBe("Mark wants weekly updates on Fridays.");
     expect(calls.slice(before).map((c) => c.room)).toEqual(["apply"]);
     expect(calls.slice(before)[0]!.files).toContain(path.join("context", "notes.md"));

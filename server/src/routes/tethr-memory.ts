@@ -97,7 +97,16 @@ export function tethrMemoryRoutes(db: Db): Router {
           where === "all" ? true : where === "retired" ? n.status === "retired" : where === "core" ? n.inCore : !n.inCore && n.status === "active",
         )
       : await svc.list(companyId, { where, limit, offset });
-    res.json({ notes, counts: await svc.counts(companyId) });
+    // A retired note that a newer one replaced shows what replaced it.
+    const replacing = new Map<string, string>();
+    for (const id of new Set(notes.flatMap((n) => (n.replacedByNoteId ? [n.replacedByNoteId] : [])))) {
+      const newer = await svc.get(companyId, id);
+      if (newer) replacing.set(id, newer.text);
+    }
+    res.json({
+      notes: notes.map((n) => ({ ...n, replacedWith: n.replacedByNoteId ? (replacing.get(n.replacedByNoteId) ?? null) : null })),
+      counts: await svc.counts(companyId),
+    });
   });
 
   /** A person adds, edits, pins, retires or removes a note. */
@@ -133,6 +142,8 @@ export function tethrMemoryRoutes(db: Db): Router {
     personNote(async (c, id, b) => {
       const svc = notesService(db);
       if (typeof b.pinned === "boolean") return svc.pin(c, id, b.pinned);
+      // "Still right": a person clears a "may be out of date" mark without changing the note.
+      if (b.current === true) return svc.confirm(c, id);
       return svc.patch(c, { target: targetOf(b), id, text: String(b.text ?? ""), by: "Memory page" });
     }, "tethr_memory_note_edited"),
   );

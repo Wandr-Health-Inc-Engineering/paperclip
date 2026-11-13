@@ -33,6 +33,10 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   await healLearner(db).catch(() => 0);
   const { healStudies } = await import("./learn/study.js");
   await healStudies(db).catch(() => 0);
+  // Phase 30: a recorded change marks the notes it may have outdated, and counts as
+  // evidence for replacing a note in the turn that made it.
+  const { linkChangesToMemory } = await import("./facts/memory-link.js");
+  linkChangesToMemory(db);
   // Memory without a ceiling: today's notes into the notes table, then the always-loaded set curated.
   const { healMemoryNotes } = await import("./memory/notes.js");
   await healMemoryNotes(db).catch(() => 0);

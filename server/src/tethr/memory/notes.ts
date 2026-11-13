@@ -1,12 +1,16 @@
-import { and, asc, desc, eq, ilike, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrMemoryNotes } from "@paperclipai/db";
-import { ENTRY_DELIMITER, entryHash, oneLine, type MemoryTarget } from "../hermes/entries.js";
+import { ENTRY_DELIMITER, entryHash, oneLine, type MemorySnapshot, type MemoryTarget } from "../hermes/entries.js";
 import { changeMemory, MemoryChangeError, memorySnapshot } from "../hermes/memory-layer.js";
 import { getMemoryState } from "../hermes/state.js";
 import { logFailure } from "../best-effort.js";
+import { addNote } from "../chats.js";
+import { isUuid } from "../ids.js";
 import { overlap } from "../learn/lessons.js";
 import { HEALTH_REFUSAL, injectionReason, personalHealthReason } from "../screen.js";
+import { NO_EVIDENCE, type TurnEvidence } from "./evidence.js";
+import { areasAgree, conflictingFigure, differingFigure, figuresIn, noteMarks, RATE_SIGNAL, sameThing, STATE_SIGNAL } from "./truth.js";
 
 // tethr's memory without a ceiling (2026-11-10). Every note lives in
 // tethr_memory_notes for good, searchable with Postgres full-text search. The
@@ -15,6 +19,13 @@ import { HEALTH_REFUSAL, injectionReason, personalHealthReason } from "../screen
 // notes move out until it's near 70% (pinned ones stay); notes that keep being
 // recalled move back in. Saving never fails for space. Each turn, the notes that
 // match the message are added to its prompt (relevantForTurn).
+//
+// Memory that stays true (phase 30): a note is never silently dropped or left to
+// contradict a newer one. A newer note can take an older one's place (the older
+// is retired with who replaced it, when and why); a note that states a different
+// figure for the same thing marks the older one "may be out of date"; and a note
+// carrying the newer figure is never the one curation moves out (truth.ts has the
+// text rules, evidence.ts says when a replacement may apply at once).
 
 export type Note = typeof tethrMemoryNotes.$inferSelect;
 export class NoteError extends Error {}
@@ -39,7 +50,7 @@ const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.
  */
 const MOMENT_SIGNALS: RegExp[] = [
   // a live or paused state
-  /\b(?:is|are|was|went|now|already|still|go|goes|going) live\b|\blive (?:now|since)\b|\bbuilt (?:&|and) live\b|\b\d+ live\b|\b(?:paused|pausing|unpaused|resumed|pending|in progress|on hold|in review)\b/i,
+  STATE_SIGNAL,
   // "right now" words
   /\b(?:today|tonight|tomorrow|yesterday|currently|right now|at the moment|so far|(?<!up )to date|for now|this (?:week|month|quarter|year|season)|(?:next|last) (?:week|month|quarter)|(?:last|past) \d+ (?:days|weeks|months))\b/i,
   // a snapshot
@@ -49,7 +60,7 @@ const MOMENT_SIGNALS: RegExp[] = [
   // a campaign or account id
   /\b\d{8,}\b|\bids?:?\s?#?\d{4,}\b/i,
   // a rate: $30/day, $1,200 a month
-  /\$\s?\d[\d,.]*\s?k?\s?(?:\/\s?|per |a |an |each )(?:day|wk|week|mo|month|yr|year)\b/i,
+  RATE_SIGNAL,
 ];
 
 /**
@@ -92,7 +103,10 @@ export function pickForTurn<T extends { text: string }>(hits: T[]): T[] {
 const joinedLength = (texts: string[]): number => (texts.length ? texts.join(ENTRY_DELIMITER).length : 0);
 const freshness = (n: Pick<Note, "updatedAt" | "lastRecalledAt">): number => Math.max(n.updatedAt.getTime(), n.lastRecalledAt?.getTime() ?? 0);
 
-type CoreCandidate = Pick<Note, "id" | "text" | "pinned" | "inCore" | "status" | "recallCount" | "updatedAt" | "lastRecalledAt">;
+type CoreCandidate = Pick<Note, "id" | "text" | "pinned" | "inCore" | "status" | "recallCount" | "updatedAt" | "lastRecalledAt"> & {
+  /** The newer note that states this one's figure differently (see flagConflicts). */
+  staleNoteId?: string | null;
+};
 
 /**
  * Which notes the always-loaded set should hold (pure). Keeps what's in it while
@@ -100,21 +114,35 @@ type CoreCandidate = Pick<Note, "id" | "text" | "pinned" | "inCore" | "status" |
  * near `CORE_LOW`: never a pinned note while another can go, the most status-like
  * first (`statusScore`), then the least recently saved or recalled. With room to
  * spare, notes recalled often come back in.
+ *
+ * A note that carries a newer figure for something a loaded note states is loaded
+ * with it and held like a pinned one: it is never the one moved out while the
+ * older note stays (the old figure never outstays the new one).
  */
 export function chooseCore(notes: CoreCandidate[], limit: number, prefer?: string): Set<string> {
   const active = notes.filter((n) => n.status === "active");
   const byId = new Map(active.map((n) => [n.id, n]));
   const set = new Set(active.filter((n) => n.inCore || n.pinned || n.id === prefer).map((n) => n.id));
+  const updates = new Map<string, string[]>();
+  for (const n of active) if (n.staleNoteId && byId.has(n.staleNoteId)) updates.set(n.staleNoteId, [...(updates.get(n.staleNoteId) ?? []), n.id]);
+  /** The loaded notes whose figure this one updates. */
+  const olderLoaded = (id: string) => (updates.get(id) ?? []).filter((older) => set.has(older));
+  for (const newer of updates.keys()) if (olderLoaded(newer).length) set.add(newer);
   const size = () => joinedLength([...set].map((id) => byId.get(id)!.text));
   const low = Math.floor(limit * CORE_LOW);
   if (size() > limit * CORE_HIGH) {
     const score = new Map([...set].map((id) => [id, statusScore(byId.get(id)!.text)]));
+    const held = new Map([...set].map((id) => [id, byId.get(id)!.pinned || olderLoaded(id).length > 0]));
     const order = [...set]
       .map((id) => byId.get(id)!)
-      .sort((a, b) => Number(a.pinned) - Number(b.pinned) || score.get(b.id)! - score.get(a.id)! || freshness(a) - freshness(b));
+      .sort((a, b) => Number(held.get(a.id)) - Number(held.get(b.id)) || score.get(b.id)! - score.get(a.id)! || freshness(a) - freshness(b));
     for (const n of order) {
       if (size() <= low) break;
-      if (n.pinned && size() <= limit) break; // pinned notes go only when they alone don't fit
+      if (!set.has(n.id)) continue; // it left with the newer note that updates it
+      const older = olderLoaded(n.id);
+      if ((n.pinned || older.length) && size() <= limit) break; // held notes go only when they alone don't fit
+      for (const id of older) set.delete(id);
+      if (older.length && size() <= limit) continue;
       set.delete(n.id);
     }
   }
@@ -153,12 +181,69 @@ export interface SaveInput {
   runId?: string | null;
   /** An agent may change or remove only notes it saved. */
   agentTag?: string | null;
+  /** The older note this one takes the place of: its id, or a quoted part of its text. */
+  replaces?: string | null;
+  /** Why it replaces it, in the saver's words (kept on the retired note). */
+  why?: string | null;
+  /** What the turn saving it holds (evidence.ts). Without it, replacing someone else's note waits for a person. */
+  evidence?: TurnEvidence;
 }
+
+/**
+ * What a save did: `saved` (a new note), `unchanged` (it was already kept word
+ * for word), `updated` (a near-identical note the saver may change now reads this
+ * way), `beside` (an agent's note kept as its own next to someone else's
+ * near-identical one).
+ */
+export type SaveOutcome = "saved" | "unchanged" | "updated" | "beside";
 
 export interface SaveResult {
   note: Note;
+  outcome: SaveOutcome;
   /** It matched a note that was already there (that note was updated, or left as it was). */
   duplicate: boolean;
+  /** Older notes this one replaced (retired, still searchable). */
+  replaced: Note[];
+  /** A replacement the saver asked for that waits for a person: the older note stays, marked, until then. */
+  needsApproval: { older: Note; why: string } | null;
+  /** Someone else's near-identical note, left as it is and marked (no replacement was asked for). */
+  besideOf: Note | null;
+  /** Older notes that state a different figure for the same thing, marked as possibly out of date (and still kept). */
+  flagged: Note[];
+}
+
+/** A note saved by a person (the Memory page, a name) rather than tethr or an agent. */
+export const isPersonNote = (note: Pick<Note, "savedBy">): boolean => !note.savedBy.startsWith("@");
+
+export interface ConflictInput {
+  /** The growth-map area the change is about; unset = any area. */
+  area?: string | null;
+  /** What changed, in a line. It's shown on each marked note as the reason. */
+  reason: string;
+  /** The figure now, e.g. "$30/day". Without it, figures are read from `reason`. */
+  figure?: string | null;
+  /** What it's about: a campaign id, a connection or a name a note must mention to be about it. */
+  subject?: string | null;
+  /** When it changed (default now). */
+  since?: Date;
+}
+
+const NOT_STALE = { staleSince: null, staleReason: null, staleNoteId: null } as const;
+const STALE_REASON_MAX = 160;
+const REPLACE_WHY_MAX = 200;
+
+/** A reason as one short line that passes the same screens as a note, or `fallback`. */
+function safeLine(text: string | null | undefined, max: number, fallback: string): string {
+  const line = oneLine(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  return line && !noteRefusal(line) ? line : fallback;
+}
+
+type Shown = Pick<Note, "text" | "savedBy" | "updatedAt" | "staleSince" | "staleReason">;
+const staleOf = (n: Pick<Note, "staleSince" | "staleReason">) => (n.staleSince ? { since: n.staleSince, reason: n.staleReason ?? "something newer was recorded" } : null);
+
+/** A note as the model reads it: one line, then its date, who saved it, and how current it is known to be. */
+export function noteLine(note: Shown, timeZone?: string | null): string {
+  return `${oneLine(note.text)}${noteMarks({ text: note.text, savedBy: note.savedBy, savedAt: note.updatedAt, stale: staleOf(note) }, timeZone)}`;
 }
 
 /** One curation at a time per store (memory files and the table move together). */
@@ -271,37 +356,229 @@ export function notesService(db: Db) {
     }
   }
 
-  /** Save a note. Never refused for space; a near-duplicate updates the note already there. */
+  /** Mark notes as possibly out of date (ones already marked keep their first mark). */
+  async function markStale(rows: Note[], mark: { since: Date; reason: string; noteId: string | null }): Promise<Note[]> {
+    const ids = rows.filter((r) => !r.staleSince).map((r) => r.id);
+    if (!ids.length) return [];
+    return db
+      .update(notes)
+      .set({ staleSince: mark.since, staleReason: mark.reason, staleNoteId: mark.noteId })
+      .where(and(inArray(notes.id, ids), isNull(notes.staleSince)))
+      .returning();
+  }
+
+  /**
+   * Older notes in the same store that state a different figure for the same
+   * thing as `note` (truth.ts conflictingFigure) are marked. Text is never edited.
+   */
+  async function flagOlder(companyId: string, note: Note, skip: Array<string | undefined>): Promise<Note[]> {
+    if (!figuresIn(note.text).length) return [];
+    const others = (await activeOf(companyId, note.target as MemoryTarget)).filter((o) => o.id !== note.id && !skip.includes(o.id) && !o.staleSince);
+    const outdated = others.filter((o) => conflictingFigure(o, note));
+    return markStale(outdated, { since: new Date(), reason: `${note.savedBy} saved a newer note with a different figure`, noteId: note.id });
+  }
+
+  /**
+   * Mark notes that a recorded change may have made out of date: active notes
+   * whose area doesn't differ from the change's, that are about the same thing
+   * (they mention `subject`, or share an id or two subject words with what
+   * changed) and state a figure the change states differently. The mark shows
+   * wherever the note is rendered and clears when the note is changed, replaced,
+   * retired or confirmed. Returns the notes marked.
+   */
+  async function flagConflicts(companyId: string, input: ConflictInput): Promise<Note[]> {
+    const stated = [input.subject, input.figure, input.reason].filter(Boolean).join(" ");
+    const figures = input.figure?.trim() || input.reason;
+    const subject = input.subject?.trim().toLowerCase();
+    const rows = await db.select().from(notes).where(and(eq(notes.companyId, companyId), eq(notes.status, "active"), isNull(notes.staleSince)));
+    const outdated = rows.filter((n) => {
+      if (!areasAgree(n.area, input.area)) return false;
+      const about = (subject ? n.text.toLowerCase().includes(subject) : false) || sameThing(n.text, stated);
+      return about && differingFigure(n.text, figures) !== null;
+    });
+    return markStale(outdated, { since: input.since ?? new Date(), reason: safeLine(input.reason, STALE_REASON_MAX, "a recorded change"), noteId: null });
+  }
+
+  /**
+   * Check every active note against the ones saved after it (the tidy runs this
+   * first): an older note that states a different figure for the same thing as a
+   * newer one is marked. Returns how many were marked.
+   */
+  async function sweepConflicts(companyId: string): Promise<number> {
+    let total = 0;
+    for (const target of ["company", "people"] as const) {
+      const rows = (await activeOf(companyId, target)).filter((n) => figuresIn(n.text).length).sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+      let marked = 0;
+      for (const [i, older] of rows.entries()) {
+        if (older.staleSince) continue;
+        const newer = rows.slice(0, i).find((n) => n.updatedAt.getTime() > older.updatedAt.getTime() && conflictingFigure(older, n));
+        if (!newer) continue;
+        marked += (await markStale([older], { since: newer.updatedAt, reason: `${newer.savedBy} saved a newer note with a different figure`, noteId: newer.id })).length;
+      }
+      // The newer notes now come in beside the loaded ones they update.
+      if (marked) await curate(companyId, target);
+      total += marked;
+    }
+    return total;
+  }
+
+  /** A person says a marked note is still right: the mark goes, and the note counts as saved again today. */
+  async function confirm(companyId: string, id: string): Promise<Note> {
+    const note = await get(companyId, id);
+    if (!note || note.status !== "active") throw new NoteError("That note isn't there any more.");
+    await db.update(notes).set({ ...NOT_STALE, updatedAt: new Date() }).where(eq(notes.id, id));
+    return (await get(companyId, id))!;
+  }
+
+  /** The active note `replaces` names: by id, or the one note containing that text. */
+  async function findNamed(companyId: string, target: MemoryTarget, replaces: string): Promise<Note> {
+    const wanted = replaces.trim();
+    if (!isUuid(wanted)) return find(companyId, target, wanted);
+    const note = await get(companyId, wanted);
+    if (!note || note.status !== "active" || note.target !== target) throw new NoteError("There's no active note with that id to replace.");
+    return note;
+  }
+
+  /**
+   * Retire `older` as replaced by `newer` (no curation; callers curate once).
+   * The newer note takes over what a person gave the older one: its pin and its
+   * growth-map area. Notes the older one had marked now point at the newer one.
+   */
+  async function retireAsReplaced(older: Note, newer: Note, by: string, why: string): Promise<Note> {
+    if (older.inCore) await changeMemory(older.companyId, older.target as MemoryTarget, [{ action: "remove", old_text: older.text }], { by: "replaced" });
+    const now = new Date();
+    const [retired] = await db
+      .update(notes)
+      .set({ status: "retired", inCore: false, pinned: false, updatedAt: now, replacedBy: by, replacedByNoteId: newer.id, replacedAt: now, replacedReason: why, ...NOT_STALE })
+      .where(eq(notes.id, older.id))
+      .returning();
+    if ((older.pinned && !newer.pinned) || (older.area && !newer.area)) {
+      await db.update(notes).set({ pinned: newer.pinned || older.pinned, area: newer.area ?? older.area }).where(eq(notes.id, newer.id));
+    }
+    await db.update(notes).set({ staleNoteId: newer.id }).where(eq(notes.staleNoteId, older.id));
+    return retired!;
+  }
+
+  /**
+   * A newer note takes an older one's place (an approved card, or evidence in the
+   * turn): the older is retired, never deleted, with who replaced it, when and why.
+   */
+  async function supersede(companyId: string, input: { olderId: string; newerId: string; by: string; why: string }): Promise<Note> {
+    const found = await get(companyId, input.olderId);
+    if (!found || found.status !== "active") throw new NoteError("The note to replace isn't there any more.");
+    // The table follows the memory file first, so "loaded" is true of the file as it is now.
+    await serialized(`${companyId}:${found.target}`, () => syncFromCore(companyId, found.target as MemoryTarget));
+    const [older, newer] = await Promise.all([get(companyId, input.olderId), get(companyId, input.newerId)]);
+    if (!older || older.status !== "active") throw new NoteError("The note to replace isn't there any more.");
+    if (!newer || newer.status !== "active") throw new NoteError("The note that was to replace it isn't there any more.");
+    if (older.id === newer.id || older.target !== newer.target) throw new NoteError("Those two notes can't replace one another.");
+    const retired = await retireAsReplaced(older, newer, input.by, safeLine(input.why, REPLACE_WHY_MAX, "a newer note"));
+    await curate(companyId, older.target as MemoryTarget, newer.id);
+    return retired;
+  }
+
+  /**
+   * May `input`'s saver replace `older` at once? Its own note: yes. Someone
+   * else's: only on evidence in the same turn. A person's message covers any
+   * note; a recorded change covers notes tethr or an agent saved, never a person's.
+   */
+  function replaceBasis(older: Note, input: SaveInput): string | null {
+    const evidence = input.evidence ?? NO_EVIDENCE;
+    if (older.savedBy === (input.agentTag ?? input.by)) return "its own newer note";
+    if (evidence.person) return "in a turn a person started in that chat";
+    if (evidence.change && !isPersonNote(older)) return "a change was recorded in that turn";
+    return null;
+  }
+
+  /** Would loading `note` put the always-loaded set over the mark where curation moves notes out? */
+  function crowds(companyId: string, target: MemoryTarget, note: Note): boolean {
+    const store = memorySnapshot(companyId).stores[target];
+    const adding = note.inCore ? 0 : note.text.length + ENTRY_DELIMITER.length;
+    return store.used + adding > store.limit * CORE_HIGH;
+  }
+
+  /**
+   * Save a note. Never refused for space, and never dropped: a near-duplicate
+   * updates the note already there when the saver may change it, and an agent's
+   * near-duplicate of someone else's note is kept as its own note. With
+   * `replaces` (or such a near-duplicate) the older note is retired at once on
+   * evidence, else it is marked and, when replacing was asked for, waits for a
+   * person. Older notes stating a different figure for the same thing are marked;
+   * when the always-loaded set is full and the turn holds the evidence, a loaded
+   * one makes way (retired as replaced) instead of both being kept.
+   */
   async function add(companyId: string, input: SaveInput): Promise<SaveResult> {
     const text = oneLine(input.text).trim();
     const refused = noteRefusal(text);
     if (refused) throw new NoteError(refused);
     // Notes that reached the memory file another way are in the table first, so they count as duplicates.
     await serialized(`${companyId}:${input.target}`, () => syncFromCore(companyId, input.target));
+    const named = input.replaces?.trim() ? await findNamed(companyId, input.target, input.replaces) : null;
     const similar = await search(companyId, text, { target: input.target, limit: 8, includeCore: true });
-    const twin = similar.find((n) => n.text === text || overlap(n.text, text) >= DUPLICATE_OVERLAP);
-    if (twin) {
-      // An agent doesn't overwrite someone else's note with its own wording.
-      if (twin.text === text || (input.agentTag && twin.savedBy !== input.agentTag)) return { note: twin, duplicate: true };
-      await db.update(notes).set({ text, savedBy: input.by, ...(input.area ? { area: input.area } : {}), updatedAt: new Date() }).where(eq(notes.id, twin.id));
+    const twin = similar.find((n) => n.id !== named?.id && (n.text === text || overlap(n.text, text) >= DUPLICATE_OVERLAP)) ?? null;
+    const exact = named?.text === text ? named : twin?.text === text ? twin : null;
+    // An agent doesn't overwrite someone else's note with its own wording: its note is kept beside it.
+    const mine = twin && !(input.agentTag && twin.savedBy !== input.agentTag);
+
+    let outcome: SaveOutcome;
+    let noteId: string;
+    if (exact) {
+      outcome = "unchanged";
+      noteId = exact.id;
+    } else if (twin && mine) {
+      outcome = "updated";
+      noteId = twin.id;
+      await db.update(notes).set({ text, savedBy: input.by, ...(input.area ? { area: input.area } : {}), updatedAt: new Date(), ...NOT_STALE }).where(eq(notes.id, twin.id));
       if (twin.inCore) await changeMemory(companyId, input.target, [{ action: "patch", old_text: twin.text, content: text }], { by: input.by }).catch(logFailure("patching a loaded note", { companyId }));
-      await curate(companyId, input.target, twin.id);
-      return { note: (await get(companyId, twin.id))!, duplicate: true };
+    } else {
+      outcome = twin ? "beside" : "saved";
+      const [row] = await db
+        .insert(notes)
+        .values({
+          companyId,
+          target: input.target,
+          text,
+          area: input.area ?? null,
+          savedBy: input.by,
+          threadId: input.threadId ?? null,
+          runId: input.runId ?? null,
+        })
+        .returning();
+      noteId = row!.id;
     }
-    const [row] = await db
-      .insert(notes)
-      .values({
-        companyId,
-        target: input.target,
-        text,
-        area: input.area ?? null,
-        savedBy: input.by,
-        threadId: input.threadId ?? null,
-        runId: input.runId ?? null,
-      })
-      .returning();
-    await curate(companyId, input.target, row!.id);
-    return { note: (await get(companyId, row!.id))!, duplicate: false };
+    const saved = (await get(companyId, noteId))!;
+
+    // The older note this one updates: the one named, else someone else's near-identical note.
+    const older = named && named.id !== saved.id ? named : outcome === "beside" ? twin : null;
+    const replaced: Note[] = [];
+    let needsApproval: SaveResult["needsApproval"] = null;
+    let besideOf: Note | null = null;
+    if (older) {
+      const basis = replaceBasis(older, input);
+      const given = input.why ? safeLine(input.why, REPLACE_WHY_MAX, "") : "";
+      const why = [basis ?? "approved on a card", given].filter(Boolean).join("; ");
+      if (basis) {
+        replaced.push(await retireAsReplaced(older, saved, input.by, why));
+      } else if (named) {
+        await markStale([older], { since: new Date(), reason: `${input.by} saved a newer note and asked to replace this one`, noteId: saved.id });
+        needsApproval = { older, why };
+      } else {
+        await markStale([older], { since: new Date(), reason: `${input.by} saved a newer version of this note`, noteId: saved.id });
+        besideOf = older;
+      }
+    }
+    const outdated = outcome === "unchanged" ? [] : await flagOlder(companyId, saved, [older?.id]);
+    // Memory is full: a loaded note with the older figure makes way when this turn holds the
+    // evidence to replace it. Without it, both stay loaded and the older one keeps its mark.
+    const crowded = outdated.some((n) => n.inCore) && crowds(companyId, input.target, saved);
+    const flagged: Note[] = [];
+    for (const n of outdated) {
+      const basis = crowded && n.inCore ? replaceBasis(n, input) : null;
+      if (basis) replaced.push(await retireAsReplaced(n, saved, input.by, `${basis}; it states the newer figure`));
+      else flagged.push(n);
+    }
+    await curate(companyId, input.target, saved.id);
+    return { note: (await get(companyId, saved.id))!, outcome, duplicate: outcome === "unchanged" || outcome === "updated", replaced, needsApproval, besideOf, flagged };
   }
 
   async function get(companyId: string, id: string): Promise<Note | null> {
@@ -326,7 +603,7 @@ export function notesService(db: Db) {
     if (refused) throw new NoteError(refused);
     await db
       .update(notes)
-      .set({ text, savedBy: input.by, ...(input.area !== undefined ? { area: input.area } : {}), updatedAt: new Date() })
+      .set({ text, savedBy: input.by, ...(input.area !== undefined ? { area: input.area } : {}), updatedAt: new Date(), ...NOT_STALE })
       .where(eq(notes.id, note.id));
     if (note.inCore) {
       await changeMemory(companyId, note.target as MemoryTarget, [{ action: "patch", old_text: note.text, content: text }], {
@@ -334,8 +611,14 @@ export function notesService(db: Db) {
         ...(input.area ? { area: input.area } : {}),
       });
     }
+    await flagOlder(companyId, (await get(companyId, note.id))!, []);
     await curate(companyId, note.target as MemoryTarget, note.id);
     return (await get(companyId, note.id))!;
+  }
+
+  /** A note that's gone (removed or retired) no longer says anything about the notes it had marked. */
+  async function clearMarksFrom(noteId: string): Promise<void> {
+    await db.update(notes).set(NOT_STALE).where(eq(notes.staleNoteId, noteId));
   }
 
   /** Remove a note for good (a person or tethr asked to; curation never deletes). */
@@ -345,6 +628,7 @@ export function notesService(db: Db) {
     if (!note) throw new NoteError("That note isn't there any more.");
     mayChange(note, input.agentTag);
     if (note.inCore) await changeMemory(companyId, note.target as MemoryTarget, [{ action: "remove", old_text: note.text }], { by: "removed" });
+    await clearMarksFrom(note.id);
     await db.delete(notes).where(eq(notes.id, note.id));
     await curate(companyId, note.target as MemoryTarget);
     return note;
@@ -364,7 +648,8 @@ export function notesService(db: Db) {
     const note = await get(companyId, id);
     if (!note) throw new NoteError("That note isn't there any more.");
     if (note.inCore) await changeMemory(companyId, note.target as MemoryTarget, [{ action: "remove", old_text: note.text }], { by: "retired" });
-    await db.update(notes).set({ status: "retired", inCore: false, pinned: false, updatedAt: new Date() }).where(eq(notes.id, id));
+    await db.update(notes).set({ status: "retired", inCore: false, pinned: false, updatedAt: new Date(), ...NOT_STALE }).where(eq(notes.id, id));
+    await clearMarksFrom(id);
     await curate(companyId, note.target as MemoryTarget);
     return (await get(companyId, id))!;
   }
@@ -489,7 +774,89 @@ export function notesService(db: Db) {
     for (const target of ["company", "people"] as const) await curate(companyId, target);
   }
 
-  return { add, get, patch, remove, pin, retire, search, relevantForTurn, markRecalled, list, counts, curate, importAndCurate, find };
+  /**
+   * The always-loaded entries with what the table knows about each: who saved it,
+   * when it was last saved, and whether it may be out of date. An entry the table
+   * doesn't hold yet keeps what the snapshot says. Never fails a turn.
+   */
+  async function annotate(companyId: string, snapshot: MemorySnapshot): Promise<MemorySnapshot> {
+    try {
+      const rows = await db.select().from(notes).where(and(eq(notes.companyId, companyId), eq(notes.status, "active"), eq(notes.inCore, true)));
+      const known = new Map(rows.map((r) => [`${r.target}:${r.text}`, r]));
+      const store = (target: MemoryTarget) => ({
+        ...snapshot.stores[target],
+        entries: snapshot.stores[target].entries.map((e) => {
+          const row = known.get(`${target}:${e.text}`);
+          if (!row) return e;
+          const stale = staleOf(row);
+          return { ...e, savedBy: row.savedBy, savedAt: row.updatedAt.toISOString(), ...(stale ? { stale: { since: stale.since.toISOString(), reason: stale.reason } } : {}) };
+        }),
+      });
+      return { ...snapshot, stores: { company: store("company"), people: store("people") } };
+    } catch (err) {
+      logFailure("reading what memory knows about its loaded notes", { companyId })(err);
+      return snapshot;
+    }
+  }
+
+  return {
+    add,
+    get,
+    patch,
+    remove,
+    pin,
+    retire,
+    confirm,
+    supersede,
+    flagConflicts,
+    sweepConflicts,
+    annotate,
+    search,
+    relevantForTurn,
+    markRecalled,
+    list,
+    counts,
+    curate,
+    importAndCurate,
+    find,
+  };
+}
+
+/**
+ * What a replacement card carries: a `memory_change` card, like the tidy's, so
+ * approving it runs the same apply path (learn/study.ts applyNoteChange).
+ */
+export interface ReplaceChange {
+  action: "replace";
+  /** The older note. */
+  ids: string[];
+  text: null;
+  /** The note that takes its place (already saved). */
+  newId: string;
+  /** Who saved the newer note. */
+  by: string;
+  why: string;
+  /** The chat that asked: it hears once the card is approved. */
+  threadId?: string;
+}
+
+/** An approved replacement card: the older note is retired as replaced, and the chat that asked hears. */
+export async function applyReplaceChange(db: Db, companyId: string, change: ReplaceChange): Promise<void> {
+  const olderId = change.ids?.[0];
+  if (typeof olderId !== "string" || !isUuid(olderId) || typeof change.newId !== "string" || !isUuid(change.newId)) throw new NoteError("That card names no note to replace.");
+  const retired = await notesService(db).supersede(companyId, { olderId, newerId: change.newId, by: String(change.by ?? "@tethr"), why: String(change.why ?? "approved on a card") });
+  if (typeof change.threadId === "string" && change.threadId) {
+    const said = retired.text.length > 80 ? `${retired.text.slice(0, 80)}…` : retired.text;
+    await addNote(companyId, change.threadId, `Approved: your newer note took the place of "${said}" in memory. The old note is retired.`).catch(logFailure("telling a chat its note replacement was approved", { companyId }));
+  }
+}
+
+/**
+ * Mark the notes a recorded change may have made out of date (see ConflictInput
+ * and notesService.flagConflicts): the change feed calls this for every change.
+ */
+export function flagConflicts(db: Db, companyId: string, input: ConflictInput): Promise<Note[]> {
+  return notesService(db).flagConflicts(companyId, input);
 }
 
 /** Boot: every company's notes into the table, then curated. */

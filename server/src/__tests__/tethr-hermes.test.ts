@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agentMemoryRefusal, memoryToolRefusal } from "../tethr/assistant/memory-tools.js";
+import { memoryToolRefusal } from "../tethr/assistant/memory-tools.js";
 import {
   ensureProfile,
   findHermes,
@@ -109,23 +109,6 @@ describe("Hermes bridge: no model calls by construction", () => {
     expect(memoryToolRefusal("skill_save", agent, "hermes")).toMatch(/Only tethr/);
     expect(memoryToolRefusal("skill_view", agent, "hermes")).toBeNull();
     expect(memoryToolRefusal("score_list", { private: true, member: null }, "builtin")).toBeNull();
-  });
-
-  it("an agent adds notes but changes or removes only its own", () => {
-    const entries = [
-      { text: "Partner payouts go out on the 16th.", savedBy: "@tethr" },
-      { text: "Top malaria keyword: malaria pills for travel.", savedBy: "@rank" },
-      { text: "Old note with no record of who saved it." },
-    ];
-    expect(agentMemoryRefusal("@rank", [{ action: "add", content: "New finding." }], entries)).toBeNull();
-    expect(agentMemoryRefusal("@rank", [{ action: "patch", old_text: "malaria pills", content: "malaria tablets" }], entries)).toBeNull();
-    expect(agentMemoryRefusal("@rank", [{ action: "remove", old_text: "Top malaria keyword: malaria pills for travel." }], entries)).toBeNull();
-    // tethr's note, a note nobody is recorded for, and text that matches nothing here: all refused.
-    expect(agentMemoryRefusal("@rank", [{ action: "remove", old_text: "Partner payouts" }], entries)).toMatch(/only the ones it saved/);
-    expect(agentMemoryRefusal("@rank", [{ action: "patch", old_text: "Old note", content: "x" }], entries)).toMatch(/blocked/);
-    expect(agentMemoryRefusal("@rank", [{ action: "remove", old_text: "partner  payouts" }], entries)).toMatch(/blocked/);
-    // One bad change refuses the whole batch.
-    expect(agentMemoryRefusal("@rank", [{ action: "add", content: "ok" }, { action: "remove", old_text: "16th" }], entries)).toMatch(/blocked/);
   });
 
   it("indexes finished chat turns only, as the message and the answer (never tool results)", () => {

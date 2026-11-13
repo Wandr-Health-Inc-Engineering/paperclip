@@ -678,6 +678,7 @@ export function tethrRoutes(db: Db) {
   router.delete("/tethr/:companyId/chats/:threadId", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "remove a chat")) return;
     const threadId = req.params.threadId as string;
     if (threadId === chats.mainThreadId(companyId)) {
       res.status(400).json({ error: "The main chat can't be removed" });
@@ -1358,6 +1359,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/outputs/:id/revise", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "send work back for a revision")) return;
     try {
       const result = await worker.reviseOutput({
         companyId,
@@ -1902,12 +1904,14 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/notifications/:id/read", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "mark notifications read")) return;
     res.json(await notify.markRead(companyId, req.params.id as string));
   });
 
   router.post("/tethr/:companyId/notifications/read-all", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "mark notifications read")) return;
     await notify.markAllRead(companyId);
     res.json({ ok: true });
   });
@@ -1926,6 +1930,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/seed-memory", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "seed memory")) return;
     const { parsePublishedCorpus, recordPublished } = await import(
       "../tethr/published-memory.js"
     );
@@ -1977,6 +1982,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/divisions", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "add a division")) return;
     const name = String(req.body?.name ?? "").trim();
     if (!name) {
       res.status(400).json({ error: "name is required" });
@@ -2018,6 +2024,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/agents", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "add an agent")) return;
     const actor = getActorInfo(req);
     const codename = String(req.body?.codename ?? "").trim();
     const title = String(req.body?.title ?? "").trim();
@@ -2147,6 +2154,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/org-changes/:id/revert", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "revert a change to the org")) return;
     const { tethrOrgChanges } = await import("@paperclipai/db");
     const [change] = await db
       .select()
@@ -2236,6 +2244,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/import", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "import a company")) return;
     const bundle = req.body;
     if (!bundle || bundle.version !== 1 || !Array.isArray(bundle.driveFiles)) {
       res.status(400).json({ error: "Expected a v1 tethr export bundle" });
@@ -2417,6 +2426,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/fsdrive/mounts", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "add or remove Drive folders")) return;
     const { addMount } = await import("../tethr/fsdrive.js");
     const result = await addMount(companyId, { label: req.body?.label, path: String(req.body?.path ?? "") });
     if (!result.ok) return void res.status(400).json({ error: result.error });
@@ -2426,6 +2436,7 @@ export function tethrRoutes(db: Db) {
   router.delete("/tethr/:companyId/fsdrive/mounts/:id", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "add or remove Drive folders")) return;
     const { removeMount } = await import("../tethr/fsdrive.js");
     const removed = await removeMount(companyId, req.params.id as string);
     res.json({ removed });
@@ -2453,6 +2464,7 @@ export function tethrRoutes(db: Db) {
   router.patch("/tethr/:companyId/agents/:agentId/profile", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "change an agent's approvals or overseer")) return;
     const agentId = req.params.agentId as string;
     const { tethrAgentProfiles } = await import("@paperclipai/db");
     const { normalizeOverseerRole } = await import("../tethr/overseers.js");
@@ -2479,6 +2491,7 @@ export function tethrRoutes(db: Db) {
   router.put("/tethr/:companyId/overseers", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "change the overseers")) return;
     const { setRoster } = await import("../tethr/overseers.js");
     res.json({ roster: await setRoster(companyId, req.body?.roster ?? {}) });
   });
@@ -2494,6 +2507,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/throttle", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "pause or resume the agents")) return;
     const actor = getActorInfo(req);
     const { setThrottle } = await import("../tethr/throttle.js");
     const paused = Boolean(req.body?.paused);
@@ -2505,6 +2519,7 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/llm-mode", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "switch the engine")) return;
     const mode = req.body?.mode;
     if (mode !== "live" && mode !== "mock") {
       res.status(400).json({ error: "mode must be 'live' or 'mock'" });

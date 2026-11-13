@@ -228,6 +228,43 @@ Branch: `mark-sandbox` (local only). Date started: 2026-06-11.
     everyone in it, Slack Connect guests included. Once a chat has read a connector (or used
     recall), its answers in a channel go to the asker by DM, with a one-line note in the thread.
 
+## Phase 30 decisions (memory and route guards)
+
+Numbered M1 to M9 so they can't collide with the other half of Phase 30 (built in parallel).
+
+M1. **A save is never dropped.** An agent's note that nearly matches someone else's used to be thrown away
+    while the tool said "updated". It is now kept as the agent's own note, and the older one is replaced
+    (on evidence) or marked. The tool reports each change on its own line, and a refused one says so.
+M2. **Replacing someone else's note needs evidence in the same turn**: a person's own message started the
+    turn in that chat, or the change feed recorded a change in it. A note a person saved needs the first
+    kind. Without evidence it is a card. The rule applies to tethr's own chats too when the note isn't
+    tethr's (tethr can still patch any note, as before; `replaces` is stricter because it retires one).
+    Replacing your own note needs no evidence: its saver could have changed it anyway.
+M3. **The replacement card is `destructive`, not `org`.** It reuses the tidy's `memory_change` card and
+    apply path, but an `org` card is applied without a person when the agent is on auto-approve, which
+    would undo the evidence rule. `destructive` is structurally outside auto-approve. Cost: the bell's
+    title says "destructive (file archive) output" (wording in gating.ts, not changed here).
+M4. **Marks never edit text.** A note that states a different figure for the same thing as a newer note or
+    a recorded change is marked "may be out of date since …: why". The matching rule is conservative (same
+    or unplaced area; an id or two subject words in common; a rate, a budget-like amount or a count that
+    differs), because the model reads a false mark as a reason to check, and a false edit as a fact.
+M5. **The live-source stamp is worked out when a note is shown, not written into the note.** The brief
+    asked for a suffix on save. Shown at render it reads the same to the model, also covers notes saved
+    before this (the note behind the incident), and leaves the text alone, so near-duplicate matching,
+    patch-by-quote, the status score and Hermes's character budget are untouched.
+M6. **The newer figure is never the one curation moves out.** A note that updates a loaded note is held
+    in every turn with it. Under pressure with evidence in the turn, the loaded older note is retired as
+    replaced; without evidence both stay and the older one carries its mark. A mark alone never pushes a
+    note out of every turn (a false mark must stay cheap).
+M7. **`agentMemoryRefusal` was removed, not wired.** It was never called; `mayChange` in the notes service
+    already holds an agent to its own notes for patch and remove, and is now tested through the tool.
+M8. **No boot sweep of existing notes.** Checking every note against newer ones runs when Sage tidies
+    memory (a person's button, or Sage's schedule when it's on), not on its own at startup, so a build
+    never marks a live instance's notes by itself.
+M9. **The agent-reachable routes are people-only, not admin-only.** Roles arrive in a later phase; this
+    closes the gap where an agent's key could switch on its own auto-approve, change who approves from
+    Slack, pause the agents or clear the bell.
+
 ## Phase 26.9 decisions (the growth map — 2026-11-09)
 
 44. **A level is evidence, never a setting.** Each of an area's six unlocks is worked out on every

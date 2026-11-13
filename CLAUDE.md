@@ -1927,7 +1927,7 @@ DECISIONS 75.
   through `changeMemory`, so Hermes's own scans still run on what enters the file. Curation never deletes.
 - **Saving never fails for space.** The `memory` tool, the Memory page and lessons go through `notesService`:
   add (screens: health, keys, instructions; a near-duplicate, word overlap ≥ 0.8, updates that note; an agent
-  never overwrites someone else's), patch (by quoted text replaces that part, as Hermes does, `replaceOnce`;
+  never overwrites someone else's: since phase 30 its note is kept beside it, see the next section), patch (by quoted text replaces that part, as Hermes does, `replaceOnce`;
   by id replaces the note), remove (for good, only when asked), pin, retire. Every op first syncs the table
   from the file (`syncFromCore`), so notes saved another way count. Agents still change or remove only notes
   they saved.
@@ -1954,6 +1954,90 @@ DECISIONS 75.
   Verified on a throwaway with real Claude: 71 notes saved, none refused, the always-loaded set at 72%; a note
   moved out came back into a turn and tethr answered from it with no tool call; "remember …" saved through
   the notes table; Sage's tidy proposed 11 sensible changes; pin moved a note into every turn.
+
+## Memory that stays true, and people-only routes (phase 30, 2026-11-12)
+
+The budget mismatch (`tasks/enhancement-2026-11-12.md`, Finding 1): tethr's decision note with a $1,200 a
+month budget stayed in every turn; the agent's later note with the real figure ($30 a day) was filed as
+status and left every turn; and when an agent's note nearly matched someone else's, the save was dropped
+while the tool said "updated". This is item 4 of Phase 30 plus the route guards from item 8. Migration
+**0101** (seven nullable columns on `tethr_memory_notes`; hand-written, no drizzle snapshot). The other half
+of Phase 30 (Right now, the change feed, `set_budget`) is built separately and plugs into two seams here.
+- **The text rules are pure** (`server/src/tethr/memory/truth.ts`); nothing in them edits a note.
+  - A note states a **figure** when it has a money rate ("$30/day", "$1,200 a month"; rates are brought to
+    a month, and two are the same within 3%), a money amount beside a setting word (budget, cap, limit,
+    bid, spend, price, fee), or a count of things ("three ad groups"; never a length of time).
+  - Two notes are about the **same thing** when their areas don't differ (equal, or one unplaced) and they
+    share a campaign or account id, or two subject words (words that aren't grammar, time or figure words).
+  - An older note **conflicts** when both hold, and it states a figure the newer one states differently
+    (`conflictingFigure`). Conservative on purpose: a wrong mark is cheap, a wrong edit is not.
+  - A note has a **live source** (`hasLiveSource`) when it states a money rate, a budget/spend/cap with an
+    amount, a campaign's or ad's state, or a schedule. The rate and state signs are the ones curation uses
+    (`RATE_SIGNAL`, `STATE_SIGNAL`, shared with `statusScore`).
+- **Every note the model reads carries its date and who saved it** (`noteMarks`): "(11/10, @tethr)", then
+  "(figure as of 11/10; the live numbers win)" when it has a live source, then "(may be out of date since
+  11/11: why)" when marked. Dates are in the setup time zone. Used by the Memory block
+  (`renderMemoryBlock`, fed by `notesService.annotate`, which adds what the notes table knows to the
+  snapshot), the "From long-term memory" notes of a turn and `recall` (`noteLine`), and Sage's tidy listing.
+  **The live-source stamp is worked out when the note is shown, never written into its text**, so it also
+  covers notes saved before this, and it can't break near-duplicate matching or a patch by quoted text.
+- **A save is never dropped, and the tool says what happened** (`notesService.add` → `SaveResult.outcome`):
+  `saved`, `unchanged` (already kept word for word), `updated` (a near-identical note the saver may change),
+  `beside` (an agent's near-duplicate of someone else's note is kept as its own note; the older one is
+  replaced on evidence or marked). The `memory` tool reports each change on its own line (`addReply`,
+  `changeNotes`): a refused change says "NOT done: why", the others still run, and the call is an error
+  when any was refused. It never says "updated" unless a note was.
+- **Replace on evidence.** `add` takes `replaces` (a note's id or a quoted part of it) and `why`.
+  - It applies at once when the saver wrote the older note, or the turn holds the evidence
+    (`memory/evidence.ts turnEvidence`): **the turn was started by a person's own message in that chat**
+    (a chat run with no source key; never a system turn, a task turn, a private turn or Sage's rooms), or
+    **a change was recorded in that turn** (the change feed, through `setTurnChangeLookup`; until it's
+    plugged in, no change is ever found, and a lookup that throws grants nothing).
+  - **A note a person saved** (`isPersonNote`: saved by anything but an @tag) is replaced at once only on
+    a person's message; a recorded change is not enough.
+  - Otherwise it is a card: kind `memory_change`, the tidy's card and apply path
+    (`gating.approveMemoryChange` → `learn/study.ts applyNoteChange` → `applyReplaceChange`), with
+    sensitivity **`destructive`** so an agent's auto-approve can never apply it. Until it's decided the
+    newer note is kept and the older one is marked. A card whose notes are gone closes `rejected` with the
+    reason. The chat that asked gets a note when it's approved.
+  - The older note is **retired, never deleted**: `replaced_by`, `replaced_by_note_id`, `replaced_at`,
+    `replaced_reason` ("in a turn a person started in that chat; <why>", "a change was recorded in that
+    turn", "its own newer note", "approved on a card"). The newer note takes over the older one's pin and area.
+  - Patch and remove are unchanged: an agent changes or removes only its own notes (`mayChange`).
+    `agentMemoryRefusal` (never called) was removed with its test; the rule is tested through the tool.
+- **Conflict marks.** `flagConflicts(db, companyId, { area?, reason, figure?, subject?, since? })` (also on
+  the service) marks active notes whose area doesn't differ, that mention `subject` or are about the same
+  thing as what changed, and state a figure the change states differently: `stale_since`, `stale_reason`
+  (one screened line; text that reads like an instruction becomes "a recorded change"), `stale_note_id`
+  (the newer note, when a save caused it). Every `add` and `patch` marks older notes the same way
+  (`flagOlder`). A mark never edits text. It clears when the note is patched, replaced, retired or a
+  person presses "Still right" (`confirm`, which also counts the note as saved again today), and when the
+  newer note that caused it is removed or retired. `sweepConflicts` checks every note against the ones
+  saved after it; **Sage's tidy runs it first** and sees the marks in its listing (the tidy rewrites or
+  retires a marked note; a person's note is a card, as before). Nothing sweeps at boot.
+- **Curation never moves the newer figure out** (`chooseCore`): a note that updates a loaded note
+  (`stale_note_id` points at it) is loaded with it and held like a pinned one; if held notes alone don't
+  fit, the older one leaves first. When the every-turn notes are full and the saving turn holds the
+  evidence, a loaded note with the older figure is retired as replaced instead of both staying; without
+  evidence both stay loaded and the older one is marked.
+- **Memory page:** a marked note shows "May be out of date since …: why" with **Still right**
+  (`PATCH /memory/notes/:id {current: true}`, people only); Retired shows "Replaced by … on …: why" and
+  what the newer note says (`replacedWith` on `GET /memory/notes?where=retired`). Wording in
+  `ui/src/lib/tethr-memory.ts`.
+- **People-only routes** (`routes/tethr.ts`; `requirePerson(req, res, what)` now takes the words that
+  finish "Only a person can …"). These only checked company access, which an agent's key passes:
+  `PATCH agents/:id/profile` (an agent's own auto-approve), `PUT overseers`, `POST throttle`,
+  `POST llm-mode`, `POST seed-memory`, `POST import`, `POST divisions`, `POST agents`,
+  `POST org-changes/:id/revert`, `POST outputs/:id/revise`, `POST|DELETE fsdrive/mounts`,
+  `POST notifications/:id/read` and `read-all`, `DELETE chats/:threadId`. No agent needed any of them
+  (tethr's own agents run in the server, not through these routes). Not admin-only yet: roles come later.
+- **For whoever wires the change feed:** call `setTurnChangeLookup((companyId, runId) => Promise<boolean>)`
+  once at boot, and `flagConflicts(db, companyId, {...})` for every recorded change.
+- Tests: `tethr-memory-truth.test.ts` (17: the text rules, dates and marks, curation, honest replies; the
+  incident replayed with a stand-in Claude; an agent's near-duplicate; `replaces` at once and on a card,
+  auto-approve can't apply it; a person's note; the change seam; conflict marks and Still right; both
+  render paths in a real turn; an agent's patch and remove; the sweep), `tethr-route-guards.test.ts` (3),
+  `tethr-study.test.ts` (the tidy sees a mark), UI `lib/tethr-memory.test.ts` (2).
 
 ## Six UI notes: cards that fold, agents that say when they run, level-ups, a lighter sidebar (2026-11-10)
 
@@ -2120,7 +2204,8 @@ utilize it but stick with the subscription style not API for now." Plan: `tasks/
     does that when `wakeGateway` is on (the default; Integrations, Memory card). Off: turns wait.
 - **Tools** (`assistant/memory-tools.ts`):
   - `memory` (draft): add, patch or remove. **An agent can add, and change or remove only notes it
-    saved itself** (`agentMemoryRefusal`): agents run unattended and read the web.
+    saved itself** (`mayChange` in memory/notes.ts; phase 30 adds `replaces`, below): agents run
+    unattended and read the web.
   - `recall` (read): search past chats or open a turn. An agent searches only its own chats (a
     lead also its sub-agents'). **A recall taints the thread.**
   - `skill_view`, `skill_save`. Only tethr's own chats save skills; descriptions are at most 60

@@ -10,6 +10,7 @@ import { BudgetBar, MonoTag, StatusDot, formatRelative } from "@/components/teth
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { cn } from "@/lib/utils";
+import { replacedLine, staleLine } from "@/lib/tethr-memory";
 import {
   tethrApi,
   tethrKeys,
@@ -30,6 +31,10 @@ import {
 // and saves to them with its memory tool; here you see who saved what, edit,
 // remove and add. With Hermes, every past conversation is searchable (what the
 // chat's recall finds) and the skills tethr learned are listed.
+//
+// Phase 30: a note that something newer contradicts carries a "may be out of
+// date" mark with its reason (and "Still right" to clear it); a retired note
+// that a newer one replaced says what replaced it, who did and why.
 //
 // The old engine's auto-written log (tethr_memories) is folded underneath.
 
@@ -324,6 +329,7 @@ function EntryRow({
           <div className="min-w-0 flex-1 space-y-1">
             <p className="whitespace-pre-wrap text-[13px] leading-relaxed">{entry.text}</p>
             {savedLine(entry, c)}
+            {note ? <StaleMark companyId={c} note={note} /> : null}
           </div>
           {mode === "remove" ? (
             <div className="flex shrink-0 items-center gap-1.5">
@@ -389,6 +395,35 @@ function MemoryCounts({ companyId: c, counts }: { companyId: string; counts: Tet
 
 function refreshMemory(queryClient: ReturnType<typeof useQueryClient>, c: string) {
   void queryClient.invalidateQueries({ queryKey: tethrKeys.memory(c) });
+}
+
+/** "May be out of date since …: why", and a way for a person to say the note is still right. */
+function StaleMark({ companyId: c, note }: { companyId: string; note: TethrMemoryNote }) {
+  const queryClient = useQueryClient();
+  const confirm = useMutation({ mutationFn: () => tethrApi.editMemoryNote(c, note.id, { current: true }), onSettled: () => refreshMemory(queryClient, c) });
+  const line = staleLine(note);
+  if (!line) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-foreground/80">
+      <StatusDot tone="warn" className="shrink-0" />
+      <span className="min-w-0 break-words">{line}</span>
+      <button type="button" disabled={confirm.isPending} onClick={() => confirm.mutate()} className="tethr-btn tethr-btn-ghost h-7 px-2.5 text-[12px]">
+        Still right
+      </button>
+    </div>
+  );
+}
+
+/** A retired note: what it said, and what replaced it when a newer note did. */
+function RetiredRow({ note, last }: { note: TethrMemoryNote; last: boolean }) {
+  const replaced = replacedLine(note);
+  return (
+    <div className={cn("space-y-1 px-4 py-3 text-[13px] tethr-text-3", !last && "tethr-rule border-b")}>
+      <p className="whitespace-pre-wrap leading-relaxed">{note.text}</p>
+      {replaced ? <p className="text-[12px]">{replaced}</p> : null}
+      {note.replacedWith ? <p className="text-[12px] text-foreground/80">Now: {note.replacedWith}</p> : null}
+    </div>
+  );
 }
 
 /** Keep a note in every turn, or let tethr decide again. */
@@ -468,9 +503,7 @@ function KeptNotes({ companyId: c, counts }: { companyId: string; counts?: Tethr
           {showRetired ? (
             <div className="tethr-panel overflow-hidden">
               {(retired?.notes ?? []).map((n, i, all) => (
-                <div key={n.id} className={cn("px-4 py-3 text-[13px] tethr-text-3", i < all.length - 1 && "tethr-rule border-b")}>
-                  {n.text}
-                </div>
+                <RetiredRow key={n.id} note={n} last={i === all.length - 1} />
               ))}
             </div>
           ) : null}
@@ -495,6 +528,7 @@ function KeptRow({ companyId: c, note, last }: { companyId: string; note: TethrM
           {note.savedBy} · {formatRelative(note.updatedAt)}
           {note.recallCount ? ` · recalled ${note.recallCount}×` : ""}
         </span>
+        <StaleMark companyId={c} note={note} />
       </div>
       {confirm ? (
         <div className="flex shrink-0 items-center gap-1.5">
