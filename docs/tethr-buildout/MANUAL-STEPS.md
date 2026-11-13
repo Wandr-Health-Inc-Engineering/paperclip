@@ -273,6 +273,22 @@ For it to chime in where you and Alec talk:
    tethr.
 4. Make sure **Listen in Slack** is on (Set up tethr → Rhythm and ideas).
 
+### C6f · Approve a monthly budget for Google Ads (phase 30) — ~1 min, your call
+
+There is one approved budget per connection now, for tethr and every agent that uses it, and
+Google Ads has none set. Until one is set, every turn's "Right now" says "no approved budget is
+set" beside what the account plans to spend, and anything that raises spending asks you.
+
+Either:
+
+1. **Let tethr ask.** The next time budgets come up it calls `set_budget`, and you get an approval
+   card ("Approved budget for Google Ads: $… a month"). Approve it, or comment with another figure.
+2. **Set it yourself.** Integrations → Google Ads → Automatic → Spending money → Cap. With Google
+   Ads on "Approval needed" the cap field isn't shown; use option 1, or the Paid Ads agent's
+   settings sheet (its cap is the same one budget).
+
+Nothing spends on its own because of this: spending still follows each agent's Spending setting.
+
 ### C7 · Deferred (no action needed now)
 
 - **Ads pair (Tailwind/Ledger):** excluded until Google Ads MCP auth + Chrome-action layer works

@@ -5,6 +5,7 @@ import { kindsForConnector } from "../assistant/policy.js";
 import { logFailure } from "../best-effort.js";
 import * as chats from "../chats.js";
 import { getIntegrations } from "../integrations.js";
+import { injectionReason } from "../screen.js";
 import { DAY } from "../time.js";
 import { connectionOwner } from "./owners.js";
 import { shortWhen } from "./when.js";
@@ -48,6 +49,26 @@ export const CHANGE_LIMITS = { summary: 300, value: 120, subject: 160, recentDay
 const oneLine = (text: string, max: number) => text.replace(/\s+/g, " ").trim().slice(0, max);
 const optionalLine = (text: string | null | undefined, max: number) => (text ? oneLine(text, max) || null : null);
 
+/** What stands in for a description that can't be shown to every chat. */
+export const DESCRIPTION_LEFT_OUT = "made a change; its description read like an instruction, so it was left out";
+
+/**
+ * A change's words reach every chat (CLAUDE.md, the notes), and part of them
+ * can come from outside: a campaign's name, a metric's name, what an agent
+ * typed into a tool. Words that read like an instruction to tethr are left
+ * out; the change itself is still recorded, with who made it and how.
+ */
+function wordsFor(input: ChangeInput): { summary: string; subject: string | null; from: string | null; to: string | null } {
+  const words = {
+    summary: oneLine(input.summary, CHANGE_LIMITS.summary),
+    subject: optionalLine(input.subject, CHANGE_LIMITS.subject),
+    from: optionalLine(input.from, CHANGE_LIMITS.value),
+    to: optionalLine(input.to, CHANGE_LIMITS.value),
+  };
+  const all = [words.summary, words.subject, words.from, words.to].filter(Boolean).join(" ");
+  return injectionReason(all) ? { summary: DESCRIPTION_LEFT_OUT, subject: null, from: null, to: null } : words;
+}
+
 /** Turns that recorded a change, so the same turn can be asked whether it holds evidence (memory only: a turn lives in this process). */
 const RUNS_KEPT = 2_000;
 const changedRuns = new Set<string>();
@@ -74,6 +95,7 @@ export function onChange(listener: Listener): void {
 
 /** Record one change, then tell the chats that should know. Telling is best effort; the record is not. */
 export async function recordChange(db: Db, companyId: string, input: ChangeInput): Promise<Change> {
+  const words = wordsFor(input);
   const [row] = await db
     .insert(tethrChanges)
     .values({
@@ -82,10 +104,10 @@ export async function recordChange(db: Db, companyId: string, input: ChangeInput
       actorKind: input.by.kind,
       actor: oneLine(input.by.name, 80) || "tethr",
       kind: input.kind,
-      subject: optionalLine(input.subject, CHANGE_LIMITS.subject),
-      fromValue: optionalLine(input.from, CHANGE_LIMITS.value),
-      toValue: optionalLine(input.to, CHANGE_LIMITS.value),
-      summary: oneLine(input.summary, CHANGE_LIMITS.summary),
+      subject: words.subject,
+      fromValue: words.from,
+      toValue: words.to,
+      summary: words.summary,
       how: input.how,
       approvedBy: optionalLine(input.approvedBy, 80),
       threadId: input.threadId ?? null,

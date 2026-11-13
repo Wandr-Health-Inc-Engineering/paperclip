@@ -1,8 +1,9 @@
 import type { Db } from "@paperclipai/db";
+import { approverOf } from "../assistant/grants.js";
 import { maskPrivate, personalHealthReason } from "../screen.js";
 import { recordChange as logConnectorChange, recordChangeOutcome, type ConnectorChange } from "../spend/log.js";
 import { recordChangeSafely } from "./changes.js";
-import { byTag } from "./who.js";
+import { byTag, personName } from "./who.js";
 
 // An outward action that ran on its own or after an approval, written where
 // each reader looks: the connector's own log (the Integrations page, and the
@@ -22,6 +23,17 @@ export interface ToolChange {
 }
 
 export type ActionEntry = Omit<ConnectorChange, "id" | "at">;
+
+/** The name of the person who approved a card, for a call that ran on that approval. Null when it can't be told. */
+export async function approverName(db: Db, companyId: string, cardId: string | null): Promise<string | null> {
+  if (!cardId) return null;
+  try {
+    const reviewer = await approverOf(db, cardId);
+    return reviewer ? await personName(db, companyId, reviewer) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The gate let a connector call through; its outcome isn't known yet. */
 export async function actionAllowed(companyId: string, entry: Omit<ActionEntry, "ok">): Promise<void> {

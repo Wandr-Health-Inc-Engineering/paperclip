@@ -74,15 +74,14 @@ import { nativeConnectorOf } from "../tethr/native-connectors.js";
 import { effectiveSettings, settingsOwner } from "../tethr/agent-settings.js";
 import { checkSpend } from "../tethr/spend/guard.js";
 import { recentChanges as recentConnectorChanges, spentThisMonth } from "../tethr/spend/log.js";
-import { actionRan } from "../tethr/facts/actions.js";
+import { actionRan, approverName } from "../tethr/facts/actions.js";
 import { holdFor, teamOf } from "../tethr/facts/holds.js";
-import { personName } from "../tethr/facts/who.js";
 import { budgetSetBy } from "../tethr/facts/budget.js";
 import { canOwn, connectionOwner } from "../tethr/facts/owners.js";
 import { recordIntegrationsChanges } from "../tethr/facts/settings-feed.js";
 import { tethrFactsRoutes } from "./tethr-facts.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
-import { approverOf, claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
+import { claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
 import { adsBackend } from "../tethr/tools/google-ads-write.js";
 import {
   interpretSlackEvent,
@@ -292,11 +291,6 @@ export function tethrRoutes(db: Db) {
       details: { tool: name, ok: result.isError !== true, file: result.file ?? null, ...(result.meta ?? {}) },
     }).catch(() => {});
     if (connector !== TETHR_TOOLS_LABEL && classified.cls !== "read") {
-      const approvedBy = approvedCard
-        ? await approverOf(db, approvedCard)
-            .then((reviewer) => (reviewer ? personName(db, ctx.companyId, reviewer) : null))
-            .catch(() => null)
-        : null;
       await actionRan(
         db,
         ctx.companyId,
@@ -311,7 +305,7 @@ export function tethrRoutes(db: Db) {
           amount: spend?.amount ?? null,
           hash,
           ok: result.isError !== true,
-          approvedBy,
+          approvedBy: await approverName(db, ctx.companyId, approvedCard),
           threadId: ctx.threadId,
           runId: ctx.runId,
         },
@@ -1243,9 +1237,11 @@ export function tethrRoutes(db: Db) {
     }
     const patch = sanitizeIntegrationsPatch((req.body ?? {}) as Record<string, unknown>);
     const current = getIntegrations(companyId);
-    // Each connector's patch fills in from what it has now (a default included), so changing only its autonomy keeps its mode.
+    // Each connector's patch fills in from what it has now (the default mode included), so changing only its autonomy or its owner keeps its mode.
     if (patch.connectors) {
-      patch.connectors = Object.fromEntries(Object.entries(patch.connectors).map(([label, p]) => [label, { ...current.connectors[label], ...p }])) as typeof patch.connectors;
+      patch.connectors = Object.fromEntries(
+        Object.entries(patch.connectors).map(([label, p]) => [label, { ...(current.connectors[label] ?? { mode: modeFor(current, label) }), ...p }]),
+      ) as typeof patch.connectors;
     }
     if (patch.assistant) patch.assistant = { ...current.assistant, ...patch.assistant };
     // An owner is an agent on the team that has the connection (a lead or a solo agent).

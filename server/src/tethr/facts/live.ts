@@ -4,6 +4,7 @@ import { issues, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { openQuestions } from "../assistant/questions.js";
 import { logFailure } from "../best-effort.js";
 import { getIntegrations, KNOWN_CONNECTORS, modeFor, type IntegrationsConfig } from "../integrations.js";
+import { injectionReason } from "../screen.js";
 import { spendAdapterFor, type AccountSnapshot } from "../spend/adapters.js";
 import { formatMoney } from "../spend/amount.js";
 import { spentThisMonth } from "../spend/log.js";
@@ -37,17 +38,22 @@ export type AccountRead = { ok: true; at: Date; snapshot: AccountSnapshot } | { 
 
 const cache = new Map<string, AccountRead>();
 const inFlight = new Map<string, Promise<AccountRead>>();
+/** After a read that was too slow: when the next turn may wait on the account again. */
+const waitAgainAt = new Map<string, number>();
 const cacheKey = (companyId: string, connector: string) => `${companyId}:${connector}`;
 
 // What tethr or an agent just changed must show on the very next turn.
 onChange((companyId, change) => {
-  if (change.connector) cache.delete(cacheKey(companyId, change.connector));
+  if (!change.connector) return;
+  cache.delete(cacheKey(companyId, change.connector));
+  waitAgainAt.delete(cacheKey(companyId, change.connector));
 });
 
 /** For tests: forget every cached account read. */
 export function clearLiveCache(): void {
   cache.clear();
   inFlight.clear();
+  waitAgainAt.clear();
 }
 
 /** The work's result, or an error once it has taken longer than `ms` (the work itself carries on). */
@@ -69,7 +75,8 @@ export async function readAccount(companyId: string, connector: string, now: Dat
   if (!adapter?.snapshot) return null;
   const key = cacheKey(companyId, connector);
   const cached = cache.get(key);
-  if (cached && now.getTime() - cached.at.getTime() < (cached.ok ? LIVE_CACHE_MS : FAILED_CACHE_MS)) return cached;
+  const fresh = !!cached && now.getTime() - cached.at.getTime() < (cached.ok ? LIVE_CACHE_MS : FAILED_CACHE_MS);
+  if (cached && (fresh || now.getTime() < (waitAgainAt.get(key) ?? 0))) return cached;
   const running =
     inFlight.get(key) ??
     adapter
@@ -83,9 +90,10 @@ export async function readAccount(companyId: string, connector: string, now: Dat
       });
   inFlight.set(key, running);
   return within(running, timeoutMs).catch((err: unknown): AccountRead => {
-    // Too slow for this turn: an older read if there is one, else say it couldn't be read
-    // (remembered briefly, so the next turns don't wait on the same slow account).
+    // Too slow for this turn: an older read if there is one (it says when it was read), else
+    // say it couldn't be read. Either way the next turns don't wait on the same slow account.
     inFlight.delete(key);
+    waitAgainAt.set(key, now.getTime() + FAILED_CACHE_MS);
     if (cached) return cached;
     const failed: AccountRead = { ok: false, at: now, error: err instanceof Error ? err.message : "the read timed out" };
     cache.set(key, failed);
@@ -102,6 +110,11 @@ const clip = (text: string, max = TITLE_CHARS) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 };
+
+/** A campaign's name as every chat may read it: a name that reads like an instruction is replaced by its id. */
+function campaignName(c: { id: string; name: string }): string {
+  return c.name && !injectionReason(c.name) ? clip(c.name) : `campaign ${c.id}`;
+}
 
 /** The connections whose spending the section reports: an account tethr can read, an approved budget, or money committed this month. */
 export function spendingConnections(cfg: IntegrationsConfig, companyId: string): string[] {
@@ -135,7 +148,7 @@ async function accountLines(
     campaigns.length
       ? `- ${connector} (read ${clockWords(read.at, timezone)}): ${campaigns.length} live campaign${campaigns.length === 1 ? "" : "s"}, ${money(plannedMonthly)} a month planned.`
       : `- ${connector} (read ${clockWords(read.at, timezone)}): no live campaigns, so nothing is planned to be spent.`,
-    ...campaigns.slice(0, CAMPAIGNS_SHOWN).map((c) => `  - "${clip(c.name || `campaign ${c.id}`)}" (id ${c.id}): ${money(c.dailyAmount)} a day${c.shared ? ", a shared budget" : ""}`),
+    ...campaigns.slice(0, CAMPAIGNS_SHOWN).map((c) => `  - "${campaignName(c)}" (id ${c.id}): ${money(c.dailyAmount)} a day${c.shared ? ", a shared budget" : ""}`),
     ...(campaigns.length > CAMPAIGNS_SHOWN ? [`  - and ${campaigns.length - CAMPAIGNS_SHOWN} more live campaigns; a report${REPORT_HINT[connector] ?? ""} lists them.`] : []),
   ];
   const [last] = await recentChanges(db, companyId, { connector, kinds: ["spend", "action"], limit: 1 });

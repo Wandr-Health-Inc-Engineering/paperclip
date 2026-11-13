@@ -5,11 +5,10 @@ import { autonomyFor, getIntegrations, modeFor } from "../integrations.js";
 import { effectiveSettings, settingsOwner } from "../agent-settings.js";
 import { spendAdapterFor } from "../spend/adapters.js";
 import { checkSpend, type SpendCheck } from "../spend/guard.js";
-import { actionAllowed, actionSettled } from "../facts/actions.js";
+import { actionAllowed, actionSettled, approverName } from "../facts/actions.js";
 import { holdFor, teamOf } from "../facts/holds.js";
-import { personName } from "../facts/who.js";
 import type { HookTokenContext } from "./gate.js";
-import { approverOf, canonicalJson, consumeGrant, createPendingAction, findPending, inputHash, MAX_APPROVAL_INPUT_CHARS, recordFailure, recordOutcome, shortId } from "./grants.js";
+import { canonicalJson, consumeGrant, createPendingAction, findPending, inputHash, MAX_APPROVAL_INPUT_CHARS, recordFailure, recordOutcome, shortId } from "./grants.js";
 import { classify, decide, resolvesToPrivateHost } from "./policy.js";
 import { agentToolRefusal } from "../team-spec.js";
 import { sealedThreadTag } from "../learn/learner.js";
@@ -187,10 +186,7 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
     const blocked = await webBlocked();
     if (blocked) return blocked;
     if (logsHere) {
-      const approvedBy = await approverOf(db, granted)
-        .then((reviewer) => (reviewer ? personName(db, ctx.companyId, reviewer) : null))
-        .catch(() => null);
-      await actionAllowed(ctx.companyId, { ...logged, how: "approved", hash, approvedBy }).catch(() => {});
+      await actionAllowed(ctx.companyId, { ...logged, how: "approved", hash, approvedBy: await approverName(db, ctx.companyId, granted) }).catch(() => {});
     }
     await logActivity(db, {
       companyId: ctx.companyId,

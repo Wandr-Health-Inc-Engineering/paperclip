@@ -353,6 +353,57 @@ Branch: `mark-sandbox` (local only). Date started: 2026-06-11.
     deletes, and the notes about a message are added to its turn. Hermes still holds past conversations and skills.
     Hermes Holographic was not used: a community plugin made for Hermes agent turns, which tethr never runs.
 
+## Phase 30 decisions (one truth, shared facts)
+
+Mark, 2026-11-12: "one agent changed budget to 900 but my main tethr thought budget was higher so there
+needs to be even better synergy between the agents." Plan: `tasks/enhancement-2026-11-12.md`, Phase 30
+items 1-3 and 5-7. Numbered 30.x so they don't collide with the memory lane built at the same time.
+
+- **30.1 The change feed is a table, and the connector log stays beside it.** `tethr_changes` (migration
+  0100) is the one record every reader shares: it's in the database, so it's backed up and survives a
+  restart. The older connector log (`tethr-connector-changes.json`) was kept, not moved: it holds a call
+  from the moment the gate lets it through, before anyone knows whether it worked, which the month's
+  spending check needs; the feed holds only what actually happened. A call joins the feed once it's known
+  to have worked. The log's store is in the reset list now (it was missing).
+- **30.2 A change is told as a note, never as a wake.** A chat that should know gets a line on its next
+  turn; nothing starts a turn. Waking tethr on every change would spend a turn per change and could loop
+  (a turn changes something, which wakes a turn). The check-in and the daily review, which a person
+  switches on, are where tethr acts on what changed. A plain change in a tool that can't spend or reach
+  outside is recorded but told to nobody, and at most twelve change notes wait per chat.
+- **30.3 The approved budget is the cap the gate already enforces, one per connection.** No new store: it's
+  `autonomy.spend.monthlyCapUsd` on the connection in Integrations. An agent's own cap is replaced by it
+  wherever settings are read, so tethr and an agent can't be held to different figures on one account; a
+  cap typed in an agent's sheet writes the connection's. A cap that lived only in an agent's settings is
+  moved to the connection at boot: the lowest one where several differ, so nobody may spend more than a
+  person had allowed.
+- **30.4 A raise is always a card; lowering applies at once.** `set_budget` from tethr or a lead. Raising
+  what may be spent rides the money gate (`spend`), which never auto-approves; lowering only ever makes
+  more calls ask. Sub-agents and solo agents can't set a budget: they tell their lead or ask a person.
+- **30.5 Only ad accounts have an enforced owner.** Ownership is worked out for any connection (and shown on
+  Integrations), but it holds others back only where one agent runs the thing: an ad account. Several
+  agents can send mail or read Stripe without stepping on each other. Naming an owner only ever restricts
+  the others, so tethr may do it at once; a lead may not (it would be choosing itself).
+- **30.6 "Someone changed this" looks at the latest change, by team.** The Google Ads check for a person's own
+  edit is unchanged. Beside it, a change to a campaign or ad group asks when the latest feed change to it in
+  two weeks was by another team (a lead and its sub-agents count as one; tethr is its own). One approved
+  change takes it over, so an owner isn't asked for two weeks after every approved change by someone else.
+- **30.7 `record_decision` is trusted only as far as a person's own turn.** It works only in a turn a person
+  started with their own message in that chat, is screened for instructions, health details and keys, and
+  changes nothing by itself. It's attributed to the person, with the agent that recorded it kept in the
+  record. A model could still misreport what was said; the guard is that a person was in that turn to see it.
+- **30.8 "Right now" is company-level and never slows or fails a turn.** The same text in every chat, like the
+  rest of CLAUDE.md, so turns side by side can't conflict. The account read is cached ten minutes and dropped
+  the moment tethr records a change to that connection (the incident needs the very next turn to be right),
+  waits at most four seconds, and says so when it fails instead of showing an old figure as current. A
+  person's own message to an agent never appears there.
+- **30.9 Words that travel are checked.** A change's summary is read in every chat. An outside connector's
+  summary has addresses and long numbers masked and is left out when it names a person's health detail;
+  any summary that reads like an instruction to tethr is replaced by a neutral line, with the change, its
+  actor and how it happened kept.
+- **30.10 `changedInRun` is answered from memory.** A turn's token and its Claude process live in this
+  server process, so "did this turn record a change" never needs to outlive it; no query, no module-level
+  database handle. The other two feed functions take `db` like the rest of tethr.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.
