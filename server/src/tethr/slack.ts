@@ -1403,6 +1403,14 @@ async function postAnswerToThread(
   }
 }
 
+let socketStarted = false;
+let socketConnected = false;
+
+/** Socket Mode for the health check: is it switched on (an app token was set at start), and is its connection up right now. */
+export function slackSocketState(): { enabled: boolean; connected: boolean } {
+  return { enabled: socketStarted, connected: socketConnected };
+}
+
 /** Minimal WebSocket surface we use (avoids a DOM lib dependency in tsconfig). */
 interface SlackWs {
   onmessage: (ev: { data: unknown }) => void;
@@ -1421,6 +1429,7 @@ interface SlackWs {
 export async function startSlackSocketMode(db: Db): Promise<void> {
   const appToken = process.env.SLACK_APP_TOKEN?.trim();
   if (!appToken) return;
+  socketStarted = true;
   const WS = (globalThis as unknown as { WebSocket?: new (url: string) => SlackWs }).WebSocket;
   if (!WS) {
     logger.warn("SLACK_APP_TOKEN set but no global WebSocket (need Node ≥ 22); Socket Mode disabled");
@@ -1466,6 +1475,7 @@ export async function startSlackSocketMode(db: Db): Promise<void> {
         return;
       }
       if (msg.type === "hello") {
+        socketConnected = true;
         logger.info("tethr slack: Socket Mode connected");
         return;
       }
@@ -1495,7 +1505,10 @@ export async function startSlackSocketMode(db: Db): Promise<void> {
         }
       }
     };
-    ws.onclose = () => scheduleReconnect();
+    ws.onclose = () => {
+      socketConnected = false;
+      scheduleReconnect();
+    };
     ws.onerror = () => {
       try {
         ws.close();

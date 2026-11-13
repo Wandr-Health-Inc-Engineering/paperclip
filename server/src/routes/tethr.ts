@@ -2067,8 +2067,9 @@ export function tethrRoutes(db: Db) {
     res.json({ parsed: items.length, created, existing });
   });
 
-  // ---- Deep health check (Phase 9) — for an external uptime pinger -----------
-  // Public (like /api/health): reports only DB reachability + heartbeat age.
+  // ---- Deep health check — for an outside pinger and the Health card ----------
+  // Public (like /api/health): 200, or 503 when any check is bad, with each
+  // check's name, status and one sentence (counts and states, never a path or a name).
   router.get("/tethr/health/deep", async (_req, res) => {
     const { deepHealthCheck } = await import("../tethr/observability.js");
     const h = await deepHealthCheck(db);
