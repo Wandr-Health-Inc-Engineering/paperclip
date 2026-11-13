@@ -117,10 +117,11 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
   const states = replay ? replay.states : beforeArrival(statesOf(nodes), live.arriving);
   const names = useMemo(() => namesOf(nodes), [nodes]);
   const hrefOf = preview ? undefined : (event: ActivityEvent) => eventHref(event, companyId, nodes);
+  const figures = liveFigures(nodes, states);
   const feed = (
     <LiveFeed
       events={shown}
-      figures={liveFigures(nodes)}
+      figures={figures}
       names={names}
       hrefOf={hrefOf}
       onHover={layout ? setHovered : undefined}
@@ -128,13 +129,20 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
       empty={replay ? "Replaying the last hour…" : undefined}
     />
   );
-  const notes = <LiveNotes companyId={companyId} nodes={nodes} preview={preview} stale={stale} replaying={!!replay} />;
+  const notes = <LiveNotes companyId={companyId} nodes={nodes} preview={preview} />;
+  // What the map is showing when it isn't simply now: said on the map itself, so nothing moves.
+  const status = replay ? "Replaying the last hour. Esc returns to live." : stale !== null ? `Couldn't refresh. Showing ${stale ? clockTime(new Date(stale).toISOString()) : "the last update"}.` : null;
 
   if (!layout) {
     return (
       <div className="space-y-4">
         {notes}
-        <LiveFigureRow figures={liveFigures(nodes)} className="tethr-panel p-4" />
+        {status ? (
+          <p role="status" className="text-[12px] tethr-text-3">
+            {status}
+          </p>
+        ) : null}
+        <LiveFigureRow figures={figures} className="tethr-panel p-4" />
         <ChipRow chips={liveChips(nodes)} onOpen={preview ? undefined : (chip) => navigate(chipHref(chip, nodes))} />
         <LiveFeed events={shown} names={names} hrefOf={hrefOf} className="tethr-panel overflow-hidden" />
       </div>
@@ -151,6 +159,7 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
       selected={selected}
       onSelect={setSelected}
       now={now}
+      status={status}
       preview={preview}
       reportOf={reportOf}
       onSettings={onSettings}
@@ -193,6 +202,7 @@ function Stage({
   selected,
   onSelect,
   now,
+  status,
   preview,
   reportOf,
   onSettings,
@@ -206,6 +216,8 @@ function Stage({
   selected: string | null;
   onSelect: (id: string | null) => void;
   now: number;
+  /** A line in the map's corner: a replay running, a refresh that failed. */
+  status: string | null;
   preview: boolean;
   reportOf?: (tag: string) => string | null;
   onSettings: (tag: string) => void;
@@ -220,6 +232,11 @@ function Stage({
   return (
     <div className="tethr-panel relative overflow-hidden">
       <LiveMap layout={layout} view={view} pulses={pulses} highlight={highlight} selected={selected} onSelect={onSelect} contextFill={nodes.tethr.context?.fill ?? null} alt={mapAlt(nodes)}>
+        {status ? (
+          <p role="status" className="pointer-events-none absolute left-3.5 top-3 text-[11.5px] leading-tight tethr-text-3">
+            {status}
+          </p>
+        ) : null}
         {noAgents ? (
           <p className="pointer-events-none absolute -translate-x-1/2 text-center text-[12px] tethr-text-3" style={{ left: layout.centre.x, top: layout.centre.y + layout.ringR * 0.55 }}>
             No agents yet
@@ -245,8 +262,8 @@ function Stage({
   );
 }
 
-/** Quiet lines over the map: the preview's label, a refresh that failed, agents paused, a replay running. */
-function LiveNotes({ companyId, nodes, preview, stale, replaying }: { companyId: string; nodes: ActivityNodes; preview: boolean; stale: number | null; replaying: boolean }) {
+/** Quiet lines over the map: the preview's label, and agents being paused (with where to resume them). */
+function LiveNotes({ companyId, nodes, preview }: { companyId: string; nodes: ActivityNodes; preview: boolean }) {
   const { data: throttle } = useQuery({ queryKey: tethrKeys.throttle(companyId), queryFn: () => tethrApi.throttle(companyId), enabled: !preview, refetchInterval: 30_000 });
   const lines: ReactNode[] = [];
   if (preview) {
@@ -257,8 +274,6 @@ function LiveNotes({ companyId, nodes, preview, stale, replaying }: { companyId:
       </span>,
     );
   }
-  if (replaying) lines.push(<span key="replay">Replaying the last hour. Press Esc to go back to live.</span>);
-  if (stale !== null) lines.push(<span key="stale">Couldn't refresh. Showing the team as of {stale ? clockTime(new Date(stale).toISOString()) : "the last update"}.</span>);
   if (throttle?.paused) {
     lines.push(
       <span key="throttle" className="flex items-center gap-2">
@@ -281,11 +296,7 @@ function LiveNotes({ companyId, nodes, preview, stale, replaying }: { companyId:
     );
   }
   if (!lines.length) return null;
-  return (
-    <div role="status" className="space-y-1.5 text-[12.5px] leading-snug text-muted-foreground">
-      {lines}
-    </div>
-  );
+  return <div className="space-y-1.5 text-[12.5px] leading-snug text-muted-foreground">{lines}</div>;
 }
 
 /** Where a chip leads on a phone: an agent's chat, a person's waiting items, tethr's chat. */

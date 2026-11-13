@@ -60,7 +60,7 @@ export function teamNodeView(nodes: ActivityNodes, states: LiveStates, now: numb
         dot,
         working,
         // While its pulse is still on the way (or in a replay) it reads as at rest: when it runs.
-        sub: timed && state?.state === agent.state ? agentLine(agent, nodes, now) : node.sub,
+        sub: agent.paused ? "paused" : timed && state?.state === agent.state ? agentLine(agent, nodes, now) : node.sub,
         aria: agentAria(agent, nodes, now),
         dim: agent.paused,
       };

@@ -13,11 +13,11 @@ import { cadenceWords, reportLead } from "@/lib/tethr-cards";
 import { skillTitle } from "@/lib/tethr-skills";
 import { dollars } from "@/lib/tethr-team";
 import { LEVEL_NAMES, edgeOf, initials, orgChart, orgLine, orgStatus, ownerWords, type Edge, type OrgChart, type OrgLevel } from "@/lib/tethr-org";
-import { teamViewFor, type TeamView } from "@/lib/tethr-live-events";
+import type { TeamView } from "@/lib/tethr-live-events";
 import { AgentSettingsSheet } from "./chat/agent-settings";
-import { Segmented } from "./setup/controls";
 import { TeamLive } from "./team/LiveView";
 import { PersonSheet } from "./team/person-sheet";
+import { TeamViewSwitch, useTeamView } from "./team/view-switch";
 import { TETHR_ARCHIVE_PAUSE_REASON, tethrApi, tethrKeys, type TethrMember, type TethrTeamAgent } from "@/api/tethr";
 
 // The Team page is an org chart (Mark, 2026-11-11: "formatted as an org structure and
@@ -35,33 +35,6 @@ const LINE = "bg-foreground/25";
 /** The chart's columns: the level names, then one per agent on level 3. */
 const LABEL_REM = 6.5;
 const COLUMN_REM = 11;
-
-/** Where this device keeps which view of the team it last chose. */
-const VIEW_KEY = "tethr.team.view";
-const VIEWS: Array<{ value: TeamView; label: string }> = [
-  { value: "live", label: "Live" },
-  { value: "chart", label: "Chart" },
-];
-
-/** Live (the team as a map of what's happening) or Chart (who answers to whom): this device's last choice, else Live on a wide screen. */
-function useTeamView(): [TeamView, (view: TeamView) => void] {
-  const [view, setView] = useState<TeamView>(() => {
-    try {
-      return teamViewFor(window.localStorage.getItem(VIEW_KEY), window.innerWidth);
-    } catch {
-      return teamViewFor(null, window.innerWidth);
-    }
-  });
-  const choose = (next: TeamView) => {
-    setView(next);
-    try {
-      window.localStorage.setItem(VIEW_KEY, next);
-    } catch {
-      // Storage can be refused (a private window): the choice lasts for this visit.
-    }
-  };
-  return [view, choose];
-}
 
 type Selected = { kind: "person"; member: TethrMember } | { kind: "tethr" } | { kind: "agent"; agent: TethrTeamAgent; level: OrgLevel } | null;
 type SelectKey = string | null;
@@ -124,9 +97,7 @@ export function TethrCompany() {
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <div role="group" aria-label="How the team is shown">
-            <Segmented value={view} onChange={setView} options={VIEWS} />
-          </div>
+          <TeamViewSwitch view={view} onChange={setView} />
           <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">
             <UserPlus className="h-3.5 w-3.5" />
             Add someone

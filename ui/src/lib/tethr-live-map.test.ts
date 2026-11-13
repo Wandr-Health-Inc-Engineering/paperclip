@@ -558,6 +558,8 @@ describe("live map rules: what each node shows", () => {
 
   it("counts working, needing a person and held, leaving paused agents out", () => {
     expect(liveFigures(NODES)).toEqual({ working: 2, needsYou: 2, held: 1 });
+    // From the states the map is drawing: in a replay, the replay's.
+    expect(liveFigures(NODES, restingStates(NODES))).toEqual({ working: 0, needsYou: 0, held: 0 });
     expect(allPaused(NODES)).toBe(false);
     expect(allPaused({ ...NODES, agents: NODES.agents.map((a) => ({ ...a, paused: true })) })).toBe(true);
     expect(allPaused({ ...NODES, agents: [] })).toBe(false);

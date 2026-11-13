@@ -156,13 +156,14 @@ export interface LiveFigures {
   held: number;
 }
 
-/** The three numbers over the feed. */
-export function liveFigures(nodes: ActivityNodes): LiveFigures {
-  const active = nodes.agents.filter((a) => !a.paused);
+/** The three numbers over the feed, counted from the states the map is drawing (the server's, or a replay's). */
+export function liveFigures(nodes: ActivityNodes, states: LiveStates = statesOf(nodes)): LiveFigures {
+  const active = [TETHR_NODE, ...nodes.agents.filter((a) => !a.paused).map((a) => agentNodeId(a.tag))];
+  const inState = (state: AgentActivityState) => active.filter((id) => states[id]?.state === state).length;
   return {
-    working: active.filter((a) => a.state === "working").length + (nodes.tethr.running ? 1 : 0),
-    needsYou: nodes.people.reduce((sum, p) => sum + p.waiting, 0),
-    held: active.filter((a) => a.state === "held").length,
+    working: inState("working"),
+    needsYou: nodes.people.reduce((sum, p) => sum + (states[personNodeId(p.id)]?.count ?? 0), 0),
+    held: inState("held"),
   };
 }
 

@@ -68,7 +68,7 @@ export function LiveFeed({
   );
 }
 
-const LINE = "flex w-full items-baseline gap-2.5 px-4 py-[7px] text-left text-[12.5px] leading-snug transition-colors";
+const LINE = "flex w-full items-start gap-2.5 px-4 py-[7px] text-left text-[12.5px] leading-[17px] transition-colors";
 const LINE_ACTIVE = "hover:bg-[var(--tethr-frost-strong)] focus-visible:bg-[var(--tethr-frost-strong)] focus-visible:outline-none";
 
 function FeedLine({ row, names, href, onHover }: { row: FeedRow; names: string[]; href: string | null; onHover?: (event: ActivityEvent | null) => void }) {
@@ -79,12 +79,12 @@ function FeedLine({ row, names, href, onHover }: { row: FeedRow; names: string[]
       <time dateTime={event.at} className="w-[52px] shrink-0 font-mono text-[10.5px] tabular-nums tethr-text-3">
         {clockTime(event.at)}
       </time>
-      {/* Still: the map's own dots are the ones that pulse. */}
-      <StatusDot tone={toneDot(event.tone)} className="relative -top-px shrink-0 animate-none self-center" />
+      {/* Level with the first line. Still: the map's own dots are the ones that pulse. */}
+      <StatusDot tone={toneDot(event.tone)} className="mt-[5.5px] shrink-0 animate-none" />
       <span className="min-w-0 flex-1 text-foreground/85">
         {emphasize(event.text, names).map((part, i) =>
           part.strong ? (
-            <span key={i} className="font-medium text-foreground">
+            <span key={i} className="whitespace-nowrap font-medium text-foreground">
               {part.text}
             </span>
           ) : (
