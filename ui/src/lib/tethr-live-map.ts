@@ -94,6 +94,8 @@ export interface LabelBox extends Rect {
   row: number;
   /** It got less room than it asked for, so its name may end in an ellipsis. */
   squeezed: boolean;
+  /** A label that sits a row or more out is joined to its node by a faint line. */
+  leader: Spoke | null;
 }
 
 export type PlacedKind = "centre" | "upper" | "lower" | "satellite" | "port";
@@ -225,6 +227,13 @@ interface Taken {
   boxes: Rect[];
 }
 
+/** From where the label would have sat, straight out to where it sits. */
+function leaderTo(want: Want, box: Rect): Spoke {
+  const x = round(clamp(want.anchor.x, box.x + 2, box.x + box.w - 2));
+  const y2 = want.v === "bottom" ? box.y + box.h + 1 : box.y - 1;
+  return { id: want.id, x1: x, y1: round(want.anchor.y), x2: x, y2: round(y2) };
+}
+
 interface Placing {
   boxes: Map<string, LabelBox>;
   /** Some label had to move out a row or lose part of its name. */
@@ -259,7 +268,7 @@ function placeLabels(wants: Want[], taken: Taken, bounds: Rect, lines: 1 | 2, mi
     const box = boxAt(want, fit.w, two ? 2 : 1, fit.row);
     placed.push(box);
     const squeezed = fit.w < Math.min(LABEL.maxW, nameWidth(want.name));
-    boxes.set(want.id, { ...box, align: want.h, lines: two ? 2 : 1, row: fit.row, squeezed });
+    boxes.set(want.id, { ...box, align: want.h, lines: two ? 2 : 1, row: fit.row, squeezed, leader: fit.row > 0 ? leaderTo(want, box) : null });
     if (fit.row > 0 || fit.w < full || squeezed) strained = true;
   }
   return { boxes, strained };

@@ -239,10 +239,12 @@ export const NEW_PLAYBACK: Playback = { primed: false, known: new Set(), queue: 
 export function takeIn(state: Playback, events: ActivityEvent[], now: number): Playback {
   const ids = new Set(events.map((e) => e.id));
   const fresh = events.filter((e) => !state.known.has(e.id)).reverse();
-  const waiting = [...state.queue.filter((e) => ids.has(e.id)), ...fresh];
+  const kept = state.queue.filter((e) => ids.has(e.id));
+  // The same queue stays the same array, so whoever is playing it isn't interrupted by a refresh with no news.
+  const waiting = fresh.length || kept.length !== state.queue.length ? [...kept, ...fresh] : state.queue;
   const away = now - state.refreshedAt > PLAYBACK.staleMs;
   const backlog = !state.primed || away || waiting.length > PLAYBACK.maxQueue;
-  return { primed: true, known: ids, queue: backlog ? [] : waiting, refreshedAt: now };
+  return { primed: true, known: ids, queue: backlog ? (state.queue.length ? [] : state.queue) : waiting, refreshedAt: now };
 }
 
 /** The next event to play, and what is left. */

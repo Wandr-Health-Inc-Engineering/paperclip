@@ -7,13 +7,16 @@ import { Nebula } from "@/components/tethr/Nebula";
 import { AgentGlyph, StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
-import { Link, useNavigate } from "../../lib/router";
+import { Link, useNavigate, useSearchParams } from "../../lib/router";
 import { cn } from "@/lib/utils";
 import { cadenceWords, reportLead } from "@/lib/tethr-cards";
 import { skillTitle } from "@/lib/tethr-skills";
 import { dollars } from "@/lib/tethr-team";
 import { LEVEL_NAMES, edgeOf, initials, orgChart, orgLine, orgStatus, ownerWords, type Edge, type OrgChart, type OrgLevel } from "@/lib/tethr-org";
+import { teamViewFor, type TeamView } from "@/lib/tethr-live-events";
 import { AgentSettingsSheet } from "./chat/agent-settings";
+import { Segmented } from "./setup/controls";
+import { TeamLive } from "./team/LiveView";
 import { PersonSheet } from "./team/person-sheet";
 import { TETHR_ARCHIVE_PAUSE_REASON, tethrApi, tethrKeys, type TethrMember, type TethrTeamAgent } from "@/api/tethr";
 
@@ -33,6 +36,33 @@ const LINE = "bg-foreground/25";
 const LABEL_REM = 6.5;
 const COLUMN_REM = 11;
 
+/** Where this device keeps which view of the team it last chose. */
+const VIEW_KEY = "tethr.team.view";
+const VIEWS: Array<{ value: TeamView; label: string }> = [
+  { value: "live", label: "Live" },
+  { value: "chart", label: "Chart" },
+];
+
+/** Live (the team as a map of what's happening) or Chart (who answers to whom): this device's last choice, else Live on a wide screen. */
+function useTeamView(): [TeamView, (view: TeamView) => void] {
+  const [view, setView] = useState<TeamView>(() => {
+    try {
+      return teamViewFor(window.localStorage.getItem(VIEW_KEY), window.innerWidth);
+    } catch {
+      return teamViewFor(null, window.innerWidth);
+    }
+  });
+  const choose = (next: TeamView) => {
+    setView(next);
+    try {
+      window.localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Storage can be refused (a private window): the choice lasts for this visit.
+    }
+  };
+  return [view, choose];
+}
+
 type Selected = { kind: "person"; member: TethrMember } | { kind: "tethr" } | { kind: "agent"; agent: TethrTeamAgent; level: OrgLevel } | null;
 type SelectKey = string | null;
 
@@ -44,6 +74,11 @@ export function TethrCompany() {
   const [settingsTag, setSettingsTag] = useState<string | null>(null);
   // The people editor: someone to change, or null to add someone.
   const [personSheet, setPersonSheet] = useState<{ member: TethrMember | null } | null>(null);
+  const [chosenView, setView] = useTeamView();
+  // `?demo`: the live map plays a scripted preview (made-up events; nothing is read or saved).
+  const [params] = useSearchParams();
+  const preview = params.has("demo");
+  const view: TeamView = preview ? "live" : chosenView;
 
   useEffect(() => {
     setBreadcrumbs([{ label: "Team" }]);
@@ -88,29 +123,47 @@ export function TethrCompany() {
             {agents.some((a) => a.sandbox) ? ", with Sage learning skills for them" : ""}. Each agent answers to one person. Tap anyone to see what they do.
           </p>
         </div>
-        <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">
-          <UserPlus className="h-3.5 w-3.5" />
-          Add someone
-        </button>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div role="group" aria-label="How the team is shown">
+            <Segmented value={view} onChange={setView} options={VIEWS} />
+          </div>
+          <button type="button" onClick={() => setPersonSheet({ member: null })} className="tethr-btn tethr-btn-glass h-9 shrink-0 px-4 text-[13px]">
+            <UserPlus className="h-3.5 w-3.5" />
+            Add someone
+          </button>
+        </div>
       </header>
 
-      <OrgView
-        people={people}
-        agents={agents}
-        companyName={setup?.profile?.name ?? null}
-        detail={(selected, onClose, inSheet) => (
-          <Detail
-            selected={selected}
-            inSheet={inSheet}
-            agents={agents}
-            focusOf={focusOf}
-            lastLearned={map?.sage?.lastSkill ?? null}
-            onSettings={setSettingsTag}
-            onEditPerson={(member) => setPersonSheet({ member })}
-            onClose={onClose}
-          />
-        )}
-      />
+      {view === "live" ? (
+        <TeamLive
+          companyId={selectedCompanyId}
+          preview={preview}
+          reportOf={(tag) => reportLead(agents.find((a) => a.tag === tag)?.lastReport?.body) || null}
+          onSettings={setSettingsTag}
+          onEditPerson={(memberId) => {
+            const member = people.find((m) => m.id === memberId);
+            if (member) setPersonSheet({ member });
+          }}
+        />
+      ) : (
+        <OrgView
+          people={people}
+          agents={agents}
+          companyName={setup?.profile?.name ?? null}
+          detail={(selected, onClose, inSheet) => (
+            <Detail
+              selected={selected}
+              inSheet={inSheet}
+              agents={agents}
+              focusOf={focusOf}
+              lastLearned={map?.sage?.lastSkill ?? null}
+              onSettings={setSettingsTag}
+              onEditPerson={(member) => setPersonSheet({ member })}
+              onClose={onClose}
+            />
+          )}
+        />
+      )}
 
       {working.length ? null : <EmptyTeam companyId={selectedCompanyId} />}
 
