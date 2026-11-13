@@ -1099,6 +1099,14 @@ export interface TethrMemoryNote {
   lastRecalledAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Phase 30: something newer says otherwise (since when, and why). */
+  staleSince?: string | null;
+  staleReason?: string | null;
+  /** Phase 30: a retired note a newer one replaced (who, when, why, and what the newer one says). */
+  replacedBy?: string | null;
+  replacedAt?: string | null;
+  replacedReason?: string | null;
+  replacedWith?: string | null;
 }
 /** Phase 26.9: the growth map (server growth-map/map.ts GrowthMapView). */
 export type TethrAreaId =
@@ -1437,7 +1445,7 @@ export const tethrApi = {
     return api.get<{ notes: TethrMemoryNote[]; counts: TethrNoteCounts }>(`/tethr/${c}/memory/notes?${params.toString()}`);
   },
   addMemoryNote: (c: string, target: TethrMemoryTarget, text: string) => api.post<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes`, { target, text }),
-  editMemoryNote: (c: string, id: string, patch: { text?: string; pinned?: boolean }) => api.patch<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}`, patch),
+  editMemoryNote: (c: string, id: string, patch: { text?: string; pinned?: boolean; current?: true }) => api.patch<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}`, patch),
   retireMemoryNote: (c: string, id: string) => api.post<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}/retire`, {}),
   removeMemoryNote: (c: string, id: string) => api.delete<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}`),
   tidyMemory: (c: string) => api.post<{ study: TethrStudy }>(`/tethr/${c}/memory/tidy`, {}),

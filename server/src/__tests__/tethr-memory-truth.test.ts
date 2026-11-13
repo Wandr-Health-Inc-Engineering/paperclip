@@ -130,7 +130,7 @@ describe("memory that stays true: the text rules", () => {
 
   it("says what a save did, and never 'updated' when nothing was", () => {
     const note = (over: Partial<Note>): Note => ({ id: "n", text: "The newer note.", savedBy: "@paid-ads", inCore: true, ...over }) as Note;
-    const result = (over: Partial<SaveResult>): SaveResult => ({ note: note({}), outcome: "saved", duplicate: false, replaced: null, needsApproval: null, besideOf: null, flagged: [], ...over });
+    const result = (over: Partial<SaveResult>): SaveResult => ({ note: note({}), outcome: "saved", duplicate: false, replaced: [], needsApproval: null, besideOf: null, flagged: [], ...over });
     expect(addReply(result({}), null)).toBe("saved (it's in every turn)");
     expect(addReply(result({ note: note({ inCore: false }) }), null)).toBe("saved (kept; it comes back when a message is about it)");
     expect(addReply(result({ outcome: "unchanged", duplicate: true }), null)).toBe("already kept word for word, so nothing changed");
@@ -140,7 +140,7 @@ describe("memory that stays true: the text rules", () => {
     expect(beside).toMatch(/^saved as your own note/);
     expect(beside).toContain(`@tethr's near-identical note "The older note." was left as it is and marked as possibly out of date`);
     expect(beside).not.toMatch(/updated/);
-    expect(addReply(result({ replaced: theirs }), null)).toContain(`it replaced @tethr's note "The older note.", which is retired and still searchable`);
+    expect(addReply(result({ replaced: [theirs] }), null)).toContain(`it replaced @tethr's note "The older note.", which is retired and still searchable`);
     const persons = note({ id: "p", text: "A person's note.", savedBy: "Memory page" });
     expect(addReply(result({ needsApproval: { older: persons, why: "" } }), "made")).toMatch(/replacing a person's note "A person's note\." needs a person's yes: the card is under your reply/);
     expect(addReply(result({ needsApproval: { older: persons, why: "" } }), "unavailable")).toMatch(/was NOT replaced/);
@@ -293,13 +293,36 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect(said.reply.text).toMatch(/already kept word for word, so nothing changed; it replaced @tethr's note "Paid search plan/);
     const retired = (await notes.get(companyId, old.id))!;
     expect(retired).toMatchObject({ status: "retired", inCore: false, replacedBy: agent.tag, replacedByNoteId: mine!.id, staleSince: null });
-    expect(retired.replacedReason).toBe("a person said so in that chat; The plan was cut to two ad groups at $30 a day.");
+    expect(retired.replacedReason).toBe("in a turn a person started in that chat; The plan was cut to two ad groups at $30 a day.");
     expect(retired.replacedAt).toBeInstanceOf(Date);
     const after = await block();
     expect(after).not.toContain("$1,200");
     expect(after).toContain(NEW);
     // Retired, never deleted: still searchable.
     expect((await notes.search(companyId, "approved budget three ad groups", { includeRetired: true })).map((n) => n.id)).toContain(old.id);
+  }, 60_000);
+
+  it("when memory is full and a person is in the turn, the loaded note with the older figure makes way", async () => {
+    const notes = await svc();
+    const { memorySnapshot } = await import("../tethr/hermes/memory-layer.ts");
+    const decision = "Newsletter sponsorship (the founder's call): the Wayfarer newsletter placement runs on a budget of $500 a month.";
+    const update = "The Wayfarer newsletter placement was renegotiated: sponsorship now costs $350 a month, agreed with the founder today.";
+    // Fill the every-turn notes to just under the mark where curation starts moving notes out.
+    const store = () => memorySnapshot(companyId).stores.company;
+    const room = Math.floor(store().limit * 0.85) - store().used - (decision.length + 3) - 10;
+    expect(room).toBeGreaterThan(80);
+    await notes.add(companyId, { target: "company", text: `Lasting fact: ${Array.from({ length: 300 }, (_, j) => `pad${j}z`).join(" ")}`.slice(0, room - 3), by: "@tethr" });
+    const older = (await notes.add(companyId, { target: "company", text: decision, by: "@tethr" })).note;
+    expect(older.inCore).toBe(true);
+    expect(store().used).toBeLessThanOrEqual(store().limit * 0.85);
+
+    // No `replaces`, but the person started this turn and memory is full: the older figure is retired, not kept beside.
+    const { reply } = await turnThatSaves(agent.threadId, "user", [{ action: "add", content: update }]);
+    expect(reply.text).toMatch(/saved \(it's in every turn\); it replaced @tethr's note "Newsletter sponsorship/);
+    expect((await notes.get(companyId, older.id))!).toMatchObject({ status: "retired", replacedBy: agent.tag, replacedReason: "in a turn a person started in that chat; it states the newer figure" });
+    const loaded = await block();
+    expect(loaded).toContain(update);
+    expect(loaded).not.toContain("$500 a month");
   }, 60_000);
 
   it("keeps an agent's near-duplicate as its own note and tells it what happened", async () => {
@@ -383,7 +406,7 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     // The person's own message in that chat: at once.
     const said = await turnThatSaves(agent.threadId, "user", [{ action: "add", content: "Support now answers customers within four hours, every day.", replaces: persons.id, why: "They said so." }]);
     expect(said.reply.text).toMatch(/it replaced a person's note "Support replies to customers within one working day/);
-    expect((await notes.get(companyId, persons.id))!).toMatchObject({ status: "retired", replacedBy: agent.tag, replacedReason: "a person said so in that chat; They said so." });
+    expect((await notes.get(companyId, persons.id))!).toMatchObject({ status: "retired", replacedBy: agent.tag, replacedReason: "in a turn a person started in that chat; They said so." });
     expect(await pendingCards()).toHaveLength(0);
   }, 90_000);
 

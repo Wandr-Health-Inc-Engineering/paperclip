@@ -161,7 +161,7 @@ export function addReply(r: SaveResult, card: "made" | "unavailable" | null): st
           ? `saved as your own note (${where})`
           : `saved (${where})`,
   ];
-  if (r.replaced) said.push(`it replaced ${ownerOf(r.replaced)} note "${clip(r.replaced.text)}", which is retired and still searchable`);
+  for (const older of r.replaced) said.push(`it replaced ${ownerOf(older)} note "${clip(older.text)}", which is retired and still searchable`);
   if (r.needsApproval) {
     const older = `${ownerOf(r.needsApproval.older)} note "${clip(r.needsApproval.older.text)}"`;
     said.push(

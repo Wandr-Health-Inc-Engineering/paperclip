@@ -202,13 +202,13 @@ export interface SaveResult {
   outcome: SaveOutcome;
   /** It matched a note that was already there (that note was updated, or left as it was). */
   duplicate: boolean;
-  /** The older note this one replaced (retired, still searchable). */
-  replaced: Note | null;
+  /** Older notes this one replaced (retired, still searchable). */
+  replaced: Note[];
   /** A replacement the saver asked for that waits for a person: the older note stays, marked, until then. */
   needsApproval: { older: Note; why: string } | null;
   /** Someone else's near-identical note, left as it is and marked (no replacement was asked for). */
   besideOf: Note | null;
-  /** Older notes that state a different figure for the same thing, marked as possibly out of date. */
+  /** Older notes that state a different figure for the same thing, marked as possibly out of date (and still kept). */
   flagged: Note[];
 }
 
@@ -478,9 +478,16 @@ export function notesService(db: Db) {
   function replaceBasis(older: Note, input: SaveInput): string | null {
     const evidence = input.evidence ?? NO_EVIDENCE;
     if (older.savedBy === (input.agentTag ?? input.by)) return "its own newer note";
-    if (evidence.person) return "a person said so in that chat";
+    if (evidence.person) return "in a turn a person started in that chat";
     if (evidence.change && !isPersonNote(older)) return "a change was recorded in that turn";
     return null;
+  }
+
+  /** Would loading `note` put the always-loaded set over the mark where curation moves notes out? */
+  function crowds(companyId: string, target: MemoryTarget, note: Note): boolean {
+    const store = memorySnapshot(companyId).stores[target];
+    const adding = note.inCore ? 0 : note.text.length + ENTRY_DELIMITER.length;
+    return store.used + adding > store.limit * CORE_HIGH;
   }
 
   /**
@@ -489,7 +496,9 @@ export function notesService(db: Db) {
    * near-duplicate of someone else's note is kept as its own note. With
    * `replaces` (or such a near-duplicate) the older note is retired at once on
    * evidence, else it is marked and, when replacing was asked for, waits for a
-   * person. Older notes stating a different figure for the same thing are marked.
+   * person. Older notes stating a different figure for the same thing are marked;
+   * when the always-loaded set is full and the turn holds the evidence, a loaded
+   * one makes way (retired as replaced) instead of both being kept.
    */
   async function add(companyId: string, input: SaveInput): Promise<SaveResult> {
     const text = oneLine(input.text).trim();
@@ -534,7 +543,7 @@ export function notesService(db: Db) {
 
     // The older note this one updates: the one named, else someone else's near-identical note.
     const older = named && named.id !== saved.id ? named : outcome === "beside" ? twin : null;
-    let replaced: Note | null = null;
+    const replaced: Note[] = [];
     let needsApproval: SaveResult["needsApproval"] = null;
     let besideOf: Note | null = null;
     if (older) {
@@ -542,7 +551,7 @@ export function notesService(db: Db) {
       const given = input.why ? safeLine(input.why, REPLACE_WHY_MAX, "") : "";
       const why = [basis ?? "approved on a card", given].filter(Boolean).join("; ");
       if (basis) {
-        replaced = await retireAsReplaced(older, saved, input.by, why);
+        replaced.push(await retireAsReplaced(older, saved, input.by, why));
       } else if (named) {
         await markStale([older], { since: new Date(), reason: `${input.by} saved a newer note and asked to replace this one`, noteId: saved.id });
         needsApproval = { older, why };
@@ -551,7 +560,16 @@ export function notesService(db: Db) {
         besideOf = older;
       }
     }
-    const flagged = outcome === "unchanged" ? [] : await flagOlder(companyId, saved, [older?.id]);
+    const outdated = outcome === "unchanged" ? [] : await flagOlder(companyId, saved, [older?.id]);
+    // Memory is full: a loaded note with the older figure makes way when this turn holds the
+    // evidence to replace it. Without it, both stay loaded and the older one keeps its mark.
+    const crowded = outdated.some((n) => n.inCore) && crowds(companyId, input.target, saved);
+    const flagged: Note[] = [];
+    for (const n of outdated) {
+      const basis = crowded && n.inCore ? replaceBasis(n, input) : null;
+      if (basis) replaced.push(await retireAsReplaced(n, saved, input.by, `${basis}; it states the newer figure`));
+      else flagged.push(n);
+    }
     await curate(companyId, input.target, saved.id);
     return { note: (await get(companyId, saved.id))!, outcome, duplicate: outcome === "unchanged" || outcome === "updated", replaced, needsApproval, besideOf, flagged };
   }
