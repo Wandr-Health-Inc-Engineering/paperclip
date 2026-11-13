@@ -8,6 +8,11 @@ out."
 Status: **plan only, nothing built.** Each step below ships on its own and is verified on a throwaway
 instance before the next starts. Nothing here runs on Mark's live tethr.
 
+**Read with `tasks/enhancement-2026-11-12.md`** (the umbrella plan written the same day, after a full
+audit). Where they differ, that one wins: 29.2 here is replaced by its Phase 32 (a company API key for
+the company's work, each person's own login for their own chats), 29.1 gains a cost meter, and the
+`run_meta` migration becomes 0101.
+
 ## The short version
 
 1. **Today, no code:** sign the Mac's Claude CLI in to the team account and reconnect the connectors
