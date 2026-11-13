@@ -1644,18 +1644,23 @@ built in a separate lane). Migration **0100** (`tethr_changes`). DECISIONS 30.1-
   - A plain change in a tool that can't spend or reach outside (a Gmail label) is recorded but told to nobody
     (`isMaterial`). An outside connector's summary has addresses and long numbers masked, and is left out when
     it names a person's health detail (`outsideSummary`); summaries are one line, at most 300 characters.
+    **Words that read like an instruction to tethr never travel** (`recordChange` → `wordsFor`, the same
+    `injectionReason` screen memory uses): the row keeps who, how and when, and its summary becomes a neutral
+    line. A campaign's or a metric's name is outside text.
   - The connector log (`spend/log.ts`, `tethr-connector-changes.json`, **now in the reset list**) stays: it
     holds a call from the moment the gate allows it, for the cap check and Integrations' activity list.
 - **"## Right now"** in CLAUDE.md, right after Goals (`facts/live.ts rightNowContextText`; company-level, the
   same in every chat): built each turn from the accounts and tethr's records, never from saved text.
   - Per ad account tethr can read (a spend adapter's `snapshot()`; Google Ads today): each live campaign's
     daily budget, the planned monthly total, the read time, the last change through tethr.
-  - Per connection that can spend: the approved budget and who set it, against planned or committed.
+  - Per connection that can spend: the approved budget and who set it, against planned or committed; and
+    for an ad account, who runs it ("hand it changes there").
   - Per unpaused agent: running or waiting and on what, up to three open tasks, the last report.
   - The account read is cached 10 minutes per company, **dropped the moment a change to that connection is
     recorded** (`onChange`), waits at most 4 seconds (`LIVE_READ_TIMEOUT_MS`) and never throws: a read that
-    fails says so and tells tethr to run a report before quoting a figure. A person's own message to an agent
-    never shows there (only tethr's own "Task …" / "Roll-up …" headlines).
+    fails says so and tells tethr to run a report before quoting a figure, and an account that was too slow
+    isn't waited on again for a minute. A person's own message to an agent never shows there (only tethr's
+    own "Task …" / "Roll-up …" headlines), and a campaign name that reads like an instruction shows as its id.
 - **One budget per connection** (`facts/budget.ts`). The approved budget IS
   `connectors[label].autonomy.spend.monthlyCapUsd` in Integrations, the number the gate enforces.
   `effectiveSettings` and `TeamAgent.settings` replace an agent's own cap with it (`underBudget`), so tethr and

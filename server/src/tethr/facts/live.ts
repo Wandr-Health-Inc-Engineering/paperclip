@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, max } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { issues, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { isAdPlatform } from "../assistant/policy.js";
 import { openQuestions } from "../assistant/questions.js";
 import { logFailure } from "../best-effort.js";
 import { getIntegrations, KNOWN_CONNECTORS, modeFor, type IntegrationsConfig } from "../integrations.js";
@@ -13,6 +14,7 @@ import { AGENT_REPORT_SOURCE } from "../team-report.js";
 import { MINUTE, SECOND } from "../time.js";
 import { approvedBudget, budgetSetBy, canSpend } from "./budget.js";
 import { changeLine, onChange, recentChanges } from "./changes.js";
+import { connectionOwner } from "./owners.js";
 import { clockWords, shortDay, shortWhen } from "./when.js";
 
 // "Right now" (phase 30): the live figures every turn starts from, built from
@@ -165,6 +167,12 @@ async function budgetLine(db: Db, companyId: string, cfg: IntegrationsConfig, co
   return `- ${connector} budget: ${formatMoney(approved, planned?.currency)} a month approved${who}; ${against}.`;
 }
 
+/** Who runs an ad account, so a change there is handed to its owner instead of running into the gate. */
+function ownerLine(cfg: IntegrationsConfig, roster: TeamAgent[], connector: string): string[] {
+  const owner = isAdPlatform(connector) ? connectionOwner(cfg, roster, connector) : null;
+  return owner ? [`- ${connector} is run by ${owner.tag}: hand it changes there (assign_task). A change by anyone else asks the person first.`] : [];
+}
+
 async function teamLines(db: Db, companyId: string, roster: TeamAgent[], timezone: string): Promise<string[]> {
   const working = roster.filter((a) => !a.paused && !a.sandbox);
   if (!working.length) return [];
@@ -230,7 +238,7 @@ export async function rightNowContextText(db: Db, companyId: string, opts: { ros
   try {
     for (const connector of spendingConnections(cfg, companyId)) {
       const account = await accountLines(db, companyId, connector, { timezone: opts.timezone, now, timeoutMs: opts.timeoutMs });
-      lines.push(...account.lines, await budgetLine(db, companyId, cfg, connector, account.planned, opts.timezone));
+      lines.push(...account.lines, await budgetLine(db, companyId, cfg, connector, account.planned, opts.timezone), ...ownerLine(cfg, opts.roster, connector));
     }
   } catch (err) {
     logFailure("working out live spending for a chat turn", { companyId })(err);

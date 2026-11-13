@@ -462,6 +462,8 @@ describePg("one truth: the budget incident, end to end", () => {
     expect(rightNow).toContain(`  - "Malaria test" (id 222): $30 a day`);
     expect(rightNow).toContain(`  - Last change through tethr: ${line}`);
     expect(rightNow).toMatch(/- Google Ads budget: \$1,200 a month approved \(set by Sam Rivera on \w{3} \d{1,2}\); \$912 a month planned in the account\./);
+    // Who runs the account, so tethr hands a change to its owner instead of making it.
+    expect(rightNow).toContain("- Google Ads is run by @paid-ads: hand it changes there (assign_task). A change by anyone else asks the person first.");
     expect(rightNow).toContain("- The team now:\n  - @paid-ads: ");
     expect(rightNow).not.toMatch(/\$40 a day|\$1,216/);
     const recent = next.claudeMd.slice(next.claudeMd.indexOf("## Recent changes"));
