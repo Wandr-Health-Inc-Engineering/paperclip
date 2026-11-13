@@ -7,6 +7,35 @@ import type { Db } from "@paperclipai/db";
 // server entry without knowing every table Tethr touches.
 
 /**
+ * Phase 34. Awaited by server startup BEFORE anything is served or scheduled:
+ * the instance stores (and the built-in memory files) are restored from their
+ * mirror in Postgres when a file is missing or unreadable, and every store file
+ * is sent to the mirror. A file that can be read is never changed. Never throws:
+ * a failure here is logged and the server starts anyway.
+ */
+export async function prepareTethr(db: Db): Promise<void> {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") return;
+  try {
+    await restoreAndMirrorStores(db);
+  } catch (err) {
+    const { logger } = await import("../middleware/logger.js");
+    logger.error({ err }, "[tethr] preparing the stores at boot failed");
+  }
+}
+
+/** The stores' boot step (a test calls it to stand in for a restart). */
+export async function restoreAndMirrorStores(db: Db): Promise<{ restored: string[]; lost: string[]; mirrored: string[]; memoryFilesRestored: number }> {
+  const { instanceStores } = await import("./reset.js");
+  const { prepareStores } = await import("./store-mirror.js");
+  const prepared = await prepareStores(db, instanceStores());
+  const { builtinMemoryRoot } = await import("./hermes/memory-layer.js");
+  const { mirrorAllMemoryFiles, restoreMemoryFiles } = await import("./hermes/memory-mirror.js");
+  const memoryFilesRestored = await restoreMemoryFiles(builtinMemoryRoot());
+  await mirrorAllMemoryFiles(builtinMemoryRoot());
+  return { ...prepared, memoryFilesRestored };
+}
+
+/**
  * Startup auto-seed. The seed module is loaded lazily (and never under test)
  * so core tests that mock @paperclipai/db with a partial export list are not
  * forced to know about every table the seeder touches.

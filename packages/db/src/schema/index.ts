@@ -102,3 +102,5 @@ export { tethrLessons } from "./tethr_lessons.js";
 export { tethrMemoryNotes } from "./tethr_memory_notes.js";
 export type { LessonApplied, LessonScores, LessonSource } from "./tethr_lessons.js";
 export { tethrChanges } from "./tethr_changes.js";
+export { tethrStoreMirror, tethrTurnSlackTargets } from "./tethr_store_mirror.js";
+export type { TethrTurnSlackTarget } from "./tethr_store_mirror.js";

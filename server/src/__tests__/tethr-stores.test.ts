@@ -1,0 +1,352 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { createDb, tethrNotifications, tethrStoreMirror } from "@paperclipai/db";
+import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
+import { restoreAndMirrorStores } from "../tethr/boot.ts";
+import { addSideChat, CHATS_STORE, isTainted, listSideChats, markTainted, startOver } from "../tethr/chats.ts";
+import { companyStore } from "../tethr/company-store.ts";
+import { changeMemory, deleteSkill, saveSkill, builtinMemoryRoot } from "../tethr/hermes/memory-layer.ts";
+import { restoreMemoryFiles } from "../tethr/hermes/memory-mirror.ts";
+import { DEFAULT_CONNECTOR_AUTONOMY, getIntegrations, updateIntegrations } from "../tethr/integrations.ts";
+import type { Classified } from "../tethr/assistant/policy.ts";
+import { instanceStores } from "../tethr/reset.ts";
+import { checkSpend, SPEND_COUNT_UNKNOWN_NOTE } from "../tethr/spend/guard.ts";
+import { changeStore, recordChange, spendCountUnknown } from "../tethr/spend/log.ts";
+import { connectStores, disconnectStores, lostStoreText } from "../tethr/store-mirror.ts";
+import { clearStoreLoss, definedStores, lostFor, readStore, recoverStore, storeLoss, storePath, storeRef } from "../tethr/store-file.ts";
+import { getThrottleState, isAgentsPaused, PAUSE_UNKNOWN_REASON, setThrottle, THROTTLE_STORE } from "../tethr/throttle.ts";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+
+// Phase 34: stores that survive. One shared reader (a file that can't be read is
+// kept aside and never read as empty), fail-safe values for the stores whose loss
+// would remove a safety, and a mirror in Postgres that brings them back.
+
+const A = "7c92c0f9-8ab4-4cb5-aa88-f01ef5dd0705";
+const B = "11111111-2222-3333-4444-555555555555";
+let dir: string;
+
+/** Point every instance store (and the assistant home) at a fresh temp folder. */
+function useTempStores(): void {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-stores-"));
+  for (const ref of instanceStores()) process.env[ref.envVar] = path.join(dir, ref.name);
+  process.env.TETHR_ASSISTANT_HOME = path.join(dir, "home");
+  process.env.TETHR_WORKSPACE_DIR = path.join(dir, "workspace");
+}
+
+function dropTempStores(): void {
+  for (const ref of instanceStores()) delete process.env[ref.envVar];
+  delete process.env.TETHR_ASSISTANT_HOME;
+  delete process.env.TETHR_WORKSPACE_DIR;
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+const keptCopies = (file: string, label = "corrupt") => fs.readdirSync(path.dirname(file)).filter((n) => n.startsWith(`${path.basename(file)}.${label}-`));
+
+describe("tethr stores: the shared reader", () => {
+  beforeEach(useTempStores);
+  afterEach(dropTempStores);
+
+  it("reads a missing or empty file as empty, and a good file as it is", () => {
+    const ref = storeRef("TETHR_CHATS_FILE", "tethr-chats.json");
+    expect(readStore(ref)).toEqual({});
+    fs.writeFileSync(storePath(ref), "");
+    expect(readStore(ref)).toEqual({});
+    expect(fs.readFileSync(storePath(ref), "utf8")).toBe("");
+    fs.writeFileSync(storePath(ref), JSON.stringify({ [A]: { sideChats: [] } }));
+    expect(readStore(ref)).toEqual({ [A]: { sideChats: [] } });
+    expect(storeLoss(ref)).toBeNull();
+  });
+
+  it("never reads an unreadable file as empty: the file is kept aside and the store counts as lost", async () => {
+    const file = process.env.TETHR_CHATS_FILE!;
+    fs.writeFileSync(file, "{not json");
+    expect(listSideChats(A)).toEqual([]);
+    const copies = keptCopies(file);
+    expect(copies).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, copies[0]!), "utf8")).toBe("{not json");
+    expect(fs.existsSync(file)).toBe(false);
+    expect(lostFor(CHATS_STORE, A)).toMatchObject({ copy: copies[0], reason: "it isn't a JSON object" });
+    // With no mirror connected the loss waits; reading again doesn't make a second copy.
+    expect(await recoverStore(CHATS_STORE)).toBe("waiting");
+    expect(listSideChats(A)).toEqual([]);
+    expect(keptCopies(file)).toHaveLength(1);
+  });
+
+  it("treats JSON that isn't an object (a list, a number) as unreadable too", () => {
+    const file = process.env.TETHR_PACE_FILE!;
+    fs.writeFileSync(file, "[1, 2]");
+    const ref = storeRef("TETHR_PACE_FILE", "tethr-pace.json");
+    expect(readStore(ref)).toEqual({});
+    expect(keptCopies(file)).toHaveLength(1);
+    expect(storeLoss(ref)).not.toBeNull();
+  });
+
+  it("keeps writing after a loss: the new content lands, the kept copy stays", async () => {
+    const file = process.env.TETHR_CHATS_FILE!;
+    fs.writeFileSync(file, "garbage");
+    await addSideChat(A, "t1", "Plan the launch");
+    expect(listSideChats(A).map((c) => c.threadId)).toEqual(["t1"]);
+    expect(keptCopies(file)).toHaveLength(1);
+    expect(lostFor(CHATS_STORE, A)).not.toBeNull();
+  });
+
+  it("the pause switch fails safe: lost means paused until someone resumes", async () => {
+    await setThrottle(A, false, { by: "tester" });
+    expect(isAgentsPaused(A)).toBe(false);
+    fs.writeFileSync(process.env.TETHR_PAUSED_FILE!, "{\"" + A);
+    expect(isAgentsPaused(A)).toBe(true);
+    expect(isAgentsPaused(B)).toBe(true);
+    expect(getThrottleState(A)).toMatchObject({ paused: true, reason: PAUSE_UNKNOWN_REASON });
+    // A person resumes at one company: that company carries on, the other stays paused.
+    await setThrottle(A, false, { by: "tester" });
+    expect(isAgentsPaused(A)).toBe(false);
+    expect(getThrottleState(A)).toMatchObject({ paused: false, by: "tester" });
+    expect(isAgentsPaused(B)).toBe(true);
+    expect(lostFor(THROTTLE_STORE, B)).not.toBeNull();
+  });
+
+  it("the taint record fails safe: lost means every thread is tainted until started over or cleared", async () => {
+    await markTainted(A, "t-read-mail");
+    expect(isTainted(A, "t-clean")).toBe(false);
+    fs.writeFileSync(process.env.TETHR_CHATS_FILE!, "{{{{");
+    expect(isTainted(A, "t-clean")).toBe(true);
+    expect(isTainted(A, "t-read-mail")).toBe(true);
+    // Starting a thread over gives it a session that has seen nothing: it is clean again.
+    await startOver(A, "t-clean", new Date(Date.now() + 1000));
+    expect(isTainted(A, "t-clean")).toBe(false);
+    expect(isTainted(A, "t-other")).toBe(true);
+    // A connector read during the loss is still recorded for real.
+    await markTainted(A, "t-other");
+    expect(clearStoreLoss(CHATS_STORE, A)).toBe(true);
+    expect(isTainted(A, "t-other")).toBe(true);
+    expect(isTainted(A, "t-never-read")).toBe(false);
+    expect(isTainted(B, "t-anything")).toBe(true);
+  });
+
+  it("the month's spend count fails safe: lost means spending asks until a person clears it", async () => {
+    const c: Classified = { tool: "mcp__claude_ai_Shop__purchase", connector: "Shop", server: "claude_ai_Shop", cls: "money", summary: "Buy" };
+    const autonomy = { ...DEFAULT_CONNECTOR_AUTONOMY, spend: { mode: "auto" as const, monthlyCapUsd: 100 } };
+    await recordChange(A, { connector: "Shop", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 10, hash: "h1", ok: true });
+    expect(await checkSpend(A, c, { amount: 40 }, autonomy)).toMatchObject({ withinCap: true });
+    fs.writeFileSync(changeStore.file(), "not a store");
+    expect(spendCountUnknown(A)).toBe(true);
+    expect(await checkSpend(A, c, { amount: 40 }, autonomy)).toMatchObject({ withinCap: false, spendNote: SPEND_COUNT_UNKNOWN_NOTE });
+    // Something that doesn't spend is not held up.
+    expect((await checkSpend(A, { ...c, cls: "write" }, {}, autonomy)).spendNote).toBeNull();
+    clearStoreLoss(changeStore.ref, A);
+    expect(spendCountUnknown(A)).toBe(false);
+    expect(await checkSpend(A, c, { amount: 40 }, autonomy)).toMatchObject({ withinCap: true });
+  });
+
+  it("a store without a safety just starts empty, with its copy kept", async () => {
+    await updateIntegrations(A, { shell: "ask" });
+    const file = process.env.TETHR_INTEGRATIONS_FILE!;
+    const before = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, before.slice(0, 20));
+    expect(getIntegrations(A).shell).toBe("off");
+    expect(fs.readFileSync(path.join(dir, keptCopies(file)[0]!), "utf8")).toBe(before.slice(0, 20));
+  });
+
+  it("every store a module defines is in the one list the reset, the boot restore and the backup use", async () => {
+    await import("../tethr/fsdrive.ts");
+    await import("../tethr/overseers.ts");
+    await import("../tethr/setup.ts");
+    await import("../tethr/pace.ts");
+    await import("../tethr/team-brain.ts");
+    await import("../tethr/seed/fresh-start.ts");
+    await import("../tethr/hermes/state.ts");
+    await import("../tethr/growth-map/store.ts");
+    await import("../tethr/decide/decide.ts");
+    await import("../tethr/inbox/store.ts");
+    await import("../tethr/learn/store.ts");
+    await import("../tethr/learn/studies.ts");
+    await import("../tethr/learn/skill-use.ts");
+    await import("../tethr/assistant/questions.ts");
+    await import("../tethr/assistant/checklists.ts");
+    const listed = new Set(instanceStores().map((s) => `${s.envVar}=${s.name}`));
+    const missing = definedStores().filter((s) => !listed.has(`${s.envVar}=${s.name}`));
+    expect(missing).toEqual([]);
+    expect(definedStores().length).toBeGreaterThanOrEqual(19);
+  });
+});
+
+const support = await getEmbeddedPostgresTestSupport();
+const describePg = support.supported ? describe : describe.skip;
+
+describePg("tethr stores: the mirror in Postgres", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let companyId!: string;
+
+  const mirrored = async (key: string) => (await db.select().from(tethrStoreMirror).where(eq(tethrStoreMirror.key, key)))[0]?.value;
+  const bells = async () => (await db.select().from(tethrNotifications).where(eq(tethrNotifications.companyId, companyId))).filter((n) => /one of its files/.test(n.title));
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tethr-stores-");
+    db = createDb(tempDb.connectionString);
+    useTempStores();
+    companyId = (await seedTethrCore(db)).companyId;
+    dropTempStores();
+  }, 60_000);
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  beforeEach(async () => {
+    useTempStores();
+    await db.delete(tethrStoreMirror);
+    await db.delete(tethrNotifications);
+    connectStores(db);
+  });
+
+  afterEach(() => {
+    disconnectStores();
+    dropTempStores();
+  });
+
+  it("mirrors every write of a store, whole", async () => {
+    await addSideChat(companyId, "t1", "Plan the launch");
+    expect(await mirrored("tethr-chats.json")).toEqual(JSON.parse(fs.readFileSync(process.env.TETHR_CHATS_FILE!, "utf8")));
+    await markTainted(companyId, "t1");
+    expect(((await mirrored("tethr-chats.json")) as Record<string, { tainted: Record<string, string> }>)[companyId]!.tainted.t1).toBeTruthy();
+    const notes = companyStore<{ n?: number }>("TETHR_QUESTIONS_FILE", "tethr-questions.json");
+    await notes.update(companyId, () => ({ n: 3 }));
+    expect(await mirrored("tethr-questions.json")).toEqual({ [companyId]: { n: 3 } });
+    await setThrottle(companyId, true, { by: "tester" });
+    expect(await mirrored("tethr-paused.json")).toMatchObject({ [companyId]: { paused: true } });
+  });
+
+  it("restores an unreadable store from its mirror, keeps the copy, and rings the bell once", async () => {
+    await addSideChat(companyId, "t1", "Plan the launch");
+    await markTainted(companyId, "t1");
+    const file = process.env.TETHR_CHATS_FILE!;
+    const good = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, good.slice(0, 31));
+    // The read that finds it answers safely at once; the restore lands a moment later.
+    expect(isTainted(companyId, "t-any")).toBe(true);
+    expect(await recoverStore(CHATS_STORE)).toBe("fine");
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(JSON.parse(good));
+    expect(listSideChats(companyId).map((c) => c.threadId)).toEqual(["t1"]);
+    expect(isTainted(companyId, "t1")).toBe(true);
+    expect(isTainted(companyId, "t-any")).toBe(false);
+    expect(storeLoss(CHATS_STORE)).toBeNull();
+    expect(fs.readFileSync(path.join(dir, keptCopies(file)[0]!), "utf8")).toBe(good.slice(0, 31));
+    const rang = await bells();
+    expect(rang).toHaveLength(1);
+    expect(rang[0]!.title).toBe("tethr restored one of its files");
+    expect(rang[0]!.body).toContain("tethr-chats.json");
+    listSideChats(companyId);
+    await recoverStore(CHATS_STORE);
+    expect(await bells()).toHaveLength(1);
+  });
+
+  it("a change made while a store is unreadable lands on the restored content, not on an empty stand-in", async () => {
+    await addSideChat(companyId, "t1", "First");
+    const file = process.env.TETHR_CHATS_FILE!;
+    fs.writeFileSync(file, "oops");
+    await addSideChat(companyId, "t2", "Second");
+    expect(listSideChats(companyId).map((c) => c.threadId).sort()).toEqual(["t1", "t2"]);
+    expect(storeLoss(CHATS_STORE)).toBeNull();
+    expect(((await mirrored("tethr-chats.json")) as Record<string, { sideChats: unknown[] }>)[companyId]!.sideChats).toHaveLength(2);
+  });
+
+  it("with nothing in the mirror the store starts empty, fails safe, and the bell says what that means", async () => {
+    fs.writeFileSync(process.env.TETHR_PAUSED_FILE!, "]]");
+    expect(isAgentsPaused(companyId)).toBe(true);
+    expect(await recoverStore(THROTTLE_STORE)).toBe("lost");
+    expect(isAgentsPaused(companyId)).toBe(true);
+    expect(storeLoss(THROTTLE_STORE)).toMatchObject({ noMirror: true, notified: true });
+    const rang = await bells();
+    expect(rang).toHaveLength(1);
+    expect(rang[0]!.title).toBe("tethr couldn't read one of its files");
+    expect(rang[0]!.body).toContain("the agents stay paused");
+    expect(lostStoreText(THROTTLE_STORE, storeLoss(THROTTLE_STORE)!, "lost").body).toContain("no saved copy");
+  });
+
+  it("at boot: a missing store comes back, a file with no mirror row is mirrored, and no readable file changes", async () => {
+    // A realistic install from before the mirror: files written by hand in their own formatting.
+    const files: Record<string, string> = {
+      "tethr-chats.json": `{"${companyId}":{"sideChats":[{"threadId":"t1","title":"Old chat","createdAt":"2026-11-08T10:00:00.000Z"}],"tainted":{"t1":"2026-11-09T10:00:00.000Z"},"sessions":{"${companyId}":{"sessionId":"s-1","sessionParams":{"cwd":"/x"},"lastTurnAt":"2026-11-12T10:00:00.000Z","contextTokens":120000}}}}\n`,
+      "tethr-paused.json": JSON.stringify({ [companyId]: { paused: true, by: "someone", at: "2026-11-12T09:00:00.000Z" } }, null, 2),
+      "tethr-integrations.json": JSON.stringify({ [companyId]: { defaultMode: "ask", connectors: { Gmail: { mode: "auto", autonomy: { spend: { mode: "ask", monthlyCapUsd: null } } } }, zeta: 1, alpha: 2 } }, null, 4),
+      "tethr-connector-changes.json": JSON.stringify({ [companyId]: { changes: [{ id: "c1", at: "2026-11-11T01:00:00.000Z", connector: "Google Ads", tool: "ads_set_budget", summary: "Budget", cls: "money", how: "approved", by: "@paid-ads", amount: 912, hash: "h", ok: true }] } }),
+      "tethr-setup.json": JSON.stringify({ [companyId]: { completedAt: "2026-11-10T00:00:00.000Z", timezone: "America/Los_Angeles" } }, null, 2),
+      "tethr-studies.json": "",
+    };
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+
+    const first = await restoreAndMirrorStores(db);
+    expect(first.restored).toEqual([]);
+    expect(first.lost).toEqual([]);
+    expect(first.mirrored.sort()).toEqual(Object.keys(files).sort());
+    for (const [name, text] of Object.entries(files)) {
+      expect(fs.readFileSync(path.join(dir, name), "utf8")).toBe(text);
+      if (text) expect(await mirrored(name)).toEqual(JSON.parse(text));
+    }
+    // The stores read what the files say, and reading changes nothing.
+    expect(isAgentsPaused(companyId)).toBe(true);
+    expect(isTainted(companyId, "t1")).toBe(true);
+    expect(getIntegrations(companyId).connectors.Gmail!.mode).toBe("auto");
+    expect(fs.readdirSync(dir).filter((n) => /corrupt|lost|replaced/.test(n))).toEqual([]);
+    for (const [name, text] of Object.entries(files)) expect(fs.readFileSync(path.join(dir, name), "utf8")).toBe(text);
+
+    // A fresh disk: the files are gone, one came back empty. The next boot restores them.
+    fs.rmSync(path.join(dir, "tethr-chats.json"));
+    fs.rmSync(path.join(dir, "tethr-paused.json"));
+    fs.writeFileSync(path.join(dir, "tethr-integrations.json"), "");
+    expect(isAgentsPaused(companyId)).toBe(false);
+    const second = await restoreAndMirrorStores(db);
+    expect(second.restored.sort()).toEqual(["tethr-chats.json", "tethr-integrations.json", "tethr-paused.json"]);
+    expect(isAgentsPaused(companyId)).toBe(true);
+    expect(isTainted(companyId, "t1")).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "tethr-chats.json"), "utf8"))).toEqual(JSON.parse(files["tethr-chats.json"]!));
+    expect(getIntegrations(companyId).connectors.Gmail!.mode).toBe("auto");
+    expect(await bells()).toHaveLength(0);
+  });
+
+  it("at boot: an unreadable store is restored, or fails safe when the mirror has nothing", async () => {
+    await setThrottle(companyId, false, { by: "tester" });
+    await markTainted(companyId, "t1");
+    fs.writeFileSync(process.env.TETHR_CHATS_FILE!, "{broken");
+    await db.delete(tethrStoreMirror).where(eq(tethrStoreMirror.key, "tethr-paused.json"));
+    fs.writeFileSync(process.env.TETHR_PAUSED_FILE!, "{broken");
+    disconnectStores();
+    const result = await restoreAndMirrorStores(db);
+    expect(result.restored).toEqual(["tethr-chats.json"]);
+    expect(result.lost).toEqual(["tethr-paused.json"]);
+    expect(isTainted(companyId, "t1")).toBe(true);
+    expect(isTainted(companyId, "t2")).toBe(false);
+    expect(isAgentsPaused(companyId)).toBe(true);
+    expect((await bells()).map((b) => b.title).sort()).toEqual(["tethr couldn't read one of its files", "tethr restored one of its files"]);
+  });
+
+  it("mirrors the built-in memory files and learned skills, and writes them back when they are missing", async () => {
+    await changeMemory(companyId, "company", [{ action: "add", content: "The clinic partner program pays per completed visit." }], { by: "tester" });
+    await saveSkill(companyId, { name: "weekly-report", description: "How the weekly report is built", body: "Pull the numbers first, then write three lines.\n" });
+    await saveSkill(companyId, { name: "old-skill", description: "Going away", body: "A skill that is removed again in this test.\n" });
+    await deleteSkill(companyId, "old-skill");
+    const root = builtinMemoryRoot();
+    const memoryFile = path.join(root, companyId, "MEMORY.md");
+    const skillFile = path.join(root, companyId, "skills", "weekly-report", "SKILL.md");
+    const memoryText = fs.readFileSync(memoryFile, "utf8");
+    const skillText = fs.readFileSync(skillFile, "utf8");
+    expect(await mirrored(`file:memory/${companyId}/MEMORY.md`)).toEqual({ text: memoryText });
+    expect(await mirrored(`file:memory/${companyId}/skills/weekly-report/SKILL.md`)).toEqual({ text: skillText });
+    expect(await mirrored(`file:memory/${companyId}/skills/old-skill/SKILL.md`)).toBeUndefined();
+
+    // A fresh disk: the assistant home is gone. Boot writes the files back as they were.
+    fs.rmSync(root, { recursive: true, force: true });
+    expect(await restoreMemoryFiles(root)).toBe(2);
+    expect(fs.readFileSync(memoryFile, "utf8")).toBe(memoryText);
+    expect(fs.readFileSync(skillFile, "utf8")).toBe(skillText);
+    expect(fs.existsSync(path.join(root, companyId, "skills", "old-skill"))).toBe(false);
+    // Nothing is written over a file that is there.
+    fs.writeFileSync(memoryFile, "changed by hand");
+    expect(await restoreMemoryFiles(root)).toBe(0);
+    expect(fs.readFileSync(memoryFile, "utf8")).toBe("changed by hand");
+  });
+});
