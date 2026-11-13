@@ -18,12 +18,18 @@ import { Segmented } from "../setup/controls";
 // the one command to run in a terminal.
 
 const FIVE_MINUTES = 5 * 60_000;
+/** While a login's limits are being read (the server asks Claude, which takes a few seconds). */
+const READING_POLL_MS = 6_000;
 const GHOST = "tethr-btn tethr-btn-ghost tethr-touch-sized h-7 px-3 text-[12px]";
 const GLASS = "tethr-btn tethr-btn-glass tethr-touch-sized h-7 px-3 text-[12px]";
 const PRIMARY = "tethr-btn tethr-btn-primary h-8 px-4 text-[12.5px]";
 
 function useUsage(companyId: string) {
-  return useQuery({ queryKey: tethrKeys.usage(companyId), queryFn: () => tethrApi.usage(companyId), refetchInterval: FIVE_MINUTES });
+  return useQuery({
+    queryKey: tethrKeys.usage(companyId),
+    queryFn: () => tethrApi.usage(companyId),
+    refetchInterval: (query) => (query.state.data?.logins.some((l) => l.usage.pending) ? READING_POLL_MS : FIVE_MINUTES),
+  });
 }
 
 /** Refresh everything that shows a login or a limit. */
@@ -176,6 +182,8 @@ function LoginRow({ login, companyId, admin }: { login: TethrLoginView; companyI
             <UsageMeter key={window.label} window={window} />
           ))}
         </div>
+      ) : login.usage.pending ? (
+        <p className="text-[12px] tethr-text-3">Reading its limits…</p>
       ) : login.usage.error ? (
         <p className="text-[12px] tethr-text-3">Its limits couldn't be read just now.</p>
       ) : null}

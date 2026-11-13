@@ -462,6 +462,8 @@ export interface TurnEndInput extends TurnBrainInput {
   events: unknown[];
   /** The turn used a tool before it ended (it may have done something). */
   hadSteps: boolean;
+  /** The model wrote nothing (no output tokens): what the turn "said" is the CLI's own message. */
+  wroteNothing: boolean;
   stopped: boolean;
   /** The runner's own reading: it timed out, errored or exited badly. */
   failed: boolean;
@@ -485,6 +487,8 @@ export interface TurnEnd {
   cost: { costCents: number; billingType: string } | null;
 }
 
+/** How much of the end of a turn's text is read for a limit message. */
+const LIMIT_TAIL_CHARS = 600;
 const KEY_REFUSED = "The company key was refused. Check TETHR_COMPANY_API_KEY on the Environment page.";
 const CLI_MISSING = "Claude Code isn't installed on this computer, so tethr can't think. Install it, then sign in: claude auth login";
 
@@ -506,8 +510,12 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
   if (input.stopped) return end;
 
   const timeZone = getSetup(companyId).timezone;
-  const said = [input.text, input.crash ?? ""].join("\n");
-  const limit = (input.failed || isOnlyALimitMessage(input.text)) && !input.result?.timedOut ? limitFrom(input.result, said, input.events, { timeZone, now }) : null;
+  // A limit is the last thing a turn says. An answer that only talks about limits isn't one:
+  // a turn that didn't fail counts only when the model wrote nothing and the CLI's limit
+  // sentence is all there is.
+  const said = [input.text.slice(-LIMIT_TAIL_CHARS), input.crash ?? ""].join("\n");
+  const cliSaidOnlyALimit = input.wroteNothing && !input.hadSteps && isOnlyALimitMessage(input.text);
+  const limit = (input.failed || cliSaidOnlyALimit) && !input.result?.timedOut ? limitFrom(input.result, said, input.events, { timeZone, now }) : null;
   if (limit) {
     const { hold } = await recordHold(companyId, picked.brain, limit, now);
     const turn = turnOf(input);

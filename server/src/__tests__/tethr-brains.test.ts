@@ -486,6 +486,10 @@ interface Plan {
   tool?: boolean;
   /** What Claude says the turn cost. */
   costUsd?: number;
+  /** What the turn says (instead of "Done."). */
+  say?: string;
+  /** The model wrote nothing: what was said is the CLI's own message. */
+  silent?: boolean;
 }
 
 describePg("brains on real turns", () => {
@@ -519,13 +523,17 @@ describePg("brains on real turns", () => {
     await ctx.onLog("stdout", line({ type: "system", subtype: "init", session_id: sessionId, model }));
     if (todo.auth) return { ...base, exitCode: 1, errorMessage: "Please run `claude login`", errorCode: "claude_auth_required" };
     if (todo.tool) await ctx.onLog("stdout", line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "TodoWrite", input: {} }] } }));
+    const said = todo.say ?? "Done.";
+    if (todo.fail && todo.say) await ctx.onLog("stdout", line({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: todo.say } } }));
     if (todo.fail) {
       await ctx.onLog("stdout", line({ type: "result", subtype: "success", is_error: true, result: todo.fail, session_id: sessionId }));
       return { ...base, exitCode: 1, errorMessage: `Claude run failed: subtype=success: ${todo.fail}`, errorCode: null, usage: { inputTokens: 0, outputTokens: 0 }, costUsd: 0 };
     }
-    await ctx.onLog("stdout", line({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Done." } } }));
-    await ctx.onLog("stdout", line({ type: "result", result: "Done.", is_error: false, session_id: sessionId, usage: USAGE }));
-    return { ...base, exitCode: 0, sessionParams: { sessionId, cwd: String(ctx.config.cwd) }, usage: { inputTokens: 120, cachedInputTokens: 30_000, outputTokens: 600 }, costUsd: todo.costUsd ?? 0, summary: "Done." };
+    await ctx.onLog("stdout", line({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: said } } }));
+    const usage = todo.silent ? { input_tokens: 0, output_tokens: 0 } : USAGE;
+    await ctx.onLog("stdout", line({ type: "result", result: said, is_error: false, session_id: sessionId, usage }));
+    const counted = todo.silent ? { inputTokens: 0, outputTokens: 0 } : { inputTokens: 120, cachedInputTokens: 30_000, outputTokens: 600 };
+    return { ...base, exitCode: 0, sessionParams: { sessionId, cwd: String(ctx.config.cwd) }, usage: counted, costUsd: todo.costUsd ?? 0, summary: said };
   };
 
   const session = (userId: string, role: string) => ({ type: "board", source: "session", userId, userName: userId, userEmail: null, companyIds: [companyId], memberships: [{ companyId, membershipRole: role, status: "active" }], isInstanceAdmin: false });
@@ -975,6 +983,27 @@ describePg("brains on real turns", () => {
     expect(midway.meta!.limit).toMatchObject({ switchTo: "The company key" });
   });
 
+  it("doesn't mistake an answer about limits, or another failure, for a limit", async () => {
+    // The model itself explains a limit message: an answer, not a limit.
+    plan = () => ({ say: `"${SESSION_LIMIT}" means the five-hour window is used up.` });
+    const explained = await say(mark, thread("mark-explain"), "What does this message mean?");
+    expect(explained.row).toMatchObject({ status: "done", error: null });
+    expect(explained.meta).not.toHaveProperty("limit");
+    expect(activeHolds(companyId)).toEqual([]);
+    // A long answer that mentions a limit early, then fails for another reason: not a limit either.
+    plan = () => ({ say: `If you've hit your weekly limit, wait for the reset. ${"Here is the rest of the plan, step by step. ".repeat(20)}`, fail: "Reached the maximum number of turns." });
+    const other = await say(mark, thread("mark-explain"), "Write the plan");
+    expect(other.row).toMatchObject({ status: "failed", error: "Claude run failed: subtype=success: Reached the maximum number of turns." });
+    expect(other.meta).not.toHaveProperty("limit");
+    expect(activeHolds(companyId)).toEqual([]);
+    // The CLI ends a turn with nothing but its limit sentence and no error: the model wrote nothing, so it is a limit.
+    plan = () => ({ say: SESSION_LIMIT, silent: true });
+    const quiet = await say(mark, thread("mark-explain"), "Hello?");
+    expect(quiet.row).toMatchObject({ status: "failed", resultText: "", error: expect.stringMatching(/^This Mac's login is out until .+ \(its session limit\)\.$/) });
+    expect(quiet.meta!.limit).toMatchObject({ kind: "session", brain: "This Mac's login" });
+    expect(holdOn(companyId, MAC_BRAIN)).not.toBeNull();
+  });
+
   it("offers a lighter model when only one model's weekly limit ran out", async () => {
     const alecLogin = await loginFor(alec, "Alec");
     const chat = thread("alec-opus");
@@ -1172,7 +1201,10 @@ describePg("brains on real turns", () => {
       return panel;
     });
 
-    const admin = (await api("mark").get(url("/usage")).expect(200)).body;
+    // Asking the CLI takes a few seconds: the page gets what is known at once and is told a reading is on its way.
+    const first = (await api("mark").get(url("/usage")).expect(200)).body;
+    expect(first.logins[1].usage).toEqual({ windows: null, error: null, readAt: null, pending: true });
+    const admin = (await api("mark").get(url("/usage?wait=1")).expect(200)).body;
     expect(admin.admin).toBe(true);
     expect(admin.logins.map((l: { label: string }) => l.label)).toEqual(["This Mac's login", "Alec"]);
     expect(admin.logins[0]).toMatchObject({ mac: true, mine: true, canManage: true, owner: { memberId: mark.id, name: "Mark Karam" }, command: "claude auth login" });
@@ -1189,8 +1221,10 @@ describePg("brains on real turns", () => {
     expect(admin.byJob.map((b: { key: string }) => b.key).sort()).toEqual(["chat", "scheduled"]);
     expect(admin.allOut).toBeNull();
     expect(read.sort()).toEqual([alecLogin.configDir, null].sort());
-    // A reading is kept five minutes: asking again doesn't run the CLI again.
-    await api("mark").get(url("/usage")).expect(200);
+    // A reading is kept five minutes: asking again doesn't run the CLI again, and nothing is pending.
+    const kept = (await api("mark").get(url("/usage")).expect(200)).body;
+    expect(kept.logins[1].usage.windows).toHaveLength(2);
+    expect(kept.logins[1].usage).not.toHaveProperty("pending");
     expect(read).toHaveLength(2);
 
     // A member: their own login and the key's totals. No one else's login, no settings, no breakdown.

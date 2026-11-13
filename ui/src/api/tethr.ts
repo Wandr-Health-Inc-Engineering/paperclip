@@ -230,7 +230,8 @@ export interface TethrLoginView {
   /** What runs on it, in words. */
   usedFor: string[];
   holds: TethrLimitHold[];
-  usage: { windows: TethrUsageWindow[] | null; error: string | null; readAt: string | null };
+  /** `pending`: its limits are being read (it takes a few seconds); ask again shortly. */
+  usage: { windows: TethrUsageWindow[] | null; error: string | null; readAt: string | null; pending?: boolean };
   /** The command that signs it in. */
   command: string;
 }
@@ -1665,7 +1666,7 @@ export const tethrApi = {
     api.put<TethrChatModelChoice>(`/tethr/${c}/chats/${threadId}/model-choice`, pick),
   usageCost: (c: string, days = 7) => api.get<TethrUsageCost>(`/tethr/${c}/usage/cost?days=${days}`),
   // Phase 32: logins, the company key, limits.
-  usage: (c: string, fresh = false) => api.get<TethrUsageView>(`/tethr/${c}/usage${fresh ? "?fresh=1" : ""}`),
+  usage: (c: string) => api.get<TethrUsageView>(`/tethr/${c}/usage`),
   usageHold: (c: string) => api.get<{ out: { until: string } | null }>(`/tethr/${c}/usage/hold`),
   addLogin: (c: string, body: { label: string; memberId?: string | null }) =>
     api.post<{ login: { id: string; label: string }; command: string }>(`/tethr/${c}/logins`, body),

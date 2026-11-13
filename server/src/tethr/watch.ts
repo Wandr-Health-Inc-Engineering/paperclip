@@ -3,6 +3,7 @@ import type { Db } from "@paperclipai/db";
 import { tethrIdeas, tethrRouteRuns } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { didNotRun, waitForTurn } from "./assistant/turns.js";
+import { workHold } from "./assistant/brains.js";
 import { logFailure } from "./best-effort.js";
 import * as chats from "./chats.js";
 import { companyProfileService } from "./company.js";
@@ -289,6 +290,8 @@ export class Watcher {
   private async offer(companyId: string, candidate: Candidate, now: Date, cooldownScale: number): Promise<TickResult> {
     const nowMs = now.getTime();
     if (candidate.conversation) this.markEvaluated(candidate.conversation, nowMs, cooldownScale);
+    // Phase 32: no idea check while the brain quick checks run on is out of usage (nothing is spent or queued).
+    if (await workHold(this.db, companyId, { job: "quick", now })) return { idea: null, looked: candidate.source };
     const ideas = getSetup(companyId).ideas;
     await updatePace(companyId, ideas, spend, now);
     const { text, runId } = await askForIdea(this.db, companyId, candidate, { waitMs: this.options.ideaWaitMs, pollMs: this.options.pollMs });

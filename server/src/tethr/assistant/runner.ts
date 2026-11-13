@@ -791,7 +791,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     // Phase 32: what a turn on the company key cost, a usage limit (the brain goes on
     // hold), a sign-in that expired. A person's message that hit a limit before it did
     // anything runs once more on the next brain, when the team chose "switch".
-    const ran = { picked, actorId: actor.id, result, crash, text: said, events: turn.limitEvents, hadSteps: turn.hops.length > 0, stopped, failed: ranBadly };
+    const ran = { picked, actorId: actor.id, result, crash, text: said, events: turn.limitEvents, hadSteps: turn.hops.length > 0, wroteNothing: ranMeta.tokens.output === 0, stopped, failed: ranBadly };
     const ended = await turnEnded(db, { companyId, threadId, job, choice, row, agent: member, ...ran, retried: !!retry, apiUsd: ranMeta.apiUsd });
     if (ended.rerunOn) {
       await finish(runId, { resultText: "", hops: [] });

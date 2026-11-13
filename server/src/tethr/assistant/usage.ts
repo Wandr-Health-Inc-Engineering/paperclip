@@ -56,6 +56,8 @@ export interface LoginUsage {
   windows: UsageWindow[] | null;
   error: string | null;
   readAt: string | null;
+  /** A reading is on its way (asking the CLI takes a few seconds): ask again shortly. */
+  pending?: boolean;
 }
 
 /** Asks the CLI for a login's usage panel and returns what it printed. */
@@ -67,6 +69,7 @@ let usageReader: UsageReader | null = null;
 export function setUsageReaderForTests(reader: UsageReader | null): void {
   usageReader = reader;
   readings.clear();
+  reading.clear();
 }
 
 const READING_KEPT_MS = 5 * MINUTE;
@@ -109,25 +112,38 @@ export function usageWindows(panel: string, timeZone: string, now: Date = new Da
 }
 
 const readings = new Map<string, { at: number; usage: LoginUsage }>();
+/** Readings on their way, so two people opening the page ask the CLI once. */
+const reading = new Map<string, Promise<LoginUsage>>();
 const NOT_READ: LoginUsage = { windows: null, error: null, readAt: null };
 
-/** One login's limits, from the last five minutes or read now. */
-export async function loginUsage(companyId: string, login: Login, opts: { now?: Date; fresh?: boolean } = {}): Promise<LoginUsage> {
-  const now = opts.now ?? new Date();
-  const reader = usageReader ?? (process.env.VITEST ? null : readFromCli);
-  // A login that said it's signed out has no panel to show.
-  if (!reader || login.status?.signedIn === false) return NOT_READ;
-  const key = `${companyId}:${login.id}`;
-  const kept = readings.get(key);
-  if (kept && !opts.fresh && now.getTime() - kept.at < READING_KEPT_MS) return kept.usage;
+async function readNow(companyId: string, login: Login, reader: UsageReader, now: Date): Promise<LoginUsage> {
   let usage: LoginUsage;
   try {
     usage = { windows: usageWindows(await reader(login), getSetup(companyId).timezone, now), error: null, readAt: now.toISOString() };
   } catch (err) {
     usage = { windows: null, error: err instanceof Error ? err.message.slice(0, 200) : "The limits couldn't be read.", readAt: now.toISOString() };
   }
-  readings.set(key, { at: now.getTime(), usage });
+  readings.set(`${companyId}:${login.id}`, { at: now.getTime(), usage });
   return usage;
+}
+
+/**
+ * One login's limits: the reading of the last five minutes, else a new one.
+ * Asking the CLI takes a few seconds, so by default a new reading is started
+ * and what is known so far comes back at once (`pending`); `wait` waits for it.
+ */
+export async function loginUsage(companyId: string, login: Login, opts: { now?: Date; wait?: boolean } = {}): Promise<LoginUsage> {
+  const now = opts.now ?? new Date();
+  const reader = usageReader ?? (process.env.VITEST ? null : readFromCli);
+  // A login that said it's signed out has no panel to show.
+  if (!reader || login.status?.signedIn === false) return NOT_READ;
+  const key = `${companyId}:${login.id}`;
+  const kept = readings.get(key);
+  if (kept && now.getTime() - kept.at < READING_KEPT_MS) return kept.usage;
+  const started = reading.get(key) ?? readNow(companyId, login, reader, now).finally(() => reading.delete(key));
+  reading.set(key, started);
+  if (opts.wait) return started;
+  return { ...(kept?.usage ?? NOT_READ), pending: true };
 }
 
 /** Forget a login's reading (it was checked, signed in again or removed). */
@@ -216,7 +232,7 @@ export async function brainsOut(db: Db, companyId: string, now: Date = new Date(
 }
 
 /** The accounts and usage a caller may see. */
-export async function usageView(db: Db, companyId: string, caller: Pick<Caller, "role" | "memberId">, opts: { now?: Date; fresh?: boolean } = {}): Promise<UsageView> {
+export async function usageView(db: Db, companyId: string, caller: Pick<Caller, "role" | "memberId">, opts: { now?: Date; wait?: boolean } = {}): Promise<UsageView> {
   const now = opts.now ?? new Date();
   const admin = caller.role === "admin";
   const settings = brainSettings(companyId);
@@ -253,7 +269,7 @@ export async function usageView(db: Db, companyId: string, caller: Pick<Caller, 
         canManage: mayManageLogin(caller, login, firstAdminId),
         usedFor: [...(ownerName ? [`${firstNameOf(ownerName) ?? ownerName}'s chats`] : []), ...jobs],
         holds: holds.filter((h) => h.brain === key).map(holdView),
-        usage: await loginUsage(companyId, login, { now, fresh: opts.fresh }),
+        usage: await loginUsage(companyId, login, { now, wait: opts.wait }),
         command: signInCommand(login),
       };
     }),
