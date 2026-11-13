@@ -289,6 +289,22 @@ Either:
 
 Nothing spends on its own because of this: spending still follows each agent's Spending setting.
 
+### C6g · Send backups off this computer (phase 34) — ~3 min, yours alone
+
+tethr now backs up its own files (its settings and chat records, the built-in memory files and learned
+skills) every hour, next to the database backups, and keeps seven days. Both still sit on this computer's
+disk until you name a folder that syncs somewhere else.
+
+1. Pick or make a folder that syncs: for example a private folder in Google Drive for Desktop or iCloud
+   Drive. Keep it private: a backup holds what tethr holds. It must exist before tethr copies to it.
+2. In tethr: **Environment** → add `TETHR_BACKUP_COPY_DIR` with the folder's full path. No restart needed.
+3. **Integrations → Backups → Back up now.** The card should say "Copied off this computer just now, to …"
+   and the warning should be gone. From then on the newest database backup and the newest archive are
+   copied there every hour, and copies older than seven days are removed.
+
+If the card says the folder isn't there, the sync app isn't running or the path is wrong; tethr never
+creates that folder itself.
+
 ### C7 · Deferred (no action needed now)
 
 - **Ads pair (Tailwind/Ledger):** excluded until Google Ads MCP auth + Chrome-action layer works

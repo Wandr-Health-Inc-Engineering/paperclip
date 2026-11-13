@@ -482,6 +482,56 @@ UI for tethr on the team." Plan: `tasks/enhancement-2026-11-12.md`, Phase 30b.
   Only how full the session is comes from the server (`?thread=`). What a chat runs on is read from a
   `run_meta` field when one exists and left out otherwise (model settings are built in a separate lane).
 
+## Phase 34 decisions (stores that survive, work that survives a restart)
+
+Plan: `tasks/enhancement-2026-11-12.md`, Finding 5 and Phase 34 items 1 to 3. The owner's instance holds real
+data in the store files, so every step had to roll out onto them without changing or losing any.
+
+- **34.1 Move the unreadable file aside, don't copy it.** A rename is one step, keeps every byte, and leaves
+  the path empty, so nothing can read the bad file again or write over it. A copy would leave the bad file
+  in place for the next write to replace.
+- **34.2 "Lost" is a file beside the store, not a flag in memory.** `<name>.lost` survives a restart and a
+  later write, which a flag would not: the first write after a loss would otherwise make the store look
+  healthy and end the safe values. It is not a key inside the store, so no store's shape changes.
+- **34.3 An empty file is an empty store, not a lost one.** It holds nothing to keep, and treating it as
+  unreadable would pause the agents on rollout if any store file happened to be empty. At boot an empty
+  file whose mirror row holds something is restored like a missing one.
+- **34.4 Safe values end per company, and only by a person.** Resume ends the pause; "Start over" ends one
+  thread's taint; an instance admin's "carry on" ends the rest. A restore from the mirror ends them all.
+- **34.5 The mirror keeps the parsed content, in one jsonb row per store.** That is what a later move of the
+  stores into Postgres would read. Key order is not kept (jsonb), so a restored file is the same JSON, not
+  the same bytes; no store depends on key order. A value Postgres can't hold as jsonb is logged and that
+  store stays unmirrored.
+- **34.6 While a restore is owed, the mirror row is left alone.** If the mirror couldn't be reached when a
+  store was found unreadable, later writes must not replace the good row with the small stand-in.
+- **34.7 The file wins over the mirror when both can be read.** The file is always written first, so it is
+  never older. Boot refreshes the mirror from the files; it restores only what is missing, empty or
+  unreadable.
+- **34.8 The store list stays in `reset.ts`, in the same `pick(env, name)` lines.** Another lane adds a
+  store there; keeping the lines as they were lets that merge cleanly, and the one list now also feeds the
+  boot restore and the backup. A test fails when a defined store is missing from it.
+- **34.9 Stores are hermetic under tests.** A store whose env var isn't set used to resolve to the real
+  instance folder under tests (nine of them); with the new reader that could have moved a live file aside.
+  Every store now gets a per-process temp file under tests.
+- **34.10 Memory files are mirrored by folder, restored by file.** After each change tethr makes, a
+  company's rows are made to match its folder (so a removed skill's row goes with it); at boot a file whose
+  row exists and which is gone is written back. If removing a row fails and the disk is later lost, a
+  removed skill could come back with everything else: accepted, and the next change repairs the rows.
+- **34.11 The copy folder is never created.** A synced folder that isn't mounted would become a local
+  folder of the same name and later collide with the real one. The status says the folder isn't there.
+- **34.12 Only a person's own waiting message is run again.** A turn tethr started has a waiter (a task) or
+  a prompt (a private turn, a study step) that died with the process; running it again would duplicate
+  work core's own recovery retries, or run with nobody to report to. Those keep failing closed.
+- **34.13 The Slack reply target is a table row, not a store entry.** It belongs to a run row, cascades with
+  it, and is read with it at boot. The run table itself is not changed (another lane adds a column there).
+- **34.14 "Send again" is claimed by rewriting the error text.** One conditional update makes it
+  single-use without a new column; if the new turn can't start, the old text is put back.
+- **34.15 Missed schedules: tethr only bounds what core already does.** Core fires one overdue run at its
+  first tick. Running it from tethr at boot would start a turn before the server listens (its approval
+  hook calls the server). So tethr moves on what must not run and leaves the rest due.
+- **34.16 `prepareTethr` is awaited in `server/src/index.ts`.** `maybeAutoSeed` is not awaited, so a store
+  could be read as missing, or the scheduler could tick, before the restore and the sorting finished.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.
@@ -537,6 +587,7 @@ Every core file touched, with reason. Everything else Tethr lives in new files.
 | `server/src/realtime/live-events-ws.ts` + `server/src/index.ts` | 2026-11-11: the upgrade handler runs the same Host check and an Origin check (`upgradeAllowed`) when the private hostname guard is on; index.ts passes the allow set | audit C3: the live-events socket had no Host or Origin check. Upstreamable |
 | `server/src/app.ts` | 2026-11-11: every response carries `Content-Security-Policy: img-src 'self' data: blob:; frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` | audit H1 + M3: a Markdown image in model text fetched another site with data in its URL; any site could frame the app over Approve |
 | `ui/src/components/MarkdownBody.tsx` | 2026-11-11: `img` is always overridden; an image from another site renders as "Image not loaded: …" (`SafeImg`, `lib/safe-image.ts`) | audit H1, same reason (defense in depth behind the CSP) |
+| `server/src/index.ts` | 2026-11-12 (phase 34): + `await prepareTethr(db)` before `maybeAutoSeed`, and its name in the existing import from `./tethr/boot.js` | the stores must be restored from their mirror, and missed schedules sorted, before anything is served or core's scheduler ticks; `maybeAutoSeed` is not awaited. It returns at once under tests and never throws |
 | `.gitignore` | + `.tethr-data/` | local data dir |
 | `.env.example` | + Tethr vars (commented, blank) | 12-factor |
 | `README.md` | + a 5-line fork banner above the upstream header pointing at `TETHR-ENGINEERING.md` + `CLAUDE.md` | an engineer landing on the repo has to be told this is a fork and where the map is; upstream's README body is untouched below it |
