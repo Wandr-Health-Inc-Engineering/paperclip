@@ -285,6 +285,8 @@ UI on :3100). Re-seed (idempotent, instance admins only; a local curl in local_t
 | `TETHR_AUTO_REVISE=false` | turn off auto-revision on "request changes" |
 | `TETHR_BUNDLE_PATH` | path to the `/tethr` spec bundle; seeder imports real agent markdown (else vendored specs) |
 | `TETHR_AUTOSEED=false` | skip auto-seed at startup |
+| `TETHR_COMPANY_API_KEY` | the company's own Anthropic API key (phase 32): work an admin moves onto it in Integrations runs and is billed there. Blank = everything runs on this computer's Claude login |
+| `TETHR_CHILD_ENV_KEEP` | names of server settings a chat turn's Claude process may still see (every key, token, secret and password is blanked for it by default) |
 | `TETHR_SEED_SPECIALISTS=true` | seed the archived specialists (CEO/Tinkr/Patch/Filer/Rank/Tank) + growth workflows on boot and `/seed` again, and skip the fresh-start archive (default off: only @tethr, phase 18) |
 | `DATABASE_URL` | external Postgres instead of embedded (cloud) |
 | `PAPERCLIP_STORAGE_PROVIDER` / `PAPERCLIP_STORAGE_S3_*` | `local_disk` (default) → `s3` for cloud file bytes |
@@ -535,7 +537,8 @@ remembered nothing Mark said, and could only read). Spike findings: `tasks/phase
   block before each turn; records tokens via `costService.createEvent` (heartbeatRunId null;
   subscription = 0¢). Session per thread in `tethr-chats.json` (`sessions`); rotates past ~150k
   context tokens.
-- **Two env must-haves (verified):** `ANTHROPIC_API_KEY: ""` in the child env (the instance
+- **Two env must-haves (verified; since phase 32 the whole child env is built by `brains.ts turnEnv`, see
+  "Brains for a team"):** `ANTHROPIC_API_KEY: ""` in the child env (the instance
   .env holds an old API key; without blanking it the CLI fails "Invalid API key" instead of using
   Mark's subscription login; opt out with `TETHR_ASSISTANT_BILLING=api`), and
   `MCP_CONNECTION_NONBLOCKING: "false"` (otherwise a RESUMED turn starts before claude.ai
@@ -808,6 +811,124 @@ what it used. Claude only: no other engines, no logins, no limit handling (phase
   and each of Sage's rooms, fresh session on a model change and resume on an effort change, lead then own,
   the tier rule at once or a card, people-only routes, `run_meta`, the cost breakdown), UI
   `lib/tethr-model-choice.test.ts` (11), `chat/model-chip.test.tsx` (6).
+
+## Brains for a team: the company key, personal logins, limits (phase 32, 2026-11-12)
+
+Every turn used to run on the Mac's own Claude login (one person's subscription): it runs out, nothing noticed
+"out of usage", and Anthropic's terms support two routes for a team (the company's own API key, or each person
+signed in with their own seat). Now a turn runs on a **brain**: a Claude login or the company key. Plan:
+`tasks/enhancement-2026-11-12.md` (Finding 2, Phase 32), `tasks/phase-29.md` ("Logins", "Limits", "Usage");
+DECISIONS 32.1-32.15. No migration, no core file changed. **With no company key and no added login, every turn
+runs exactly as before.** Nothing here was run against a real Claude account (a build never runs the CLI):
+MANUAL-STEPS C6h is the first real check.
+- **Which brain** (`server/src/tethr/assistant/brains.ts`): `Brain = { kind: "login", loginId } | { kind:
+  "company_key" }`. `resolveBrain(turn, world)` (pure) decides, next to the model choice:
+  - **A person's own chat** (job `chat`, a person's message): their own login → this Mac's login when it is
+    theirs (`loginOwner`: the person named on it, else the first admin) → the company key when it is set and
+    `keyForChats` is on → refused with `NO_BRAIN_MESSAGE`. A brain that is out (on hold) is passed over for the
+    next (`passedOver` → the "Switched to …" line); all out → the limit card, no turn.
+  - **Until brains are set up** (`brainsSetUp`: a key, an added login, or this Mac's login named as someone's),
+    everyone's chat runs on this Mac's login, as phase 31 left it.
+  - **Company work** (every other job: `agents`, `scheduled`, `quick`, `study_*`): `settings.runsOn[job]`, with
+    no entry this Mac's login. A person's message in an agent's chat is the agent's work. A turn tethr starts
+    in a person's chat stays on the brain that chat's session is on. **Its brain out = it waits; it never
+    moves to another brain by itself.**
+  - **An agent with a personal connector** (anything but "Tethr tools" and "Google Ads": the claude.ai
+    connectors load only under a sign-in) can't run on the key: it stays on this Mac's login
+    (`companyBrain(...).staysOn`, shown in `team_list` "Runs on: stays on …", the agent's settings sheet
+    (`GET /team/:tag/settings` `runsOn`) and the Agents row).
+- **The runner** (`runner.ts`, three touch points): `pickTurnBrain` after the model choice (a refusal or a hold
+  ends the run there), `...picked.env` in the adapter's `env`, `turnEnded` after `execute`. A session records
+  its `brain` (`chats.ts ChatSession.brain`, missing = this Mac's login) and **is resumed only on the same
+  brain** (`sessionOnBrain`); otherwise fresh, with the recap. `run_meta` gains `brain` (absent = this Mac's
+  login), `billedUsd`, `limit`, `signIn`, `switchedFrom` (`packages/shared/src/tethr-models.ts`).
+- **Secrets never reach the Claude process** (`assistant/child-env.ts`): core's adapter starts the CLI with the
+  server's whole environment plus the turn's values, so `turnEnv` passes every secret as an empty value
+  (`isSecretName`: ends in `_KEY`, `_TOKEN`, `_SECRET`, `_CREDENTIALS`, `PASSWORD`; contains `DATABASE_URL`;
+  starts with `BETTER_AUTH_`, `SLACK_`, `GOOGLE_ADS_`, `TYPESAFE_`, `POSTHOG_`, `STRIPE_`, `MERCURY_`,
+  `TETHR_GDRIVE_`). What a turn keeps: `TETHR_HOOK_TOKEN`, `TETHR_HOOK_URL`, `MCP_CONNECTION_NONBLOCKING`, and
+  its brain's way in: this Mac's login as before (`ANTHROPIC_API_KEY: ""` unless `TETHR_ASSISTANT_BILLING=api`;
+  `CLAUDE_CODE_OAUTH_TOKEN` untouched), a login with a folder `CLAUDE_CONFIG_DIR`, the key as
+  `ANTHROPIC_API_KEY` (never under its own name). `TETHR_CHILD_ENV_KEEP` (comma list) passes a name through.
+  This closes the security audit's "every server secret reaches the Claude process".
+- **The company key**: `TETHR_COMPANY_API_KEY` (Environment page; read on demand). A turn on it is billed for
+  real: `run_meta.billedUsd` (the adapter's cost, else `llm/pricing.ts`), a cost event with real cents
+  (`billingType: "api"`, sub-cent change carried per agent), so core's budgets bind (an agent's hard stop
+  refuses its next turn). **Monthly limit** (`keyMonthlyLimitUsd`, default $300): summed from the runs
+  (`keySpendUsd`, Postgres); at the limit the key is on a worked-out hold until the month ends or an admin
+  raises it; admins hear once at 80% and once at 100% (`ringKeyAlerts`, kind `budget`; a Slack note at 100%).
+  **Per person** (`personMonthlyCapUsd`, default $50): one person's chats on the key; past it their message
+  is refused (`limit.personal`). `ANTHROPIC_API_KEY` keeps its meaning for the classic engine only.
+- **Logins** (`assistant/logins.ts`, store `tethr-logins.json` through `companyStore`, in the reset list):
+  `{ id, label, configDir | null, memberId | null, status }`. "This Mac's login" (`id: "mac"`, no folder)
+  always exists. `addLogin` makes `<instance>/logins/claude-<id>/` (mode 700, `TETHR_LOGINS_DIR` in tests) with
+  `skills` linked from the default Claude folder, and returns `CLAUDE_CONFIG_DIR="<folder>" claude auth login`.
+  **tethr never takes a password or a token and never opens a credentials file.** `checkLogin` runs `claude
+  auth status --json` with that folder (`setAuthStatusRunnerForTests`; never under tests otherwise) and keeps
+  signed in, email, organization, plan. `removeLogin` only forgets (it answers with the sign-out command; the
+  folder stays). A member manages their own login, an admin all (`mayManageLogin`). The logins folder is in
+  the gate's deny list (`SECRET_READ_DENY` + the instance's real path); a reset lists each login folder's
+  transcripts. The same store holds `settings` (`onLimit`, `runsOn`, the key's limits, `keyForChats`) and
+  `holds`.
+- **Limits** (`assistant/limits.ts`): `limitFrom(result, text, events, { timeZone })` → `{ kind: session |
+  weekly | model | key_budget, model?, resetsAt? }` or null. Knows "You've hit your session limit · resets
+  3:45pm", "…weekly limit · resets Mon 12:00am", the per-model variants, the older wordings ("usage limit
+  reached", "5-hour limit reached", "weekly limit reached", "out of extra usage", `…|<epoch>`), an API key out
+  of credit or at its Console limit, and the stream's refused `rate_limit_event` (kept on the turn state,
+  `events.ts limitEvents`). Reset times are read in the setup time zone (`parseResetTime`). **A busy service
+  ("overloaded", "rate limit", 529) is not a limit.** `troubleFrom` → `auth` (sign-in expired: the message
+  names the login and its command) or `missing` (the CLI isn't installed). Holds (`recordHold`, `holdOn`,
+  `liftExpiredHolds`): one per brain, kind and model; a one-model hold stops only that model; with no reset
+  time a hold rests 1 hour (session) or 6 (week, model).
+- **What happens on a limit** (`brains.ts turnEnded`):
+  - **A person's message.** "Switch to the next" (`onLimit: "switch"`) and another brain they may use: the same
+    message runs once more there (fresh session, recap; `switchedFrom`), **only if the turn had used no tool**,
+    and never twice. Otherwise the run fails with a plain message and `run_meta.limit { kind, model?, brain,
+    until, switchTo?, lighterModel? }`: the chat draws the limit card. A bare limit sentence is dropped from
+    the run's text. `POST /tethr/:c/chat-turns/:runId/retry {lighterModel?}` (`assistant/retry.ts`; the sender
+    or an admin) runs the message again: as it is, or on a lighter model (sets the chat's model choice).
+  - **Background work** is held, never failed: the runner answers a canned reply (`llmProvider: "hold"`, like
+    the throttle; `turns.ts didNotRun`, `heldByLimit`); `workHold(db, companyId, { job, agent? })` lets callers
+    skip first: a scheduled run is `skipped` (`rhythm.ts`), an agent's task waits in `heldIssues` and starts by
+    itself (`team-run.ts holdTaskForLimit`; a scheduled agent run is skipped), a study isn't started
+    (`learn/study.ts`), check-ins and the daily review are skipped (`team-brain.ts`), an idea check gives no
+    idea. **One bell and one Slack note to the admins per hold** (`claimHoldNotice`).
+  - **Slack:** a turn that hit a limit answers "Claude's limit is used up until 3:45 pm." in its thread.
+  - **Lifting:** `startLimitWatch` (boot, each minute) drops holds whose time has come, rings "… has room
+    again" and calls `team.recheckHolds` so waiting tasks start; raising the key's limit does the same at once.
+- **Usage** (`assistant/usage.ts`, `GET /tethr/:c/usage`, people; `?fresh=1`): per login its status, whose it
+  is, what runs on it, holds and its session and week (`loginUsage`: the CLI's `/usage` panel asked with that
+  login's folder, parsed with core's `parseClaudeCliUsageText`, kept five minutes, `setUsageReaderForTests`,
+  never under tests otherwise); the key's month against its limit and the caller's share; and for admins where
+  each kind of work runs, the brains to pick from and this week by job. **A member sees their own login and
+  the key's totals only.** `GET /usage/hold` → `{ out: { until } | null }` when every brain is out.
+- **Routes** (`routes/tethr-brains.ts`): `POST /logins`, `POST /logins/:id/check`, `PATCH|DELETE /logins/:id`
+  (the `work` right + `mayManageLogin`; a member's `memberId` is always their own; only an admin says whose a
+  login is), `PUT /brains/settings` (`integrations` right; recorded in the change feed), the retry route.
+- **UI:** Integrations opens with **Accounts and usage** (`settings/AccountsCard.tsx`, outside the admin-only
+  fieldset: a member links, checks and unlinks their own login there, titled "your claude login"): each login
+  (dot, email and plan, whose, what runs on it), two meters with reset times, Add a login (name → the command
+  with Copy → Check), the company key (this month against its limit, the limit, chats on it, each person's
+  share), "When one runs out", this week by job. "Where tethr thinks" rows gain **Runs on**
+  (`settings/ThinkingCard.tsx RunsOnPicker`). The chat: `chat/limit-card.tsx` (`LimitCard`, `SignInCard`,
+  `SwitchedLine`; buttons only on the newest turn and only for the sender or an admin). The top bar: "claude
+  limit · back 3:45 pm" beside "agents paused" (`TethrBell.tsx`). Setup → Connections: "Claude is signed in"
+  (`connections.ts claudeCheck`, fix `claude`: the command and Check). Wording `lib/tethr-limits.ts`.
+- **Keep true:** never read a credentials file or take a token; never resume a session on another brain; a
+  new kind of background work asks `workHold` before it starts a turn; a new server secret must match
+  `isSecretName` (or be added to its prefixes); `brains.ts` must not import `events.ts` or tethr's tools (the
+  study and the team tools import it: a cycle breaks `tethr-study`).
+- **Not done / not verified:** no real limit, sign-in, key or `/usage` panel was seen (the wordings and the
+  stream's limit event are from the docs); a turn on the key uses the default Claude folder (a folder of its
+  own would need the CLI to prove); connectors seen per login ("not seen on this login yet") isn't built; the
+  optional "keep the last N% for my own chats" isn't built; `boot.ts` gained one line (`startLimitWatch`).
+- Tests: `tethr-brains.test.ts` (45: secret names and blanks; every limit wording and reset time; the rules of
+  `resolveBrain`; logins (folder, command, check through a fake, who may, forget); with real turns: unchanged
+  env and arguments with nothing set up, each brain's env, the refusal, real cents and a budget stop, the
+  monthly limit with its two notices, the per-person share, no resume across brains, the limit card's record
+  and retry, one switch and no loop, a lighter model, sign-in and missing CLI, background work held and
+  released with one notice, the Slack line, the login routes, admin-only settings, usage by role, the reset);
+  UI `lib/tethr-limits.test.ts` (11), `chat/limit-card.test.tsx` (6), `settings/AccountsCard.test.tsx` (4).
 
 ## The sidebar, regrouped; the growth map is the Skills page (2026-11-11)
 

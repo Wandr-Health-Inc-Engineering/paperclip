@@ -521,6 +521,62 @@ Plan: `tasks/enhancement-2026-11-12.md`, Finding 3 and Phase 31. Numbered 31.x.
   and `/me` carries the rights as yes or no; the UI only hides, disables and words. The sign-in's id is never
   sent to the app.
 
+## Phase 32 decisions (brains for a team, 2026-11-12)
+
+Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29.md`, "Logins", "Limits",
+"Usage". Numbered 32.x. No migration and no core file changed. None of it was run against a real Claude account.
+
+- **32.1 A brain is decided next to the model, in one pure function.** `resolveBrain(turn, world)` takes who
+  sent the turn, what kind of work it is and what is set up, and answers a brain, a hold, or a refusal. The
+  runner asks it once per turn (`pickTurnBrain`) and reads the turn back once (`turnEnded`); everything else
+  lives in `brains.ts`, `logins.ts`, `limits.ts`, `usage.ts`.
+- **32.2 Nothing changes until someone sets brains up.** With no company key, no added login and this Mac's
+  login not named as one person's, every turn runs on this Mac's login, every person's chat included (as phase
+  31 left it). The strict rule (your own login, else this Mac's when it is yours, else the key when allowed,
+  else a refusal) starts with the first key or login. The brief asked both for the refusal and for an untouched
+  install; an existing suite (a member writing in the chat) showed they conflict without this line.
+- **32.3 A person's message in an agent's chat is the agent's work.** It runs on the brain agents' work runs
+  on, as 29.1 did for the model, so the agent's conversation stays on one brain. A turn tethr starts in a
+  person's chat (an approval's follow-up) stays on the brain that chat's conversation is on.
+- **32.4 Background work never moves by itself.** Its brain out means it waits: only a person's message is
+  passed to the next brain. An agent's work switching to someone's personal login, or onto the paid key,
+  without anyone choosing it would be the wrong surprise.
+- **32.5 "Switch" reruns a message only when nothing was done yet.** A turn that used a tool before the limit
+  stopped it gets the card even under "switch to the next": running it again could do a thing twice. One
+  rerun per message, checked by the runner (`retry`), so it can't loop.
+- **32.6 A run names its brain only when it isn't this Mac's login.** `run_meta.brain` absent = this Mac's
+  login, the same as a session with no `brain`. Every run before this phase reads right, and the exact
+  `run_meta` existing tests assert didn't change.
+- **32.7 The key's spend is summed from the runs, not kept in a file.** `run_meta.billedUsd` on each key turn,
+  added up in Postgres for the month (and per person for their share). The stores outside the database are
+  the fragile part of tethr (Finding 5); a spend count is a safety and belongs in the database.
+- **32.8 Real cents with the small change carried.** Core's cost events hold whole cents; a Haiku turn costs
+  a fraction of one. The remainder is carried per agent in memory to its next turn, so budgets bind on small
+  turns too. A restart loses under a cent per agent.
+- **32.9 Secrets are blanked by name, with one way out.** Every server setting whose name ends in `_KEY`,
+  `_TOKEN`, `_SECRET`, `_CREDENTIALS` or `PASSWORD`, contains `DATABASE_URL`, or starts with a prefix of
+  tethr's own connections is passed to the Claude process as an empty value. `TETHR_CHILD_ENV_KEEP` names
+  exceptions (a cloud provider's own sign-in). `CLAUDE_CODE_OAUTH_TOKEN` is kept only for this Mac's login (a
+  host that signs the CLI in that way), never for a login with a folder or a key turn.
+- **32.10 A turn on the key uses the default Claude folder.** Skills and settings load as before; the key in
+  `ANTHROPIC_API_KEY` is what bills. A folder of its own for key turns was weighed and left: it can't be
+  proved without running the CLI. Listed for the spike.
+- **32.11 Limits are read from words tethr knows, and a busy service isn't one.** Today's wording, the older
+  ones, the per-model variants, an API key out of credit or at its Console limit, and the stream's refused
+  limit events. "Overloaded" and rate limits are passing errors and never put a brain on hold. The stream's
+  limit event shape and the per-model wording are from the docs and memory, not from a real limit hit.
+- **32.12 A hold with no known reset rests an hour (a session) or six (a week, a model).** Then one turn finds
+  out. Holds live in the logins store with the logins they are about; a new hold tells the admins once.
+- **32.13 The company key's monthly limit is worked out, not stored.** It is a hold whenever the month's sum
+  is at the limit, so raising the limit frees the key at once and a new month frees it by itself. Its own
+  notices (80%, 100%) are its bell; the "is out" bell is for stored holds.
+- **32.14 A login is forgotten, never deleted.** Removing one drops tethr's record and says how to sign its
+  folder out. tethr never reads a credentials file: "Check" asks `claude auth status`, and the usage meters ask
+  the CLI's own `/usage` panel with that login's folder (core's reader uses the server's own environment).
+- **32.15 A member sees their own login and the key's totals.** Not other people's logins, not where work
+  runs, not the breakdown by job. The Accounts card sits outside Integrations' admin-only fieldset so a member
+  can link, check and unlink their own.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.
