@@ -1,0 +1,463 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import express from "express";
+import request from "supertest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { and, eq } from "drizzle-orm";
+import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import { createDb, tethrAgentProfiles, tethrMembers, tethrRouteRuns } from "@paperclipai/db";
+import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
+import * as chats from "../tethr/chats.ts";
+import { stableThreadId } from "../tethr/ids.ts";
+import { chatAccess, mainThreadOf, systemThreads, type ChatWorld } from "../tethr/own-chats.ts";
+import type { Who } from "../tethr/rights.ts";
+import { AGENT_JOINED_SOURCE, AGENT_REPORT_SOURCE, deliverAgentReport, postJoinedCard } from "../tethr/team-report.ts";
+import { teamConnectorLabels, teamService } from "../tethr/team.ts";
+import { validateTeamSpec } from "../tethr/team-spec.ts";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+
+// Phase 33: each person has their own chat with tethr. The first admin keeps the
+// company's original chat with its history; a side chat is its owner's alone
+// unless shared; an agent's chat is open to its person and the admins; and no
+// chat route hands one person's conversation to another.
+
+const COMPANY = "11111111-1111-4111-8111-111111111111";
+const FIRST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SECOND_ADMIN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const MEMBER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const OTHER = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+const first: Who = { role: "admin", memberId: FIRST };
+const secondAdmin: Who = { role: "admin", memberId: SECOND_ADMIN };
+const member: Who = { role: "member", memberId: MEMBER };
+const other: Who = { role: "member", memberId: OTHER };
+const standIn: Who = { role: "admin", memberId: null };
+const stranger: Who = { role: "viewer", memberId: null };
+const readOnly: Who = { role: "viewer", memberId: MEMBER };
+
+describe("whose chat it is", () => {
+  const base = { companyId: COMPANY, firstAdminId: FIRST };
+  const memberMain = mainThreadOf(base, MEMBER);
+  const [operations] = systemThreads(COMPANY);
+  const world: ChatWorld = {
+    ...base,
+    mains: new Map([
+      [memberMain, MEMBER],
+      [mainThreadOf(base, OTHER), OTHER],
+      [mainThreadOf(base, SECOND_ADMIN), SECOND_ADMIN],
+    ]),
+    side: new Map([
+      ["side-member", { ownerMemberId: MEMBER, shared: false }],
+      ["side-shared", { ownerMemberId: MEMBER, shared: true }],
+      ["side-legacy", { ownerMemberId: null, shared: false }],
+    ]),
+    removed: new Map<string, string | null>([["side-gone", MEMBER]]),
+    agents: new Map([["agent-thread", { tag: "@ads", ownerMemberId: MEMBER }]]),
+    system: new Set(systemThreads(COMPANY)),
+  };
+  const may = (who: Who, threadId: string) => {
+    const a = chatAccess(world, who, threadId);
+    return `${a.read ? "r" : "-"}${a.write ? "w" : "-"}${a.manage ? "m" : "-"}`;
+  };
+
+  it("gives each person their own main chat, and the first admin the company's original one", () => {
+    expect(mainThreadOf(base, FIRST)).toBe(COMPANY);
+    expect(mainThreadOf(base, null)).toBe(COMPANY);
+    expect(memberMain).toBe(stableThreadId(`member:${MEMBER}`, COMPANY));
+    expect(memberMain).not.toBe(mainThreadOf(base, OTHER));
+
+    expect([first, secondAdmin, member, other, standIn, stranger].map((who) => may(who, COMPANY))).toEqual(["rwm", "---", "---", "---", "rwm", "---"]);
+    // An admin gets no key to another person's own chat.
+    expect([first, secondAdmin, member, other].map((who) => may(who, memberMain))).toEqual(["---", "---", "rwm", "---"]);
+  });
+
+  it("keeps a side chat its owner's alone until they share it", () => {
+    expect([first, member, other, readOnly].map((who) => may(who, "side-member"))).toEqual(["---", "rwm", "---", "r--"]);
+    // Shared: the team reads and writes; only its owner changes it.
+    expect([first, member, other, stranger].map((who) => may(who, "side-shared"))).toEqual(["rw-", "rwm", "rw-", "---"]);
+    // A chat from before chats had owners, a chat taken off the list, and a thread tethr has no record of.
+    expect([first, standIn, secondAdmin, member].map((who) => may(who, "side-legacy"))).toEqual(["rwm", "rwm", "---", "---"]);
+    expect([first, member, other].map((who) => may(who, "side-gone"))).toEqual(["---", "rwm", "---"]);
+    expect([first, member].map((who) => may(who, "never-seen"))).toEqual(["rwm", "---"]);
+  });
+
+  it("opens an agent's chat to its person and the admins, and tethr's own chats to the admins", () => {
+    expect([first, secondAdmin, member, other, readOnly, stranger].map((who) => may(who, "agent-thread"))).toEqual(["rwm", "rwm", "rwm", "---", "r--", "---"]);
+    expect([first, secondAdmin, member].map((who) => may(who, operations!))).toEqual(["rwm", "rwm", "---"]);
+  });
+});
+
+const support = await getEmbeddedPostgresTestSupport();
+const describePg = support.supported ? describe : describe.skip;
+
+describePg("own chats on the server", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let dir!: string;
+  let companyId!: string;
+  let tethrAgentId!: string;
+  let mark!: typeof tethrMembers.$inferSelect;
+  let alec!: typeof tethrMembers.$inferSelect;
+  let bea!: typeof tethrMembers.$inferSelect;
+  let noor!: typeof tethrMembers.$inferSelect;
+  let adsThread!: string;
+  let adsTag!: string;
+  let booksTag!: string;
+  let historyRunId!: string;
+  const prompts: string[] = [];
+
+  const execute = async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
+    prompts.push(String((ctx.context as { tethrPrompt?: unknown }).tethrPrompt ?? ""));
+    await ctx.onLog("stdout", JSON.stringify({ type: "result", result: "Done.", is_error: false, session_id: "s1" }) + "\n");
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s1", summary: "Done." };
+  };
+
+  async function settle(runId: string) {
+    for (let i = 0; i < 300; i++) {
+      const [row] = await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, runId));
+      if (row && ["done", "failed", "stopped"].includes(row.status)) return row;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error("turn never finished");
+  }
+
+  const session = (userId: string, role: string) => ({
+    type: "board",
+    source: "session",
+    userId,
+    userName: `sign-in ${userId}`,
+    userEmail: null,
+    companyIds: [companyId],
+    memberships: [{ companyId, membershipRole: role, status: "active" }],
+    isInstanceAdmin: false,
+  });
+  type AppName = "local" | "mark" | "noor" | "alec" | "bea" | "stranger" | "agent";
+  let apps!: Record<AppName, express.Express>;
+  const appFor = async (actor: Record<string, unknown>) => {
+    const { tethrRoutes } = await import("../routes/tethr.ts");
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as unknown as { actor: unknown }).actor = actor;
+      next();
+    });
+    app.use("/api", tethrRoutes(db));
+    return app;
+  };
+  const api = (who: AppName) => request(apps[who]);
+  const url = (p: string) => `/api/tethr/${companyId}${p}`;
+  const mainOf = async (who: AppName) => (await api(who).get(url("/chats")).expect(200)).body.mainThreadId as string;
+  const say = async (who: AppName, threadId: string, text: string) => {
+    const sent = await api(who).post(url(`/chats/${threadId}/messages`)).send({ text }).expect(200);
+    await settle(sent.body.routeRunId);
+    return sent.body.routeRunId as string;
+  };
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-own-chats-"));
+    for (const [env, name] of [
+      ["TETHR_CHATS_FILE", "chats.json"],
+      ["TETHR_INTEGRATIONS_FILE", "integrations.json"],
+      ["TETHR_SETUP_FILE", "setup.json"],
+      ["TETHR_PAUSED_FILE", "paused.json"],
+      ["TETHR_MEMORY_FILE", "memory.json"],
+      ["TETHR_QUESTIONS_FILE", "questions.json"],
+      ["TETHR_CHECKLISTS_FILE", "checklists.json"],
+    ] as const) {
+      process.env[env] = path.join(dir, name);
+    }
+    process.env.TETHR_ASSISTANT_HOME = path.join(dir, "home");
+    process.env.TETHR_WORKSPACE_DIR = path.join(dir, "workspace");
+    delete process.env.SLACK_BOT_TOKEN;
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tethr-own-chats-");
+    db = createDb(tempDb.connectionString);
+    const { seedTethrCore } = await import("../tethr/seed/tethr-core.ts");
+    companyId = (await seedTethrCore(db)).companyId;
+    const [profile] = await db.select().from(tethrAgentProfiles).where(eq(tethrAgentProfiles.companyId, companyId));
+    tethrAgentId = profile!.agentId;
+
+    resetAssistantRunnerForTests();
+    setAssistantRunnerForTests(assistantRunner(db, { execute }));
+    apps = {
+      local: await appFor({ type: "board", source: "local_implicit", userId: "local-board", isInstanceAdmin: true }),
+      mark: await appFor(session("u-mark", "owner")),
+      noor: await appFor(session("u-noor", "operator")),
+      alec: await appFor(session("u-alec", "operator")),
+      bea: await appFor(session("u-bea", "operator")),
+      stranger: await appFor(session("u-nobody", "operator")),
+      agent: await appFor({ type: "agent", agentId: tethrAgentId, companyId }),
+    };
+
+    // A single-user install first: nobody is named yet, and the one user chats and opens side chats.
+    historyRunId = await say("local", companyId, "Our budget is small; start with search.");
+    await chats.addSideChat(companyId, "22222222-2222-4222-8222-222222222222", "An older side chat");
+
+    [mark] = await db.insert(tethrMembers).values({ companyId, name: "Mark Karam", email: "mark@example.test", position: "founder", title: "Founder / CEO", role: "admin", userId: "u-mark" }).returning();
+    [alec] = await db.insert(tethrMembers).values({ companyId, name: "Alec Rivera", email: "alec@example.test", position: "coo", title: "COO / Operations", role: "member", userId: "u-alec" }).returning();
+    [bea] = await db.insert(tethrMembers).values({ companyId, name: "Bea Lind", email: "bea@example.test", position: "growth", title: "Growth / Marketing", role: "member", userId: "u-bea" }).returning();
+    [noor] = await db.insert(tethrMembers).values({ companyId, name: "Noor Haddad", email: "noor@example.test", position: "cto", title: "CTO / Engineering", role: "admin", userId: "u-noor" }).returning();
+
+    // @ads answers to Alec, @books to Mark.
+    const team = teamService(db);
+    const make = async (name: string, ownerMemberId: string) => {
+      const spec = validateTeamSpec(
+        { name, title: `${name} lead`, mission: `Looks after ${name}.`, instructions: `Do the ${name} work carefully and report.`, connectors: ["Gmail"] },
+        { takenTags: await team.takenTags(companyId), connectors: teamConnectorLabels(companyId) },
+      );
+      const agent = await team.create(companyId, spec, { userId: "u-mark", via: "approval" });
+      return team.update(companyId, agent.tag, { ownerMemberId }, { userId: "u-mark" });
+    };
+    const ads = await make("Ads", alec.id);
+    adsThread = ads.threadId;
+    adsTag = ads.tag;
+    booksTag = (await make("Books", mark.id)).tag;
+  }, 120_000);
+
+  afterAll(async () => {
+    resetAssistantRunnerForTests();
+    await tempDb?.cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const k of ["TETHR_PAUSED_FILE", "TETHR_QUESTIONS_FILE", "TETHR_CHECKLISTS_FILE"]) delete process.env[k];
+  });
+
+  beforeEach(() => {
+    resetAssistantRunnerForTests();
+    setAssistantRunnerForTests(assistantRunner(db, { execute }));
+    prompts.length = 0;
+  });
+
+  it("keeps the first admin on the company's original chat with its history, and gives everyone else their own", async () => {
+    const marks = (await api("mark").get(url("/chats")).expect(200)).body;
+    expect(marks.mainThreadId).toBe(companyId);
+    expect(marks.main.runCount).toBeGreaterThan(0);
+    // The single user of a local install is the first admin: the same chats as before.
+    const local = (await api("local").get(url("/chats")).expect(200)).body;
+    expect(local.mainThreadId).toBe(companyId);
+    expect(local.sideChats.map((c: { title: string }) => c.title)).toContain("An older side chat");
+    const history = (await api("local").get(url(`/chats/${companyId}/runs`)).expect(200)).body as Array<{ id: string }>;
+    expect(history.map((r) => r.id)).toContain(historyRunId);
+
+    const alecs = (await api("alec").get(url("/chats")).expect(200)).body;
+    expect(alecs.mainThreadId).toBe(stableThreadId(`member:${alec.id}`, companyId));
+    expect(alecs.main).toEqual({ runCount: 0, lastAt: null });
+    // Chats from before chats had owners are the first admin's: nobody else lists them.
+    expect(alecs.sideChats).toEqual([]);
+    expect(await mainOf("bea")).toBe(stableThreadId(`member:${bea.id}`, companyId));
+    // A second admin has their own chat too.
+    expect(await mainOf("noor")).toBe(stableThreadId(`member:${noor.id}`, companyId));
+    // Signed in, on nobody's row: no chat at all.
+    expect((await api("stranger").get(url("/chats")).expect(200)).body).toMatchObject({ mainThreadId: null, sideChats: [] });
+  });
+
+  it("runs a person's message in their own chat, as them", async () => {
+    const mine = await mainOf("alec");
+    const runId = await say("alec", mine, "What should I look at first?");
+    expect(prompts.at(-1)).toContain("[From Alec Rivera, COO / Operations] What should I look at first?");
+    const [row] = await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, runId));
+    expect(row).toMatchObject({ threadId: mine, requestedByMemberId: alec.id });
+    // It never appears in the first admin's chat.
+    const marks = (await api("mark").get(url(`/chats/${companyId}/runs`)).expect(200)).body as Array<{ id: string }>;
+    expect(marks.map((r) => r.id)).not.toContain(runId);
+  });
+
+  it("never hands one person's chat to another by its id, admins included", async () => {
+    const alecs = await mainOf("alec");
+    const alecsRun = await say("alec", alecs, "Draft the supplier note.");
+    const marksRun = await say("mark", companyId, "What's the plan for the week?");
+
+    // Reading: Bea, both admins and an agent's key are refused Alec's chat; Alec and Bea are refused Mark's.
+    for (const who of ["bea", "mark", "noor", "local"] as const) {
+      const refused = await api(who).get(url(`/chats/${alecs}/runs`));
+      expect(refused.status, who).toBe(403);
+      expect(refused.body.error).toBe("This is someone else's own chat with tethr: only they can open it.");
+    }
+    await api("agent").get(url(`/chats/${alecs}/runs`)).expect(403);
+    await api("agent").get(url("/chats")).expect(403);
+    for (const who of ["alec", "bea", "noor", "stranger"] as const) await api(who).get(url(`/chats/${companyId}/runs`)).expect(403);
+    expect(((await api("alec").get(url(`/chats/${alecs}/runs`)).expect(200)).body as Array<{ id: string }>).map((r) => r.id)).toContain(alecsRun);
+
+    // Sending, stopping, starting over, removing, its model, a file for it: all refused.
+    const runsBefore = (await db.select({ id: tethrRouteRuns.id }).from(tethrRouteRuns)).length;
+    for (const who of ["bea", "mark"] as const) {
+      await api(who).post(url(`/chats/${alecs}/messages`)).send({ text: "let me in" }).expect(403);
+      await api(who).post(url(`/chat-turns/${alecsRun}/stop`)).send({}).expect(403);
+      await api(who).post(url(`/chats/${alecs}/reset`)).send({}).expect(403);
+      await api(who).delete(url(`/chats/${alecs}`)).expect(403);
+      await api(who).get(url(`/chats/${alecs}/model-choice`)).expect(403);
+      await api(who).put(url(`/chats/${alecs}/model-choice`)).send({ model: "haiku" }).expect(403);
+      await api(who).put(url(`/chats/${alecs}/share`)).send({ shared: true }).expect(403);
+      await api(who).post(url(`/chats/attachments?thread=${alecs}`)).attach("file", Buffer.from("hello"), "note.txt").expect(403);
+      await api(who).post(url("/route")).send({ request: "let me in", threadId: alecs }).expect(403);
+    }
+    await api("alec").post(url(`/chats/${companyId}/messages`)).send({ text: "let me in" }).expect(403);
+    await api("alec").post(url(`/chat-turns/${marksRun}/stop`)).send({}).expect(403);
+    expect((await db.select({ id: tethrRouteRuns.id }).from(tethrRouteRuns)).length).toBe(runsBefore);
+    // Starting over would have dropped the session: it is still there.
+    expect(chats.getSession(companyId, alecs)).not.toBeNull();
+
+    // A run is only listed, or opened by its id, for someone who may open its chat.
+    const listed = async (who: AppName) => ((await api(who).get(url("/route-runs?limit=100")).expect(200)).body as Array<{ id: string }>).map((r) => r.id);
+    expect(await listed("alec")).toContain(alecsRun);
+    expect(await listed("alec")).not.toContain(marksRun);
+    expect(await listed("mark")).toContain(marksRun);
+    expect(await listed("mark")).not.toContain(alecsRun);
+    expect(await listed("agent")).toEqual([]);
+    await api("bea").get(url(`/route-runs/${alecsRun}`)).expect(404);
+    await api("mark").get(url(`/route-runs/${alecsRun}`)).expect(404);
+    await api("agent").get(url(`/route-runs/${alecsRun}`)).expect(404);
+    await api("alec").get(url(`/route-runs/${alecsRun}`)).expect(200);
+
+    // The owner keeps every one of those.
+    await api("alec").get(url(`/chats/${alecs}/model-choice`)).expect(200);
+    await api("alec").post(url(`/chats/attachments?thread=${alecs}`)).attach("file", Buffer.from("hello"), "note.txt").expect(200);
+    await api("alec").post(url(`/chats/${alecs}/reset`)).send({}).expect(200);
+    const main = await api("alec").delete(url(`/chats/${alecs}`));
+    expect(main.status).toBe(400);
+    expect(main.body.error).toBe("The main chat can't be removed");
+  });
+
+  it("lets only its sender change or cancel a message that is still waiting", async () => {
+    const beas = await mainOf("bea");
+    const [queued] = await db
+      .insert(tethrRouteRuns)
+      .values({ companyId, requestText: "wait for me", invocationSource: "chat", threadId: beas, status: "queued", hops: [], requestedByUserId: "u-bea", requestedByMemberId: bea.id })
+      .returning();
+    for (const who of ["alec", "mark", "noor"] as const) {
+      await api(who).patch(url(`/chat-turns/${queued!.id}`)).send({ text: "mine now" }).expect(403);
+      await api(who).delete(url(`/chat-turns/${queued!.id}`)).expect(403);
+    }
+    // Hers to change (it isn't in a live queue here, so the runner says it already started).
+    await api("bea").patch(url(`/chat-turns/${queued!.id}`)).send({ text: "mine" }).expect(409);
+    expect((await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, queued!.id)))[0]!.requestText).toBe("wait for me");
+
+    // In a chat shared with the team, another person's waiting message is still not yours.
+    const side = (await api("bea").post(url("/chats")).send({ request: "Plan the offsite" }).expect(200)).body;
+    await settle(side.routeRunId);
+    await api("bea").put(url(`/chats/${side.threadId}/share`)).send({ shared: true }).expect(200);
+    const [theirs] = await db
+      .insert(tethrRouteRuns)
+      .values({ companyId, requestText: "and the budget", invocationSource: "chat", threadId: side.threadId, status: "queued", hops: [], requestedByUserId: "u-bea", requestedByMemberId: bea.id })
+      .returning();
+    const refused = await api("alec").patch(url(`/chat-turns/${theirs!.id}`)).send({ text: "mine now" });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("Only the person who sent this message can change it.");
+    await db.delete(tethrRouteRuns).where(eq(tethrRouteRuns.id, queued!.id));
+    await db.delete(tethrRouteRuns).where(eq(tethrRouteRuns.id, theirs!.id));
+  });
+
+  it("keeps a side chat private until its owner shares it with the team", async () => {
+    const opened = (await api("alec").post(url("/chats")).send({ request: "Compare the two suppliers" }).expect(200)).body;
+    await settle(opened.routeRunId);
+    const side = opened.threadId as string;
+    expect(chats.listSideChats(companyId).find((c) => c.threadId === side)).toMatchObject({ ownerMemberId: alec.id });
+    const listedBy = async (who: AppName) => ((await api(who).get(url("/chats")).expect(200)).body.sideChats as Array<{ threadId: string; mine: boolean; shared: boolean; owner: { name: string } | null }>).find((c) => c.threadId === side);
+
+    expect(await listedBy("alec")).toMatchObject({ mine: true, shared: false, owner: { name: "Alec Rivera" } });
+    expect(await listedBy("bea")).toBeUndefined();
+    expect(await listedBy("mark")).toBeUndefined();
+    const closed = await api("bea").get(url(`/chats/${side}/runs`));
+    expect(closed.status).toBe(403);
+    expect(closed.body.error).toBe("This chat belongs to someone else and isn't shared with the team, so you can't open it.");
+    await api("mark").get(url(`/chats/${side}/runs`)).expect(403);
+    await api("bea").post(url(`/chats/${side}/messages`)).send({ text: "hello" }).expect(403);
+
+    // Only its owner shares it.
+    await api("bea").put(url(`/chats/${side}/share`)).send({ shared: true }).expect(403);
+    await api("alec").put(url(`/chats/${side}/share`)).send({ shared: "yes" }).expect(400);
+    await api("alec").put(url(`/chats/${side}/share`)).send({ shared: true }).expect(200);
+    expect(await listedBy("bea")).toMatchObject({ mine: false, shared: true, owner: { name: "Alec Rivera" } });
+    await api("bea").get(url(`/chats/${side}/runs`)).expect(200);
+    await api("mark").get(url(`/chats/${side}/runs`)).expect(200);
+    await say("bea", side, "I know the second one.");
+    // Shared is not handed over: starting over, removing and sharing stay the owner's.
+    const refused = await api("bea").post(url(`/chats/${side}/reset`)).send({});
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("Only the person who opened this chat can change it.");
+    await api("bea").delete(url(`/chats/${side}`)).expect(403);
+    await api("bea").put(url(`/chats/${side}/share`)).send({ shared: false }).expect(403);
+    // A main chat or an agent's chat is never shared this way.
+    await api("alec").put(url(`/chats/${await mainOf("alec")}/share`)).send({ shared: true }).expect(400);
+
+    await api("alec").put(url(`/chats/${side}/share`)).send({ shared: false }).expect(200);
+    await api("bea").get(url(`/chats/${side}/runs`)).expect(403);
+
+    // Taken off the list, it is still its owner's when read by its id.
+    expect((await api("alec").delete(url(`/chats/${side}`)).expect(200)).body).toEqual({ removed: true });
+    expect(await listedBy("alec")).toBeUndefined();
+    await api("alec").get(url(`/chats/${side}/runs`)).expect(200);
+    await api("bea").get(url(`/chats/${side}/runs`)).expect(403);
+    await api("mark").get(url(`/chats/${side}/runs`)).expect(403);
+  });
+
+  it("opens an agent's chat to its person and the admins only", async () => {
+    await api("alec").get(url(`/chats/${adsThread}/runs`)).expect(200);
+    await api("mark").get(url(`/chats/${adsThread}/runs`)).expect(200);
+    await api("noor").get(url(`/chats/${adsThread}/runs`)).expect(200);
+    const refused = await api("bea").get(url(`/chats/${adsThread}/runs`));
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe(`Only an admin or ${adsTag}'s person can open ${adsTag}'s chat.`);
+    await api("bea").post(url(`/chats/${adsThread}/messages`)).send({ text: "do this instead" }).expect(403);
+    await api("bea").post(url(`/chats/${adsThread}/reset`)).send({}).expect(403);
+    await say("alec", adsThread, "Pause the old campaign.");
+    const kept = await api("alec").delete(url(`/chats/${adsThread}`));
+    expect(kept.status).toBe(400);
+  });
+
+  it("shows tethr's own chats and the chats from before owners to the right people", async () => {
+    const operations = stableThreadId("operations", companyId);
+    await chats.addSideChat(companyId, operations, "Operations");
+    const titles = async (who: AppName) => ((await api(who).get(url("/chats")).expect(200)).body.sideChats as Array<{ title: string; system: boolean }>).map((c) => c.title);
+    // Every admin sees the Operations chat; a member doesn't.
+    expect(await titles("mark")).toEqual(expect.arrayContaining(["Operations", "An older side chat"]));
+    expect(await titles("noor")).toContain("Operations");
+    expect(await titles("noor")).not.toContain("An older side chat");
+    expect(await titles("alec")).not.toContain("Operations");
+    await api("noor").get(url(`/chats/${operations}/runs`)).expect(200);
+    const refused = await api("alec").get(url(`/chats/${operations}/runs`));
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("Only an admin can open tethr's own chats.");
+    // A thread nobody listed is the first admin's, so nobody else starts one by picking an id.
+    const unknown = "33333333-3333-4333-8333-333333333333";
+    await api("alec").post(url(`/chats/${unknown}/messages`)).send({ text: "hello" }).expect(403);
+    await api("noor").post(url(`/chats/${unknown}/messages`)).send({ text: "hello" }).expect(403);
+    await say("mark", unknown, "hello");
+  });
+
+  it("puts an agent's report and its joined card in the chat of the person it answers to", async () => {
+    const team = teamService(db);
+    const ads = (await team.get(companyId, adsTag))!;
+    const books = (await team.get(companyId, booksTag))!;
+    const alecs = await mainOf("alec");
+
+    const forAlec = await deliverAgentReport(db, { companyId, agent: ads, title: "Check the campaigns", identifier: "WD-9", outcome: "done", text: "Report: all three are live.", runId: null });
+    const forMark = await deliverAgentReport(db, { companyId, agent: books, title: "Close the month", identifier: "WD-10", outcome: "done", text: "Report: closed.", runId: null });
+    const cardOf = async (id: string) => (await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, id)))[0]!;
+    expect(await cardOf(forAlec.cardRunId)).toMatchObject({ threadId: alecs, sourceKey: AGENT_REPORT_SOURCE });
+    expect(await cardOf(forMark.cardRunId)).toMatchObject({ threadId: companyId, sourceKey: AGENT_REPORT_SOURCE });
+    // tethr hears of it in that person's chat, on their next turn.
+    await say("alec", alecs, "Anything new?");
+    expect(prompts.at(-1)).toContain(`${adsTag} finished WD-9: Check the campaigns`);
+    await say("mark", companyId, "Anything new?");
+    expect(prompts.at(-1)).toContain(`${booksTag} finished WD-10: Close the month`);
+    expect(prompts.at(-1)).not.toContain("WD-9");
+
+    const joined = await postJoinedCard(db, companyId, ads, {});
+    expect(await cardOf(joined!)).toMatchObject({ threadId: alecs, sourceKey: AGENT_JOINED_SOURCE });
+    // An agent whose person left the team reports to the first admin.
+    await db.update(tethrMembers).set({ status: "invited" }).where(eq(tethrMembers.id, alec.id));
+    const orphan = (await team.get(companyId, adsTag))!;
+    const fallback = await deliverAgentReport(db, { companyId, agent: { ...orphan, owner: null }, title: "Check again", outcome: "done", text: "Report: fine.", runId: null });
+    expect((await cardOf(fallback.cardRunId)).threadId).toBe(companyId);
+    await db.update(tethrMembers).set({ status: "active" }).where(eq(tethrMembers.id, alec.id));
+  });
+
+  it("starts work a person asks for in that person's own chat", async () => {
+    const beas = await mainOf("bea");
+    const proposed = (await api("bea").post(url("/team/propose")).send({}).expect(200)).body;
+    const row = await settle(proposed.routeRunId);
+    expect(row).toMatchObject({ threadId: beas, sourceKey: "chat-system" });
+    const [inMarks] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, proposed.routeRunId), eq(tethrRouteRuns.threadId, companyId)));
+    expect(inMarks).toBeUndefined();
+  });
+});

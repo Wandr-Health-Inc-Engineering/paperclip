@@ -7,6 +7,7 @@ import { needsYou } from "../tethr/needs-you.js";
 import { recheckConnections } from "../tethr/team-needs.js";
 import { getAssistantRunner } from "../tethr/assistant/runner.js";
 import * as chats from "../tethr/chats.js";
+import { ownChatsService } from "../tethr/own-chats.js";
 import { adminFirstName, companyProfileService } from "../tethr/company.js";
 import { autonomyFor, getIntegrations, modeFor } from "../tethr/integrations.js";
 import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, type AgentSettings } from "../tethr/agent-settings.js";
@@ -381,7 +382,7 @@ export function tethrTeamRoutes(db: Db): Router {
     }
   });
 
-  // Ask tethr to propose a starting team in the main chat.
+  // Ask tethr to propose a starting team, in the asker's own main chat.
   router.post("/tethr/:companyId/team/propose", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -389,9 +390,10 @@ export function tethrTeamRoutes(db: Db): Router {
     if (!caller) return;
     const actor = getActorInfo(req);
     const profile = await companyProfileService(db).get(companyId);
+    // Phase 33: in the chat of the person who asked.
     const ids = await getAssistantRunner(db).send({
       companyId,
-      threadId: chats.mainThreadId(companyId),
+      threadId: (await ownChatsService(db).mainThreadFor(companyId, caller)) ?? chats.mainThreadId(companyId),
       kind: "system",
       text: teamProposalBrief(firstNameOf(caller.member?.name) ?? adminFirstName(profile)),
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,

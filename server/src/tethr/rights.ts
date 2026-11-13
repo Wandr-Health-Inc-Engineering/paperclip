@@ -106,7 +106,12 @@ export function canAnswer(who: Who, ask: AskFacts): boolean {
   return isAdmin(who) || (onTheTeam(who) && (isPerson(who, ask.ownerMemberId) || isPerson(who, ask.askedByMemberId)));
 }
 
-/** A queued message: the one who sent it, or an admin. */
+/** A message still waiting its turn: only the one who sent it (phase 33: an admin gets no say in another person's words). */
 export function canChangeMessage(who: Who, message: { fromMemberId: string | null }): boolean {
-  return isAdmin(who) || (onTheTeam(who) && isPerson(who, message.fromMemberId));
+  return onTheTeam(who) && isPerson(who, message.fromMemberId);
+}
+
+/** Run a message again after it stopped on a limit: the one who sent it, or an admin (in a chat they can open). */
+export function canRunAgain(who: Who, message: { fromMemberId: string | null }): boolean {
+  return isAdmin(who) || canChangeMessage(who, message);
 }

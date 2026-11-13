@@ -37,7 +37,8 @@ import {
 import { getMemoryState, updateMemoryState } from "../tethr/hermes/state.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { isInstanceAdmin, requirePerson, requireRight } from "./tethr-people.js";
-import { actedBy } from "../tethr/identity.js";
+import { actedBy, callerOf } from "../tethr/identity.js";
+import { recallSourcesFor } from "../tethr/hermes/recall-scope.js";
 import { can, refusalFor, type Right } from "../tethr/rights.js";
 import { NoteError, notesService } from "../tethr/memory/notes.js";
 
@@ -244,7 +245,9 @@ export function tethrMemoryRoutes(db: Db): Router {
       return;
     }
     try {
-      res.json({ hits: await searchPast(companyId, q, { sources: null, limit: 10 }) });
+      // Phase 33: only the chats the person searching may open.
+      const sources = await recallSourcesFor(db, companyId, await callerOf(req, db, companyId));
+      res.json({ hits: await searchPast(companyId, q, { sources, limit: 10 }) });
     } catch (err) {
       sendError(res, err);
     }

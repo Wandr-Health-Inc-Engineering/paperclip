@@ -95,7 +95,8 @@ import {
 import { workerService } from "../tethr/worker.js";
 import { toolsetForSubagent } from "../tethr/tools/index.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { isInstanceAdmin, personHasRight, refuse, requireRight } from "./tethr-people.js";
+import { isInstanceAdmin, personHasRight, refuse, requirePerson, requireRight } from "./tethr-people.js";
+import { chatGuards } from "./tethr-chat-access.js";
 import { actedBy, callerOf, deciderOf, meView, type Caller } from "../tethr/identity.js";
 import { canAnswer, canChangeAgent, canChangeMessage } from "../tethr/rights.js";
 import { cardRightsService, type AskedItem } from "../tethr/card-rights.js";
@@ -143,6 +144,7 @@ export function tethrRoutes(db: Db) {
   const notify = notificationService(db);
   const worker = workerService(db);
   const cardRights = cardRightsService(db);
+  const chatGuard = chatGuards(db);
 
   // ---- Phase 31: who may act on a card, a question or a checklist ---------------
   /** Approve, reject, comment on or revise a card: an admin, the asking agent's person, or (for an ordinary card) the person who asked. */
@@ -571,10 +573,12 @@ export function tethrRoutes(db: Db) {
     // chat, so it shows in the app too. Agents' API keys keep the classic engine.
     const caller = actor.actorType === "user" ? await requireRight(req, res, db, companyId, "work", "use the chat") : null;
     if (actor.actorType === "user" && !caller) return;
+    // Phase 33: a named chat has to be one this person may write in.
+    if (caller && threadId && !(await chatGuard.requireChat(res, companyId, caller, threadId, "write"))) return;
     if (caller && getIntegrations(companyId).assistant.engine === "session") {
       if (threadId) await closeAnswered(caller, companyId, threadId, actor.actorId);
       const ids = await getAssistantRunner(db).send({ companyId, threadId, text: requestText, requestedByUserId: actor.actorId, fromMemberId: caller.memberId });
-      if (!threadId) await chats.addSideChat(companyId, ids.threadId, requestText);
+      if (!threadId) await chats.addSideChat(companyId, ids.threadId, requestText, caller.memberId);
       res.json(ids);
       return;
     }
@@ -599,17 +603,26 @@ export function tethrRoutes(db: Db) {
     res.json(ids);
   });
 
+  // Phase 33: a run is a turn of someone's chat. A person sees the runs of chats
+  // they may open; an agent's key only the runs no person asked for.
+  const visibleRuns = async <R extends { id: string; threadId: string | null; invocationSource: string; requestedByUserId: string | null }>(req: Request, companyId: string, runs: R[]): Promise<R[]> => {
+    if (getActorInfo(req).actorType !== "user") return runs.filter((r) => r.invocationSource !== "chat" && !r.requestedByUserId);
+    const readable = await chatGuard.own.readable(companyId, await callerOf(req, db, companyId), runs.map((r) => r.threadId ?? r.id));
+    return runs.filter((r) => readable.has(r.threadId ?? r.id));
+  };
+
   router.get("/tethr/:companyId/route-runs", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const limit = Math.min(Number(req.query.limit ?? 30), 100);
-    res.json(await routing.listRouteRuns(companyId, limit));
+    res.json(await visibleRuns(req, companyId, await routing.listRouteRuns(companyId, limit)));
   });
 
   router.get("/tethr/:companyId/route-runs/:id", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const run = await routing.getRouteRun(companyId, req.params.id as string);
+    const found = await routing.getRouteRun(companyId, req.params.id as string);
+    const [run] = found ? await visibleRuns(req, companyId, [found]) : [];
     if (!run) {
       res.status(404).json({ error: "Route run not found" });
       return;
@@ -630,18 +643,23 @@ export function tethrRoutes(db: Db) {
   // The main chat's thread id is the company id; side chats are threads the
   // user opened on purpose (listed in the instance-dir tethr-chats.json).
 
+  // Phase 33: the caller's own main chat first, then the side chats they may open
+  // (theirs, the ones shared with the team, and for admins tethr's own).
   router.get("/tethr/:companyId/chats", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const mainThreadId = chats.mainThreadId(companyId);
-    const side = chats.listSideChats(companyId);
-    const stats = await routing.threadStats(companyId, [mainThreadId, ...side.map((c) => c.threadId)]);
+    if (!requirePerson(req, res, "open the chats")) return;
+    const caller = await callerOf(req, db, companyId);
+    const mainThreadId = await chatGuard.own.mainThreadFor(companyId, caller);
+    const side = await chatGuard.own.listFor(companyId, caller);
+    const stats = await routing.threadStats(companyId, [...(mainThreadId ? [mainThreadId] : []), ...side.map((c) => c.threadId)]);
     const sideChats = side
       .map((c) => ({ ...c, runCount: stats[c.threadId]?.runCount ?? 0, lastAt: stats[c.threadId]?.lastAt ?? c.createdAt }))
       .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
+    const main = mainThreadId ? stats[mainThreadId] : undefined;
     res.json({
       mainThreadId,
-      main: { runCount: stats[mainThreadId]?.runCount ?? 0, lastAt: stats[mainThreadId]?.lastAt ?? null },
+      main: { runCount: main?.runCount ?? 0, lastAt: main?.lastAt ?? null },
       sideChats,
     });
   });
@@ -654,7 +672,15 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats/attachments", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
+    const uploader = await requireRight(req, res, db, companyId, "work", "use the chat");
+    if (!uploader) return;
+    // Phase 33: a file follows its chat. The app names the chat it is for; one the caller can't write in is refused before the file is read.
+    const forChat = typeof req.query.thread === "string" && req.query.thread ? req.query.thread : null;
+    if (forChat && !UUID_RE.test(forChat)) {
+      res.status(400).json({ error: "thread must be a chat's id" });
+      return;
+    }
+    if (forChat && !(await chatGuard.requireChat(res, companyId, uploader, forChat, "write"))) return;
     try {
       await new Promise<void>((resolve, reject) => attachmentUpload.single("file")(req, res, (err: unknown) => (err ? reject(err) : resolve())));
     } catch (err) {
@@ -724,20 +750,71 @@ export function tethrRoutes(db: Db) {
                 reject(err instanceof Error ? err : new Error(String(err)));
               });
           });
-    const chat = await chats.addSideChat(companyId, ids.threadId, typed || files.map((f) => f.split("/").pop()).join(", "));
+    const chat = await chats.addSideChat(companyId, ids.threadId, typed || files.map((f) => f.split("/").pop()).join(", "), caller.memberId);
     res.json({ ...ids, chat });
   });
 
   router.delete("/tethr/:companyId/chats/:threadId", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "remove a chat"))) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "remove a chat");
+    if (!caller) return;
     const threadId = req.params.threadId as string;
-    if (threadId === chats.mainThreadId(companyId)) {
+    if (!UUID_RE.test(threadId)) {
+      res.status(400).json({ error: "threadId must be a uuid" });
+      return;
+    }
+    // A thread that isn't on the list has nothing to take off it, whoever asks.
+    const known = await chatGuard.own.accessFor(companyId, caller, threadId);
+    if (known.kind === "unlisted" || known.kind === "removed") {
+      res.json({ removed: false });
+      return;
+    }
+    const access = await chatGuard.requireChat(res, companyId, caller, threadId, "manage");
+    if (!access) return;
+    if (access.kind === "main") {
       res.status(400).json({ error: "The main chat can't be removed" });
       return;
     }
+    if (access.kind === "agent") {
+      res.status(400).json({ error: `${access.agentTag}'s chat stays with ${access.agentTag}: only a side chat can be taken off the list.` });
+      return;
+    }
     res.json({ removed: await chats.removeSideChat(companyId, threadId) });
+  });
+
+  // Phase 33: a side chat is its owner's alone until they share it with the team.
+  router.put("/tethr/:companyId/chats/:threadId/share", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const caller = await requireRight(req, res, db, companyId, "work", "share a chat");
+    if (!caller) return;
+    const threadId = req.params.threadId as string;
+    if (!UUID_RE.test(threadId)) {
+      res.status(400).json({ error: "threadId must be a uuid" });
+      return;
+    }
+    if (typeof req.body?.shared !== "boolean") {
+      res.status(400).json({ error: "shared must be true or false" });
+      return;
+    }
+    const access = await chatGuard.requireChat(res, companyId, caller, threadId, "manage");
+    if (!access) return;
+    if (access.kind !== "side") {
+      res.status(400).json({ error: "Only a side chat can be shared with the team." });
+      return;
+    }
+    await chats.setSideChatShared(companyId, threadId, req.body.shared);
+    await logActivity(db, {
+      companyId,
+      actorType: "user",
+      actorId: getActorInfo(req).actorId,
+      action: req.body.shared ? "tethr_chat_shared" : "tethr_chat_unshared",
+      entityType: "company",
+      entityId: companyId,
+      details: { threadId, ...actedBy(caller) },
+    }).catch(() => {});
+    res.json({ threadId, shared: req.body.shared });
   });
 
   // A card in the chat (an agent's report, "joined the team", a lesson…) dismissed
@@ -745,20 +822,22 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats/cards/:runId/dismiss", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "use the chat");
+    if (!caller) return;
     const runId = req.params.runId as string;
     if (!UUID_RE.test(runId)) {
       res.status(400).json({ error: "runId must be a uuid" });
       return;
     }
     const [run] = await db
-      .select({ id: tethrRouteRuns.id, sourceKey: tethrRouteRuns.sourceKey })
+      .select({ id: tethrRouteRuns.id, sourceKey: tethrRouteRuns.sourceKey, threadId: tethrRouteRuns.threadId })
       .from(tethrRouteRuns)
       .where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)));
     if (!run) {
       res.status(404).json({ error: "No such card" });
       return;
     }
+    if (!(await chatGuard.requireChat(res, companyId, caller, run.threadId ?? run.id, "write"))) return;
     if (!CARD_SOURCES.has(run.sourceKey ?? "")) {
       res.status(400).json({ error: "Only cards can be dismissed" });
       return;
@@ -772,11 +851,14 @@ export function tethrRoutes(db: Db) {
   router.get("/tethr/:companyId/chats/:threadId/runs", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "open a chat")) return;
     const threadId = req.params.threadId as string;
     if (!UUID_RE.test(threadId)) {
       res.status(400).json({ error: "threadId must be a uuid" });
       return;
     }
+    // Phase 33: only someone this chat is open to reads its turns.
+    if (!(await chatGuard.requireChat(res, companyId, await callerOf(req, db, companyId), threadId, "read"))) return;
     const limit = Math.min(Math.max(Number(req.query.limit ?? 40) || 40, 1), 100);
     const runs = await routing.listThreadRuns(companyId, threadId, limit);
     const outputs = runs.length
@@ -900,6 +982,11 @@ export function tethrRoutes(db: Db) {
     }
     const text = withAttachments(typed, files);
     const threadId = req.params.threadId as string;
+    if (!UUID_RE.test(threadId)) {
+      res.status(400).json({ error: "threadId must be a uuid" });
+      return;
+    }
+    if (!(await chatGuard.requireChat(res, companyId, caller, threadId, "write"))) return;
     const requestedByUserId = actor.actorType === "user" ? actor.actorId : null;
     if (getIntegrations(companyId).assistant.engine === "routing") {
       const ids = await new Promise<{ routeRunId: string; threadId: string }>((resolve, reject) => {
@@ -1049,7 +1136,11 @@ export function tethrRoutes(db: Db) {
       res.status(409).json({ error: "Only a message you sent can be changed." });
       return null;
     }
-    if (!canChangeMessage(caller, { fromMemberId: run.requestedByMemberId })) return refuse(res, "Only the person who sent this message, or an admin, can change it.");
+    // Phase 33: only its sender, in a chat they can still write in. A message with nobody on record is the chat owner's.
+    const access = await chatGuard.requireChat(res, companyId, caller, run.threadId ?? run.id, "write");
+    if (!access) return null;
+    const sender = run.requestedByMemberId ? canChangeMessage(caller, { fromMemberId: run.requestedByMemberId }) : access.manage;
+    if (!sender) return refuse(res, "Only the person who sent this message can change it.");
     return { companyId, runId };
   };
   const ALREADY_STARTED = "tethr has already started on this one.";
@@ -1087,13 +1178,15 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chat-turns/:runId/stop", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "use the chat");
+    if (!caller) return;
     const runId = req.params.runId as string;
-    const [run] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)));
+    const [run] = UUID_RE.test(runId) ? await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId))) : [];
     if (!run) {
       res.status(404).json({ error: "Turn not found" });
       return;
     }
+    if (!(await chatGuard.requireChat(res, companyId, caller, run.threadId ?? run.id, "write"))) return;
     res.json({ stopped: await getAssistantRunner(db).stop(runId) });
   });
 
@@ -1103,8 +1196,15 @@ export function tethrRoutes(db: Db) {
   router.post("/tethr/:companyId/chats/:threadId/reset", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "use the chat"))) return;
-    await chats.startOver(companyId, req.params.threadId as string);
+    const caller = await requireRight(req, res, db, companyId, "work", "use the chat");
+    if (!caller) return;
+    const threadId = req.params.threadId as string;
+    if (!UUID_RE.test(threadId)) {
+      res.status(400).json({ error: "threadId must be a uuid" });
+      return;
+    }
+    if (!(await chatGuard.requireChat(res, companyId, caller, threadId, "manage"))) return;
+    await chats.startOver(companyId, threadId);
     res.json({ reset: true });
   });
 

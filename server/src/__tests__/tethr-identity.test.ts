@@ -13,7 +13,7 @@ import { createChecklist, getChecklist } from "../tethr/assistant/checklists.ts"
 import { gatingService } from "../tethr/gating.ts";
 import { fromLine } from "../tethr/identity.ts";
 import { getIntegrations } from "../tethr/integrations.ts";
-import { can, canAnswer, canChangeAgent, canChangeMessage, canDecideCard, cardDeciders, refusalFor, RIGHT_KEYS, rightsOf, type CardFacts, type Who } from "../tethr/rights.ts";
+import { can, canAnswer, canChangeAgent, canChangeMessage, canDecideCard, canRunAgain, cardDeciders, refusalFor, RIGHT_KEYS, rightsOf, type CardFacts, type Who } from "../tethr/rights.ts";
 import { routeInboundKickoff } from "../tethr/slack.ts";
 import { setSlackChatPosterForTests, setSlackEmailLookupForTests } from "../tethr/slack-chat.ts";
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
@@ -74,7 +74,9 @@ describe("the rights map", () => {
     expect([ADMIN, OWNER, ASKER, OTHER, VIEWER].map((who) => canAnswer(who, ask))).toEqual([true, true, true, false, false]);
     expect([ADMIN, OWNER, ASKER, VIEWER].map((who) => canChangeAgent(who, { ownerMemberId: "m-owner" }))).toEqual([true, true, false, false]);
     expect(canChangeAgent(OWNER, { ownerMemberId: null })).toBe(false);
-    expect([ADMIN, ASKER, OTHER].map((who) => canChangeMessage(who, { fromMemberId: "m-asker" }))).toEqual([true, true, false]);
+    // Phase 33: a waiting message is its sender's alone; running a stopped one again stays open to an admin.
+    expect([ADMIN, ASKER, OTHER].map((who) => canChangeMessage(who, { fromMemberId: "m-asker" }))).toEqual([false, true, false]);
+    expect([ADMIN, ASKER, OTHER].map((who) => canRunAgain(who, { fromMemberId: "m-asker" }))).toEqual([true, true, false]);
   });
 });
 
@@ -537,12 +539,15 @@ describePg("identity and rights on the server", () => {
     await api("alec").post(url(`/questions/${fromAds.id}/answer`)).send({ choice: "approve" }).expect(200);
     expect(getQuestion(companyId, fromAds.id)!.answer).toMatchObject({ choice: "approve", byMemberId: alec.id, byName: "Alec Rivera" });
 
-    // tethr asked during Bea's own turn: it was put to her.
-    const sent = await api("bea").post(url(`/chats/${companyId}/messages`)).send({ text: "Which list should we mail?" }).expect(200);
+    // tethr asked during Bea's own turn: it was put to her. (Phase 33: in a side chat of hers that she
+    // shares with the team, so Alec can open it and see whose answer it waits on.)
+    const sent = await api("bea").post(url("/chats")).send({ request: "Which list should we mail?" }).expect(200);
     await settle(sent.body.routeRunId);
-    const toBea = await askQuestion(companyId, { question: "Spring or summer?", detail: null, options: null, threadId: companyId, runId: sent.body.routeRunId, agentTag: null });
+    const beasChat = sent.body.threadId as string;
+    await api("bea").put(url(`/chats/${beasChat}/share`)).send({ shared: true }).expect(200);
+    const toBea = await askQuestion(companyId, { question: "Spring or summer?", detail: null, options: null, threadId: beasChat, runId: sent.body.routeRunId, agentTag: null });
     await api("alec").post(url(`/questions/${toBea.id}/answer`)).send({ choice: "approve" }).expect(403);
-    const runs = (await api("alec").get(url(`/chats/${companyId}/runs`)).expect(200)).body as Array<{ id: string; questions: Array<{ id: string; decide: { can: boolean; waitingOn: string | null } }> }>;
+    const runs = (await api("alec").get(url(`/chats/${beasChat}/runs`)).expect(200)).body as Array<{ id: string; questions: Array<{ id: string; decide: { can: boolean; waitingOn: string | null } }> }>;
     expect(runs.find((r) => r.id === sent.body.routeRunId)!.questions.find((q) => q.id === toBea.id)!.decide).toEqual({ can: false, waitingOn: "Bea Lind" });
     await api("bea").post(url(`/questions/${toBea.id}/answer`)).send({ choice: "reject" }).expect(200);
 
@@ -559,7 +564,9 @@ describePg("identity and rights on the server", () => {
   // ---- who is speaking ---------------------------------------------------------------
 
   it("opens a person's message with who it is from, in the app and from Slack, and the run records them", async () => {
-    const sent = await api("alec").post(url(`/chats/${companyId}/messages`)).send({ text: "How did last week go?" }).expect(200);
+    // Phase 33: each person writes in their own chat with tethr.
+    const alecsChat = (await api("alec").get(url("/chats")).expect(200)).body.mainThreadId as string;
+    const sent = await api("alec").post(url(`/chats/${alecsChat}/messages`)).send({ text: "How did last week go?" }).expect(200);
     const row = await settle(sent.body.routeRunId);
     expect(prompts.at(-1)).toContain("[From Alec Rivera, COO / Operations] How did last week go?");
     expect(row).toMatchObject({ requestedByUserId: "u-alec", requestedByMemberId: alec.id, runMeta: { from: { memberId: alec.id, name: "Alec Rivera" } } });
@@ -578,7 +585,8 @@ describePg("identity and rights on the server", () => {
 
     // From Slack: Alec is a member, not an admin, and the chat runs as him.
     const ids = await routeInboundKickoff(db, { requestText: "What's on for today?", channel: "D7", threadTs: "7.1", isDM: true, userId: "UALEC0001" });
-    expect(ids?.threadId).toBe(companyId);
+    // A DM to tethr is the sender's own chat, the same one as in the app.
+    expect(ids?.threadId).toBe(alecsChat);
     expect(await settle(ids!.routeRunId)).toMatchObject({ invocationSource: "chat", requestedByMemberId: alec.id, requestedByUserId: "u-alec" });
     expect(prompts.at(-1)).toContain("[From Alec Rivera, COO / Operations] What's on for today?");
   });
@@ -607,13 +615,22 @@ describePg("identity and rights on the server", () => {
   });
 
   it("approving and pausing from Slack follow the same rights as the app", async () => {
+    // Phase 33: a DM is the sender's own chat, so each card sits in the chat of the person it is put to.
+    const inChatOf = async (who: "alec" | "admin", card: { id: string }) => {
+      const chat = (await api(who).get(url("/chats")).expect(200)).body.mainThreadId as string;
+      const [turn] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "send it", invocationSource: "chat", threadId: chat, status: "done", hops: [] }).returning();
+      await db.update(tethrOutputs).set({ routeRunId: turn!.id }).where(eq(tethrOutputs.id, card.id));
+    };
+    const inAlecs = await makeCard(tethrAgentId, "@tethr");
+    await inChatOf("alec", inAlecs);
     const tethrs = await makeCard(tethrAgentId, "@tethr");
-    await db.update(tethrOutputs).set({ routeRunId: (await db.select({ id: tethrRouteRuns.id }).from(tethrRouteRuns).where(eq(tethrRouteRuns.threadId, companyId)).limit(1))[0]!.id }).where(eq(tethrOutputs.id, tethrs.id));
+    await inChatOf("admin", tethrs);
 
     // Alec is on the team, but tethr's own outward card is an admin's.
     expect(await routeInboundKickoff(db, { requestText: "approve", channel: "D7", threadTs: "7.2", isDM: true, userId: "UALEC0001" })).toBeNull();
-    expect(posts.at(-1)!.text).toBe(`"${tethrs.title}" waits on Mark Karam: only they or an admin can approve it.`);
-    expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, tethrs.id)))[0]!.status).toBe("gated");
+    expect(posts.at(-1)!.text).toBe(`"${inAlecs.title}" waits on Mark Karam: only they or an admin can approve it.`);
+    expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, inAlecs.id)))[0]!.status).toBe("gated");
+    await api("admin").post(url(`/outputs/${inAlecs.id}/decide`)).send({ decision: "reject" }).expect(200);
 
     expect(await routeInboundKickoff(db, { requestText: "reject", channel: "D1", threadTs: "1.2", isDM: true, userId: "UMARK0001" })).toBeNull();
     expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, tethrs.id)))[0]).toMatchObject({ status: "rejected", meta: { decidedBy: { memberId: mark.id, name: "Mark Karam" } } });
@@ -627,17 +644,22 @@ describePg("identity and rights on the server", () => {
     expect(isAgentsPaused(companyId)).toBe(false);
   });
 
-  it("only the person who sent a queued message, or an admin, can change it", async () => {
+  it("only the person who sent a queued message can change it", async () => {
+    // Phase 33: in a chat Bea shares with the team, so the others can write there at all.
+    const opened = (await api("bea").post(url("/chats")).send({ request: "Plan the launch" }).expect(200)).body;
+    await settle(opened.routeRunId);
+    await api("bea").put(url(`/chats/${opened.threadId}/share`)).send({ shared: true }).expect(200);
     const [queued] = await db
       .insert(tethrRouteRuns)
-      .values({ companyId, requestText: "wait for me", invocationSource: "chat", threadId: companyId, status: "queued", hops: [], requestedByUserId: "u-bea", requestedByMemberId: bea.id })
+      .values({ companyId, requestText: "wait for me", invocationSource: "chat", threadId: opened.threadId, status: "queued", hops: [], requestedByUserId: "u-bea", requestedByMemberId: bea.id })
       .returning();
     const refused = await api("alec").patch(url(`/chat-turns/${queued!.id}`)).send({ text: "mine now" });
     expect(refused.status).toBe(403);
-    expect(refused.body.error).toBe("Only the person who sent this message, or an admin, can change it.");
+    expect(refused.body.error).toBe("Only the person who sent this message can change it.");
     // Hers to change (it isn't in a live queue here, so the runner says it already started).
     await api("bea").patch(url(`/chat-turns/${queued!.id}`)).send({ text: "mine" }).expect(409);
-    await api("admin").delete(url(`/chat-turns/${queued!.id}`)).expect(409);
+    // An admin gets no say in another person's waiting words.
+    await api("admin").delete(url(`/chat-turns/${queued!.id}`)).expect(403);
     await db.delete(tethrRouteRuns).where(eq(tethrRouteRuns.id, queued!.id));
   });
 });

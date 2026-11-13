@@ -6,6 +6,7 @@ import { logger } from "../middleware/logger.js";
 import { logFailure } from "./best-effort.js";
 import * as chats from "./chats.js";
 import { companyProfileService } from "./company.js";
+import { ownChatsService } from "./own-chats.js";
 import { teamService, type TeamAgent } from "./team.js";
 import { leadNudgeText, reportBody, splitSlackSummary } from "./team-spec.js";
 import type { SlackPoster } from "./watch.js";
@@ -13,10 +14,12 @@ import type { SlackPoster } from "./watch.js";
 // Phase 23: an agent reports back. When an agent finishes work tethr started
 // (a task, or the follow-up after an approval), the result lands in four
 // places (Mark: "main chat, but also DM or message the appropriate person"):
-// 1. a card in the main chat (route run, sourceKey "tethr-agent-report") with
-//    the agent's report and its files, so they open in the side panel;
-// 2. a note on the main chat's next turn, so tethr knows what came back;
-// 3. the bell;
+// 1. a card in the main chat of the person the agent answers to (phase 33; the
+//    first admin's when nobody is named): a route run, sourceKey
+//    "tethr-agent-report", with the agent's report and its files, so they open
+//    in the side panel;
+// 2. a note on that chat's next turn, so tethr knows what came back;
+// 3. the bell, for that person;
 // 4. Slack: a DM to the agent's owner (the roster person for its role, else
 //    the admin), else #tethr. Only the headline and the agent's one-line
 //    "Slack summary", never the report (it can mention customers).
@@ -80,6 +83,11 @@ export function readReportHeadline(headline: string): { outcome: ReportOutcome; 
   return { outcome: found[1], identifier };
 }
 
+/** Where an agent's cards land: the main chat of the person it answers to, else the first admin's. */
+export function personsMainChat(db: Db, companyId: string, agent: Pick<TeamAgent, "owner">): Promise<string> {
+  return ownChatsService(db).mainThreadOfMember(companyId, agent.owner?.memberId ?? null);
+}
+
 /** The files an agent's turn wrote, as tool hops the chat shows as chips. */
 async function fileHops(db: Db, runId: string | null): Promise<TethrRouteHop[]> {
   if (!runId) return [];
@@ -125,7 +133,7 @@ export async function deliverAgentReport(db: Db, r: AgentReport, deps: { post?: 
   // Phase 24: a sub-agent reports to its lead (a card and a note in the lead's
   // chat), not to the main chat, the bell or Slack; the lead reports for its team.
   const lead = r.agent.leadTag ? await teamService(db).get(r.companyId, r.agent.leadTag) : null;
-  const threadId = lead?.threadId ?? chats.mainThreadId(r.companyId);
+  const threadId = lead?.threadId ?? (await personsMainChat(db, r.companyId, r.agent));
   const now = new Date();
   const [card] = await db
     .insert(tethrRouteRuns)
@@ -164,9 +172,12 @@ export async function deliverAgentReport(db: Db, r: AgentReport, deps: { post?: 
     return { cardRunId: card.id };
   }
 
-  // tethr may check in on it (if the person turned that on).
-  const { noteReport } = await import("./team-brain.js");
-  await noteReport(r.companyId, { tag: r.agent.tag, title: r.title, outcome: r.outcome }, now).catch(logFailure("brain report note", { tag: r.agent.tag }));
+  // tethr may check in on it (if the person turned that on). Check-ins run in the
+  // first admin's chat, so they cover the reports that landed there.
+  if (threadId === chats.mainThreadId(r.companyId)) {
+    const { noteReport } = await import("./team-brain.js");
+    await noteReport(r.companyId, { tag: r.agent.tag, title: r.title, outcome: r.outcome }, now).catch(logFailure("brain report note", { tag: r.agent.tag }));
+  }
 
   const { notificationService } = await import("./notify.js");
   await notificationService(db)
@@ -197,7 +208,7 @@ async function postReportToSlack(db: Db, r: AgentReport, summary: string | null,
 export const AGENT_JOINED_SOURCE = "tethr-agent-joined";
 
 /**
- * A card in the main chat when an agent joins (approved or made automatically):
+ * A card in its person's main chat when an agent joins (approved or made automatically):
  * when it runs and when next, what happens first, where its reports land, then
  * what it does. A sub-agent's card says whose team it joined. Best effort: a
  * failure here never undoes the agent.
@@ -220,7 +231,7 @@ export async function postJoinedCard(
         companyId,
         requestText: agent.leadTag ? `${agent.tag} joined ${agent.leadTag}'s team` : `${agent.tag} joined the team`,
         invocationSource: "chat",
-        threadId: chats.mainThreadId(companyId),
+        threadId: await personsMainChat(db, companyId, agent),
         sourceKey: AGENT_JOINED_SOURCE,
         status: "done",
         resultText: joinedText(agent, { timezone, nextRunAt, firstTask: opts.firstTask, waitingFor: opts.waitingFor }),

@@ -5,6 +5,9 @@ import { teamService, type TeamAgent } from "../team.js";
 import { HermesError } from "../hermes/bridge.js";
 import { MEMORY_TARGETS, MemoryOpError, validateOps, type MemoryOp, type MemoryTarget } from "../hermes/entries.js";
 import { agentSource } from "../hermes/indexer.js";
+import { recallSourcesFor } from "../hermes/recall-scope.js";
+import { memberById } from "../identity.js";
+import { ownChatsService } from "../own-chats.js";
 import {
   changeMemory,
   MemoryChangeError,
@@ -122,9 +125,19 @@ export function memoryToolRefusal(name: string, caller: MemoryToolCaller, backen
   return null;
 }
 
-/** The sources an agent's recall may search: its own chats, and a lead's sub-agents' too. */
-async function recallSources(db: Db | undefined, companyId: string, member: MemoryToolCaller["member"]): Promise<string[] | null> {
-  if (!member) return null;
+/**
+ * The sources a recall may search. An agent: its own chats, and a lead's
+ * sub-agents' too. tethr's own chats: the chats the person whose turn this is
+ * may open (phase 33); a team of one searches everything, as before.
+ */
+async function recallSources(db: Db | undefined, companyId: string, member: MemoryToolCaller["member"], turn: { threadId?: string; runId?: string | null }): Promise<string[] | null> {
+  if (!member) {
+    if (!db || !turn.threadId) return null;
+    const person = await ownChatsService(db).turnPerson(companyId, turn.threadId, turn.runId ?? null);
+    const row = person?.memberId ? await memberById(db, companyId, person.memberId) : null;
+    // Nobody named: the first admin of a company that has named nobody yet.
+    return recallSourcesFor(db, companyId, row ? { role: row.role === "admin" ? "admin" : "member", memberId: row.id } : { role: "admin", memberId: null });
+  }
   const sources = [agentSource(member.tag)];
   if (member.lead && db) {
     const team = await teamService(db).list(companyId).catch(() => []);
@@ -314,7 +327,7 @@ export async function runMemoryTool(name: string, a: Record<string, unknown>, ct
       return await changeNotes({ ...ctx, db: ctx.db, companyId }, member, target as MemoryTarget, isAreaId(a.area) ? a.area : undefined, ops);
     }
     if (name === "recall") {
-      const sources = await recallSources(ctx.db, companyId, member);
+      const sources = await recallSources(ctx.db, companyId, member, { threadId: ctx.threadId, runId: ctx.runId });
       const sessionId = typeof a.session_id === "string" ? a.session_id.trim() : "";
       if (sessionId) {
         const turns = await readPast(companyId, sessionId, { sources });

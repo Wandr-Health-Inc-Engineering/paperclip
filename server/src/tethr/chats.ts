@@ -14,12 +14,22 @@ import { editStore, lostFor, readStore, storeRef } from "./store-file.js";
 //   (same pattern as the throttle / overseer roster / drive mounts), so one-off
 //   requests from before the chat UI don't flood the list. Removing a side chat
 //   only drops it from the list; its runs stay in Activity.
+// - Phase 33: every chat belongs to someone. The company-id chat above is the
+//   first admin's; each other person has their own main chat (own-chats.ts
+//   mainThreadOf), a side chat records who opened it and whether they shared it,
+//   and a chat taken off the list keeps whose it was. This file only stores
+//   that; own-chats.ts decides who may open or change a chat.
 
 export interface SideChat {
   threadId: string;
   title: string;
   /** ISO timestamp the side chat was opened. */
   createdAt: string;
+  /** Phase 33: who opened it (a tethr_members id). Missing on chats from before
+   * chats had owners: those belong to the first admin (own-chats.ts). */
+  ownerMemberId?: string | null;
+  /** Its owner opened it to the whole team. */
+  shared?: boolean;
 }
 
 /** Phase 18: the Claude Code session a chat thread resumes. */
@@ -62,6 +72,12 @@ interface CompanyChats {
    * DISMISSED_KEPT). Kept here, not in the browser, so a card dismissed on the
    * computer is gone on the phone too. */
   dismissedCards?: string[];
+  /** Phase 33: each person's own main chat, by thread id, kept from the first time
+   * it is used. A person who leaves the team doesn't hand their chat to anyone. */
+  mains?: Record<string, string>;
+  /** Side chats taken off the list, with whose they were (null: from before chats
+   * had owners), so reading one by its id still asks whose it is. */
+  removedChats?: Record<string, string | null>;
 }
 
 /** How many dismissed cards are remembered (the chat shows at most 100 runs). */
@@ -117,15 +133,56 @@ export function isSideChat(companyId: string, threadId: string): boolean {
   return listSideChats(companyId).some((c) => c.threadId === threadId);
 }
 
-/** Register a thread as a side chat (idempotent: an existing entry is returned as-is). */
-export function addSideChat(companyId: string, threadId: string, title: string): Promise<SideChat> {
+/**
+ * Register a thread as a side chat (idempotent: an existing entry is returned
+ * as-is). `ownerMemberId` is the person who opened it; left out, it belongs to
+ * the first admin, like the chats from before chats had owners.
+ */
+export function addSideChat(companyId: string, threadId: string, title: string, ownerMemberId?: string | null): Promise<SideChat> {
   return mutate((data) => {
-    const list = data[companyId]?.sideChats ?? [];
-    const existing = list.find((c) => c.threadId === threadId);
+    const c = data[companyId] ?? { sideChats: [] };
+    const existing = c.sideChats.find((chat) => chat.threadId === threadId);
     if (existing) return { value: existing, changed: false };
-    const chat: SideChat = { threadId, title: chatTitle(title), createdAt: new Date().toISOString() };
-    data[companyId] = { ...(data[companyId] ?? { sideChats: [] }), sideChats: [chat, ...list] };
+    // A chat that was taken off the list and is opened again keeps its owner.
+    const { [threadId]: before, ...removedChats } = c.removedChats ?? {};
+    const owner = ownerMemberId ?? before ?? null;
+    const chat: SideChat = { threadId, title: chatTitle(title), createdAt: new Date().toISOString(), ...(owner ? { ownerMemberId: owner } : {}) };
+    data[companyId] = { ...c, sideChats: [chat, ...c.sideChats], ...(c.removedChats ? { removedChats } : {}) };
     return { value: chat, changed: true };
+  });
+}
+
+/** Open a side chat to the whole team, or make it its owner's alone again. False when it isn't on the list. */
+export function setSideChatShared(companyId: string, threadId: string, shared: boolean): Promise<boolean> {
+  return mutate((data) => {
+    const c = data[companyId];
+    const chat = c?.sideChats.find((s) => s.threadId === threadId);
+    if (!c || !chat) return { value: false, changed: false };
+    if (!!chat.shared === shared) return { value: true, changed: false };
+    const { shared: _was, ...rest } = chat;
+    data[companyId] = { ...c, sideChats: c.sideChats.map((s) => (s.threadId === threadId ? { ...rest, ...(shared ? { shared: true } : {}) } : s)) };
+    return { value: true, changed: true };
+  });
+}
+
+/** Side chats taken off the list, with whose each was (null: from before chats had owners). */
+export function listRemovedChats(companyId: string): Array<{ threadId: string; ownerMemberId: string | null }> {
+  return Object.entries(readFile()[companyId]?.removedChats ?? {}).map(([threadId, ownerMemberId]) => ({ threadId, ownerMemberId }));
+}
+
+/** Each person's own main chat that has been used: thread id → their tethr_members id. */
+export function recordedMains(companyId: string): Record<string, string> {
+  return readFile()[companyId]?.mains ?? {};
+}
+
+/** Remember that this thread is this person's own main chat. */
+export function recordMainChat(companyId: string, threadId: string, memberId: string): Promise<void> {
+  if (recordedMains(companyId)[threadId] === memberId) return Promise.resolve();
+  return mutate((data) => {
+    const c = data[companyId] ?? { sideChats: [] };
+    if (c.mains?.[threadId] === memberId) return { value: undefined, changed: false };
+    data[companyId] = { ...c, mains: { ...(c.mains ?? {}), [threadId]: memberId } };
+    return { value: undefined, changed: true };
   });
 }
 
@@ -301,13 +358,17 @@ export function setCardDismissed(companyId: string, runId: string, dismissed: bo
   });
 }
 
-/** Drop a side chat from the list. Its runs are untouched. */
+/** Drop a side chat from the list. Its runs are untouched, and whose it was is kept. */
 export function removeSideChat(companyId: string, threadId: string): Promise<boolean> {
   return mutate((data) => {
-    const list = data[companyId]?.sideChats ?? [];
-    const next = list.filter((c) => c.threadId !== threadId);
-    if (next.length === list.length) return { value: false, changed: false };
-    data[companyId] = { ...(data[companyId] ?? { sideChats: [] }), sideChats: next };
+    const c = data[companyId] ?? { sideChats: [] };
+    const chat = c.sideChats.find((s) => s.threadId === threadId);
+    if (!chat) return { value: false, changed: false };
+    data[companyId] = {
+      ...c,
+      sideChats: c.sideChats.filter((s) => s.threadId !== threadId),
+      removedChats: { ...(c.removedChats ?? {}), [threadId]: chat.ownerMemberId ?? null },
+    };
     return { value: true, changed: true };
   });
 }
