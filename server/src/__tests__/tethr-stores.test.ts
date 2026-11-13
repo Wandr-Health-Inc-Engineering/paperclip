@@ -1,10 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import express from "express";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { createDb, tethrNotifications, tethrStoreMirror } from "@paperclipai/db";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
+import { ARCHIVE_PREFIX, backupStatus, runBackup } from "../tethr/backup.ts";
 import { restoreAndMirrorStores } from "../tethr/boot.ts";
 import { addSideChat, CHATS_STORE, isTainted, listSideChats, markTainted, startOver } from "../tethr/chats.ts";
 import { companyStore } from "../tethr/company-store.ts";
@@ -18,6 +21,8 @@ import { changeStore, recordChange, spendCountUnknown } from "../tethr/spend/log
 import { connectStores, disconnectStores, lostStoreText } from "../tethr/store-mirror.ts";
 import { clearStoreLoss, definedStores, lostFor, readStore, recoverStore, storeLoss, storePath, storeRef } from "../tethr/store-file.ts";
 import { getThrottleState, isAgentsPaused, PAUSE_UNKNOWN_REASON, setThrottle, THROTTLE_STORE } from "../tethr/throttle.ts";
+import { readZip } from "../tethr/zip.ts";
+import { tethrStoresRoutes } from "../routes/tethr-stores.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 // Phase 34: stores that survive. One shared reader (a file that can't be read is
@@ -170,6 +175,132 @@ describe("tethr stores: the shared reader", () => {
     const missing = definedStores().filter((s) => !listed.has(`${s.envVar}=${s.name}`));
     expect(missing).toEqual([]);
     expect(definedStores().length).toBeGreaterThanOrEqual(19);
+  });
+});
+
+describe("tethr stores: backups that leave the machine", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  let backups: string;
+  let offsite: string;
+
+  beforeEach(() => {
+    useTempStores();
+    backups = path.join(dir, "backups");
+    offsite = path.join(dir, "offsite");
+    process.env.TETHR_BACKUP_DIR = backups;
+    fs.mkdirSync(backups, { recursive: true });
+  });
+  afterEach(() => {
+    delete process.env.TETHR_BACKUP_DIR;
+    delete process.env.TETHR_BACKUP_COPY_DIR;
+    dropTempStores();
+  });
+
+  const aged = (file: string, daysOld: number, text = "old") => {
+    fs.writeFileSync(file, text);
+    const when = new Date(Date.now() - daysOld * DAY);
+    fs.utimesSync(file, when, when);
+  };
+
+  it("writes one archive of the stores, the memory files and skills, and a manifest", async () => {
+    await addSideChat(A, "t1", "Plan the launch");
+    await setThrottle(A, true, { by: "tester" });
+    const memory = path.join(builtinMemoryRoot(), A);
+    fs.mkdirSync(path.join(memory, "skills", "weekly-report"), { recursive: true });
+    fs.writeFileSync(path.join(memory, "MEMORY.md"), "A note the team saved.\n");
+    fs.writeFileSync(path.join(memory, "skills", "weekly-report", "SKILL.md"), "---\nname: weekly-report\n---\nBody\n");
+
+    const status = await runBackup(new Date(2026, 10, 12, 15, 30, 0));
+    expect(status.last?.file).toBe(`${ARCHIVE_PREFIX}20261112-153000.zip`);
+    expect(status.dir).toBe(backups);
+    expect(status.copyDir).toBeNull();
+    expect(status.warning).toMatch(/stay on this computer.*TETHR_BACKUP_COPY_DIR/);
+
+    const archive = readZip(fs.readFileSync(path.join(backups, status.last!.file)));
+    expect([...archive.keys()].sort()).toEqual(
+      ["manifest.json", `memory/${A}/MEMORY.md`, `memory/${A}/skills/weekly-report/SKILL.md`, "stores/tethr-chats.json", "stores/tethr-paused.json"].sort(),
+    );
+    expect(archive.get("stores/tethr-chats.json")!().toString()).toBe(fs.readFileSync(process.env.TETHR_CHATS_FILE!, "utf8"));
+    expect(archive.get(`memory/${A}/MEMORY.md`)!().toString()).toBe("A note the team saved.\n");
+    const manifest = JSON.parse(archive.get("manifest.json")!().toString()) as { files: Array<{ path: string; bytes: number; sha256: string }> };
+    expect(manifest.files.map((f) => f.path)).toContain("stores/tethr-paused.json");
+    expect(manifest.files.every((f) => /^[0-9a-f]{64}$/.test(f.sha256) && f.bytes > 0)).toBe(true);
+  });
+
+  it("keeps seven days of archives and never deletes the newest", async () => {
+    aged(path.join(backups, `${ARCHIVE_PREFIX}20261101-000000.zip`), 9);
+    aged(path.join(backups, `${ARCHIVE_PREFIX}20261106-000000.zip`), 6);
+    aged(path.join(backups, "paperclip-20261101-000000.sql.gz"), 9);
+    aged(path.join(backups, "someone-elses-file.zip"), 30);
+    await runBackup(new Date(2026, 10, 12, 15, 30, 0));
+    expect(fs.readdirSync(backups).sort()).toEqual(
+      [`${ARCHIVE_PREFIX}20261106-000000.zip`, `${ARCHIVE_PREFIX}20261112-153000.zip`, "paperclip-20261101-000000.sql.gz", "someone-elses-file.zip"].sort(),
+    );
+  });
+
+  it("copies the newest archive and the newest database backup to the copy folder, and prunes only its own old copies", async () => {
+    fs.mkdirSync(offsite);
+    process.env.TETHR_BACKUP_COPY_DIR = offsite;
+    aged(path.join(backups, "paperclip-20261111-090000.sql.gz"), 1, "older database backup");
+    aged(path.join(backups, "paperclip-20261112-100000.sql.gz"), 0, "newest database backup");
+    aged(path.join(offsite, `${ARCHIVE_PREFIX}20261101-000000.zip`), 9);
+    aged(path.join(offsite, "paperclip-20261101-000000.sql.gz"), 9);
+    aged(path.join(offsite, "family-photos.zip"), 400);
+
+    const status = await runBackup(new Date(2026, 10, 12, 15, 30, 0));
+    expect(fs.readdirSync(offsite).sort()).toEqual(["family-photos.zip", "paperclip-20261112-100000.sql.gz", `${ARCHIVE_PREFIX}20261112-153000.zip`].sort());
+    expect(fs.readFileSync(path.join(offsite, "paperclip-20261112-100000.sql.gz"), "utf8")).toBe("newest database backup");
+    expect(fs.readFileSync(path.join(offsite, status.last!.file))).toEqual(fs.readFileSync(path.join(backups, status.last!.file)));
+    expect(status).toMatchObject({ copyDir: offsite, copyError: null, warning: null });
+    expect(status.lastCopy?.file).toBe(status.last!.file);
+    expect(backupStatus().lastCopy?.file).toBe(status.last!.file);
+  });
+
+  it("says so plainly when the copy folder isn't there, and makes nothing in its place", async () => {
+    process.env.TETHR_BACKUP_COPY_DIR = offsite;
+    const status = await runBackup();
+    expect(fs.existsSync(offsite)).toBe(false);
+    expect(status.last).not.toBeNull();
+    expect(status.copyError).toBe(`The folder ${offsite} isn't there.`);
+    expect(status.warning).toMatch(/Nothing new was copied off this computer/);
+  });
+
+  it("is for instance admins only: the backup, the lost stores, and clearing one", async () => {
+    const appFor = (actor: Record<string, unknown>) => {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        (req as unknown as { actor: unknown }).actor = actor;
+        next();
+      });
+      // The routes touch the files only (the activity log is best effort).
+      app.use("/api", tethrStoresRoutes({} as never));
+      return app;
+    };
+    const admin = appFor({ type: "board", source: "local_implicit", userId: "owner", isInstanceAdmin: true });
+    const member = appFor({ type: "board", source: "session", userId: "teammate", isInstanceAdmin: false, companyIds: [A] });
+    const agent = appFor({ type: "agent", agentId: "agent-1", companyId: A });
+
+    fs.writeFileSync(process.env.TETHR_PAUSED_FILE!, "{broken");
+    for (const who of [member, agent]) {
+      expect((await request(who).get("/api/tethr/admin/backup")).status).toBe(403);
+      expect((await request(who).post("/api/tethr/admin/backup")).status).toBe(403);
+      expect((await request(who).get(`/api/tethr/${A}/stores/lost`)).status).toBe(403);
+      expect((await request(who).post(`/api/tethr/${A}/stores/tethr-paused.json/clear`)).status).toBe(403);
+    }
+    expect(isAgentsPaused(A)).toBe(true);
+
+    const ran = await request(admin).post("/api/tethr/admin/backup");
+    expect(ran.status).toBe(200);
+    expect(ran.body.last.file).toMatch(/^tethr-stores-\d{8}-\d{6}\.zip$/);
+    expect((await request(admin).get("/api/tethr/admin/backup")).body.last.file).toBe(ran.body.last.file);
+
+    const lost = await request(admin).get(`/api/tethr/${A}/stores/lost`);
+    expect(lost.body.lost).toMatchObject([{ name: "tethr-paused.json", meaning: expect.stringContaining("agents stay paused") }]);
+    expect((await request(admin).post(`/api/tethr/${A}/stores/nope.json/clear`)).status).toBe(404);
+    expect((await request(admin).post(`/api/tethr/${A}/stores/tethr-paused.json/clear`)).body).toEqual({ cleared: true });
+    expect(isAgentsPaused(A)).toBe(false);
+    expect((await request(admin).get(`/api/tethr/${A}/stores/lost`)).body.lost).toEqual([]);
   });
 });
 

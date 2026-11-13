@@ -72,6 +72,10 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // The goals interview now runs in the main chat; fold an older side-chat one in.
   const { foldInterviewsIntoMainChats } = await import("./main-chat.js");
   await foldInterviewsIntoMainChats(db).catch(() => {});
+  // Phase 34: once an hour, the stores and memory files into one archive beside the
+  // database backups, and a copy off the machine when TETHR_BACKUP_COPY_DIR is set.
+  const { startBackups } = await import("./backup.js");
+  startBackups();
   // Start Slack Socket Mode if configured (SLACK_APP_TOKEN) — lets tag/DM reach
   // a local server with no public URL. No-op when the token is unset.
   const { startSlackSocketMode } = await import("./slack.js");
