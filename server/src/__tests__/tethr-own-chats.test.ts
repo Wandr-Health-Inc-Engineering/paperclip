@@ -692,4 +692,40 @@ describePg("own chats on the server", () => {
     // Its own person may retire it.
     await api("alec").post(url(`/memory/notes/${alecs.id}/retire`)).send({}).expect(200);
   });
+
+  // ---- the live team map ---------------------------------------------------------------
+
+  it("shows each person the agents and chats they may open on the team's activity, and an admin the whole team", async () => {
+    const alecsMain = await mainOf("alec");
+    const mine = await say("alec", alecsMain, "Anything for me?");
+    const marks = await say("mark", companyId, "Anything for me?");
+    const inAds = await say("alec", adsThread, "Check the campaign.");
+    const inBooks = await say("mark", booksThread, "Close the month.");
+    type Activity = { nodes: { agents: Array<{ tag: string }>; people: unknown[]; tethr: { running: boolean; context: unknown } }; events: Array<{ runId?: string; threadId?: string; from: string; to: string }>; thread?: { id: string } };
+    const activity = async (who: AppName, query = "") => (await api(who).get(url(`/activity${query}`)).expect(200)).body as Activity;
+    const runsOf = (a: Activity) => new Set(a.events.map((e) => e.runId).filter(Boolean));
+
+    const alecs = await activity("alec");
+    expect(alecs.nodes.agents.map((a) => a.tag)).toEqual([adsTag]);
+    expect(alecs.nodes.people.length).toBeGreaterThan(1);
+    expect(runsOf(alecs)).toContain(mine);
+    expect(runsOf(alecs)).toContain(inAds);
+    expect(runsOf(alecs)).not.toContain(marks);
+    expect(runsOf(alecs)).not.toContain(inBooks);
+    expect(alecs.events.some((e) => e.from === `agent:${booksTag}` || e.to === `agent:${booksTag}`)).toBe(false);
+    // Nothing from a chat that is closed to him: another person's own chat, another person's agent.
+    const closed = [companyId, await mainOf("bea"), booksThread];
+    expect(alecs.events.filter((e) => e.threadId && closed.includes(e.threadId))).toEqual([]);
+    // A chat's own figures only for a chat they may open.
+    expect((await activity("alec", `?thread=${alecsMain}`)).thread?.id).toBe(alecsMain);
+    expect((await activity("alec", `?thread=${companyId}`)).thread).toBeUndefined();
+    // Bea has no agents: none on her map, and nothing from anyone else's chats.
+    const beas = await activity("bea");
+    expect(beas.nodes.agents).toEqual([]);
+    expect([mine, marks, inAds, inBooks].filter((id) => runsOf(beas).has(id))).toEqual([]);
+    // An admin sees the whole team.
+    const all = await activity("mark");
+    expect(all.nodes.agents.map((a) => a.tag).sort()).toEqual([adsTag, booksTag].sort());
+    expect([mine, marks, inAds, inBooks].filter((id) => !runsOf(all).has(id))).toEqual([]);
+  });
 });

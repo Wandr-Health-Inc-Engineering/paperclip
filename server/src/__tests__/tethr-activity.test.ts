@@ -527,8 +527,10 @@ describePg("live map: the team's activity", () => {
     expect(sinceTask.events.some((e) => e.id === `turn.started:${mainTurn.id}`)).toBe(false);
     expect(sinceTask.events.some((e) => e.id === `turn.started:${taskTurn.id}`)).toBe(true);
     expect((await teamActivity(db, companyId, { limit: 10_000 })).events.length).toBeLessThanOrEqual(ACTIVITY_LIMITS.maxEvents);
-    // A viewer is accepted; today everyone sees the same.
-    expect((await teamActivity(db, companyId, { viewer: { memberId: dana.id } })).events.length).toBe((await activity()).events.length);
+    // Phase 33: an admin sees the whole team; anyone else the agents and chats they may open.
+    const whole = (await activity()).events.length;
+    expect((await teamActivity(db, companyId, { viewer: { role: "admin", memberId: sam.id } })).events.length).toBe(whole);
+    expect((await teamActivity(db, companyId, { viewer: { role: "member", memberId: dana.id } })).events.length).toBeLessThan(whole);
   });
 
   it("is for people only, and checks what it's asked", async () => {
