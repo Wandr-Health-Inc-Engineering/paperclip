@@ -55,6 +55,8 @@ export function tethrTeamRoutes(db: Db): Router {
     const team = teamService(db);
     const caller = await callerOf(req, db, companyId);
     const agents = await team.list(companyId);
+    // Phase 33: which agents' chats the person looking may open (theirs, or all of them for an admin).
+    const openChats = await ownChatsService(db).readable(companyId, caller, agents.map((a) => a.threadId));
     const ids = agents.map((a) => a.agentId);
     const tz = getSetup(companyId).timezone;
     const roster = getRoster(companyId);
@@ -100,6 +102,7 @@ export function tethrTeamRoutes(db: Db): Router {
           icon: a.icon,
           paused: a.paused,
           threadId: a.threadId,
+          chatOpen: openChats.has(a.threadId),
           lead: a.lead,
           leadTag: a.leadTag,
           // The learner (its chat and settings show its studies and pace).

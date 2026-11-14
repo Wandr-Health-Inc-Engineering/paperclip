@@ -61,6 +61,8 @@ import { NeedsYouPill, useNeedsYou } from "./chat/needs-you";
 import { FileThisButton, InboxCard, LessonCard, UrgencyRow } from "./chat/cards";
 import { ApprovalCard, DecidedLine, QuestionCard } from "./chat/decision-cards";
 import { useMe } from "@/components/tethr/useMe";
+import { openAgents } from "@/lib/tethr-own-chats";
+import { SideChatRow } from "./chat/side-chat-row";
 import { ChecklistCard } from "./chat/checklist-card";
 import { useCardsLast } from "./chat/cards-last";
 import { STUDY_CARD_SOURCE, StudyCard } from "./chat/study-card";
@@ -161,7 +163,7 @@ export function TethrChat() {
     setSearchParams(next ? { chat: next } : {});
   };
 
-  const { data: runs, isLoading } = useQuery({
+  const { data: runs, isLoading, error: runsError } = useQuery({
     queryKey: tethrKeys.chatRuns(c, threadId ?? "none"),
     queryFn: () => tethrApi.chatRuns(c, threadId!, limit),
     enabled: !!selectedCompanyId && !!threadId,
@@ -254,6 +256,12 @@ export function TethrChat() {
       openChat(null);
       queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(c, res.threadId) });
     },
+  });
+
+  // Phase 33: a side chat is its owner's alone until they share it with the team.
+  const shareChat = useMutation({
+    mutationFn: ({ id, shared }: { id: string; shared: boolean }) => tethrApi.shareChat(c, id, shared),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: tethrKeys.chats(c) }),
   });
 
   const removeChat = useMutation({
@@ -434,7 +442,7 @@ export function TethrChat() {
       <SideChats
         isMain={isMain}
         sideChats={chats?.sideChats ?? []}
-        team={team?.agents ?? []}
+        team={openAgents(team?.agents)}
         companyId={c}
         proposing={proposeTeam.isPending}
         onProposeTeam={() => proposeTeam.mutate()}
@@ -443,6 +451,7 @@ export function TethrChat() {
         onOpenSide={(id) => openChat(id)}
         onNewSide={() => openChat("new")}
         onRemoveSide={(id) => removeChat.mutate(id)}
+        onShareSide={(id, shared) => shareChat.mutate({ id, shared })}
       />
 
       {/* Who you're talking to: the middle column on phones, centred over the conversation on wider screens. */}
@@ -523,6 +532,8 @@ export function TethrChat() {
               </button>
             ) : null}
             {isLoading ? <p className="text-center font-mono text-[11px] tethr-text-3">Loading…</p> : null}
+            {/* Phase 33: a chat that isn't yours (a link to someone else's, or no place on the team yet). */}
+            {runsError && !runs ? <ChatClosed message={runsError instanceof Error ? runsError.message : null} /> : null}
             {groupReports(visibleRuns).map((segment) =>
               segment.kind === "reports" ? (
                 <TeamUpdates
@@ -559,6 +570,7 @@ export function TethrChat() {
       <Composer
         key={threadId ?? "draft"}
         companyId={c}
+        threadId={threadId}
         placeholder={
           isDraft
             ? "What's this side chat about?"
@@ -636,6 +648,7 @@ function SideChats({
   onOpenSide,
   onNewSide,
   onRemoveSide,
+  onShareSide,
 }: {
   isMain: boolean;
   sideChats: TethrSideChat[];
@@ -648,6 +661,7 @@ function SideChats({
   onOpenSide: (threadId: string) => void;
   onNewSide: () => void;
   onRemoveSide: (threadId: string) => void;
+  onShareSide: (threadId: string, shared: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -757,32 +771,14 @@ function SideChats({
           </button>
         </div>
         {sideChats.map((s) => (
-          <div
+          <SideChatRow
             key={s.threadId}
-            className={cn(
-              "group flex items-center rounded-[10px] transition-colors",
-              s.threadId === activeThreadId ? "bg-[var(--tethr-select-blur)]" : "hover:bg-[var(--tethr-select-blur)]",
-            )}
-          >
-            <button
-              type="button"
-              onClick={() => pick(() => onOpenSide(s.threadId))}
-              title={s.title}
-              className="min-w-0 flex-1 px-2 py-1.5 text-left"
-            >
-              <span className="block truncate text-[13px]">{s.title}</span>
-              <span className="block text-[11px] tethr-text-3">{formatRelative(s.lastAt)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onRemoveSide(s.threadId)}
-              title="Remove from the list (its history stays in Activity)"
-              aria-label={`Remove ${s.title}`}
-              className="tethr-touch-sized mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-full tethr-text-3 opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:h-9 pointer-coarse:w-9 pointer-coarse:opacity-100"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
+            chat={s}
+            active={s.threadId === activeThreadId}
+            onOpen={() => pick(() => onOpenSide(s.threadId))}
+            onShare={(shared) => onShareSide(s.threadId, shared)}
+            onRemove={() => onRemoveSide(s.threadId)}
+          />
         ))}
         {!sideChats.length ? (
           <p className="px-2 py-1 text-[12px] leading-snug tethr-text-3">
@@ -795,6 +791,22 @@ function SideChats({
 }
 
 // ---- messages --------------------------------------------------------------------
+
+/** In place of a conversation the person looking may not open: why, and where its cards are. */
+function ChatClosed({ message }: { message: string | null }) {
+  return (
+    <div className="tethr-empty mx-auto max-w-[46ch] space-y-2 px-6 py-8 text-center">
+      <p className="text-[13.5px]">{message || "This chat isn't yours to open."}</p>
+      <p className="text-[12.5px] text-muted-foreground">
+        Anything it asked of you is in{" "}
+        <Link to="/queue" className="underline underline-offset-2">
+          Needs you
+        </Link>
+        .
+      </p>
+    </div>
+  );
+}
 
 function ChatEmpty({ isDraft, agent, onPick }: { isDraft: boolean; agent?: TethrTeamAgent; onPick: (text: string) => void }) {
   if (agent) {
@@ -1356,6 +1368,7 @@ function Composer({
   busy,
   error,
   onSend,
+  threadId,
 }: {
   companyId: string;
   placeholder: string;
@@ -1365,6 +1378,8 @@ function Composer({
   busy: boolean;
   error: string | null;
   onSend: (text: string, attachments: TethrChatAttachment[]) => void;
+  /** The chat a file is attached for (none yet for a side chat being started). */
+  threadId?: string | null;
 }) {
   const [text, setText] = useState("");
   const [drafts, setDrafts] = useState<DraftFile[]>([]);
@@ -1395,7 +1410,7 @@ function Composer({
       const upload = f.name ? f : new File([f], "pasted-image.png", { type: f.type });
       setDrafts((d) => [...d, { id, name: upload.name, size: f.size, status: "uploading" }]);
       tethrApi
-        .uploadChatAttachment(companyId, upload)
+        .uploadChatAttachment(companyId, upload, threadId)
         .then((file) => setDrafts((d) => d.map((x) => (x.id === id ? { ...x, status: "ready", name: file.name, file } : x))))
         .catch((e) =>
           setDrafts((d) =>
