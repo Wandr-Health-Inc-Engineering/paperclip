@@ -236,7 +236,7 @@ The specialists were barely used (in the last 100 requests @tethr handled 35, ea
 - `server/src/tethr/**` — the whole L2 engine: `routing.ts`, `worker.ts`, `gating.ts`, `drive.ts`, `org.ts`, `memory.ts`, `notify.ts`, `digest.ts`, `state.ts`, `export.ts`, `adapter.ts`, `index.ts`, plus `llm/` (mock ↔ claude), `tools/` (allowlisted registry), `seed/` (`wandr-growth.ts`).
 - `server/src/routes/tethr.ts` — the Tethr REST surface. (`routes/health.ts` = the existing `/health` + `/api/health` health endpoints — reuse, don't add another.)
 - `ui/src/pages/tethr/**` + `ui/src/components/tethr/**` — the 10 pages.
-- `packages/db/src/schema/tethr_*.ts` — 8 tables (`tethr_divisions`, `tethr_agent_profiles`, `tethr_subagents`, `tethr_route_runs`, `tethr_outputs`, `tethr_drive*`, `tethr_memories`, `tethr_notifications`; later `tethr_goal_metrics`, `tethr_members`, `tethr_ideas`, `tethr_decisions`, `tethr_inbox_items`, `tethr_lessons`, `tethr_memory_notes`, `tethr_changes`). Migrations through **0100**.
+- `packages/db/src/schema/tethr_*.ts` — 8 tables (`tethr_divisions`, `tethr_agent_profiles`, `tethr_subagents`, `tethr_route_runs`, `tethr_outputs`, `tethr_drive*`, `tethr_memories`, `tethr_notifications`; later `tethr_goal_metrics`, `tethr_members`, `tethr_ideas`, `tethr_decisions`, `tethr_inbox_items`, `tethr_lessons`, `tethr_memory_notes`, `tethr_changes`, `tethr_notification_reads`). Migrations through **0107** (0105 and 0106 unused).
 
 ## Merge-safe rule (non-negotiable)
 
@@ -2436,14 +2436,138 @@ before: the implicit user is the admin.**
   the request; a new route that changes state asks `requireRight`; a new card kind is classified in
   `cardDeciders` (unknown kinds fall to "the agent's person or whoever asked", so a kind that changes the team
   or spends must be added to `ADMIN_CARD_KINDS`).
-- **Not in this phase** (Phase 33): chats are still company-wide, connectors are still the company's, and the
-  chat's own tools act for whoever is speaking (a member can ask tethr to save a goal or remove a note).
+- **Not in this phase** (built in Phase 33, next section: own chats, connections with an owner): the
+  chat's own tools still act for whoever is speaking (a member can ask tethr to save a goal or remove a note).
 - Tests: `tethr-identity.test.ts` (33: the rights map as a table, `fromLine`, both modes, email linking, the
   admin seat, every guarded group as admin / member / viewer / not on the team / agent, people and roles,
   Integrations and the pause switch, agent settings, cards and budgets, questions and checklists, who is
   speaking in the app and from Slack, Slack linking, Slack approvals and pause, queued messages); UI
   `lib/tethr-rights.test.ts`, `chat/decision-cards.test.tsx` (+5), `lib/tethr-cards.test.ts`,
   `team/unplaced-sign-ins.test.ts`.
+
+## Your own chat, and connections with an owner (phase 33, 2026-11-13)
+
+Every chat used to be the whole company's (one main chat, side chats with no owner, any chat readable by its
+id), notifications had one read state, Needs you was everyone's list, and every connector was whatever one
+person's Claude account had connected. Now each person has their own space and reaches only the connections
+they or the company own. Plan: `tasks/enhancement-2026-11-12.md` (Findings 3 and 4, Phase 33); DECISIONS
+33.1-33.18. Migration **0107** (`tethr_notifications.recipient_member_id` + `for_admins`,
+`tethr_notification_reads`, `tethr_memory_notes.member_id`; hand-written, no drizzle snapshot). No core file
+changed. **A single-user install behaves as before: the same chats with their history, the same
+notifications, the same connections.** Nothing was run against a real Claude account, Slack or Stripe.
+- **Whose chat it is** (`server/src/tethr/own-chats.ts`; `chatAccess(world, who, threadId)` is pure and is the
+  only thing that decides):
+  - **Main chats.** The first admin keeps the company's original chat (thread id = company id) with its
+    history; everyone else's is `stableThreadId("member:<id>", companyId)` (`mainThreadOf`). Only its person
+    opens it: **an admin gets no key to another person's own chat.** A used main chat is recorded
+    (`chats.ts mains`) so it stays its person's.
+  - **Side chats** record who opened them (`SideChat.ownerMemberId`) and are theirs alone unless they share
+    them (`shared`): then the team reads and writes, and only the owner starts over, removes, shares or picks
+    the model. One from before owners (no owner) is the first admin's. A removed one keeps whose it was
+    (`removedChats`), and a thread with no record is its first sender's, else the first admin's.
+  - **An agent's chat**: the person it answers to, and admins. **tethr's own chats** (Operations, Ideas):
+    admins.
+  - An admin with no row on the team stands in for the first admin (a single-user install before setup; the
+    sign-in that runs the instance). A sign-in with no place on the team has no chat (`mainThreadId: null`).
+- **Every chat route asks** (`routes/tethr-chat-access.ts requireChat(res, companyId, caller, threadId, "read"
+  | "write" | "manage")`, plain refusals from `chatRefusal`): listing (`GET /chats` is the caller's own main
+  chat and the side chats they may open), reading turns, sending, attaching (`?thread=`), stopping, starting
+  over, removing, sharing (`PUT /chats/:threadId/share`), the chat's model, dismissing a card, retry and
+  resend, `POST /route`, and `GET /route-runs` (+ `/:id`: 404 for a chat that isn't theirs). An agent's key
+  reads no chat. **A waiting message is changed only by its sender** (`rights.ts canChangeMessage`;
+  `canRunAgain` keeps the limit card's retry for an admin).
+- **Where company things land.** `chats.mainThreadId(companyId)` is still the first admin's chat: ideas,
+  check-ins, the daily review, lessons, the Inbox and the goals interview stay there. An agent's report, its
+  joined card and its note go to the main chat of the person it answers to (`team-report.ts personsMainChat`;
+  the first admin's when nobody is named); check-ins cover only the reports that landed in the first admin's
+  chat. "Suggest agents" and explore run in the asker's own chat.
+- **Cards** follow phase 31's rights, not the chat. `card-visibility.ts` decides who sees one: an admin all,
+  anyone else the ones they may decide or whose chat they may open, plus work that came from no chat
+  (`GET /outputs`, `/outputs/:id`, the agent page). A turn tethr starts in a person's own chat is put to that
+  chat's owner (`card-rights.ts putTo`).
+- **Past conversations** (`hermes/recall-scope.ts`): a person's own chats are indexed under
+  `tethr-person-<id>` (`indexer.ts personSource`); the first admin's and tethr's own stay under `tethr`.
+  `recall` and the Memory page's search read only the sources of chats the person may open; a team of one
+  reads everything, as before.
+- **Notifications** (`notify.ts`): `send({ ..., to })` with **`to: { memberId?, admins? }`** (`NotifyTo`).
+  Nothing said = everyone; **`to: { admins: true }` = the admins only**; a notification whose link is
+  `/queue/<id>` goes by itself to whoever may decide that card and the admins. `list(companyId, viewer)`,
+  `markRead`, `markAllRead` take a `BellViewer` and each person has their own read state
+  (`tethr_notification_reads`); the row's `read_at` is the one user's on an install that named nobody. An
+  agent's key reads only what is for everyone. Senders that say: reports (the agent's person), questions (who
+  it is put to + admins), ideas (the first admin), limits, a lost store and an unknown Slack sender (admins).
+- **Needs you** (`GET /needs-you`, people only): the caller's own list; `?scope=everyone` for an admin.
+  `count` is always what is theirs, `total` everything. Each card and question carries `yours` beside phase
+  31's `decide` (`rights.ts isYours`: a member's is what they may decide; an admin's is what is put to them
+  by name or to the admins as a group). A chat the viewer can't open is named by whose it is, never its title.
+- **People notes that are personal** (`memory/notes.ts`, `tethr_memory_notes.member_id`): such a note is
+  never in the always-loaded set (`curate` leaves it out, `pin` refuses), is found by nobody else
+  (`NoteView`: the default sees shared notes only; `search`, `list`, `find`, `counts` take a view), and comes
+  with its person's own turns in tethr's chats as "About the person writing" (`personalFor`, runner). The
+  `memory` tool takes `personal: true` (target people, in a person's own turn). Memory page: listed to them
+  and admins (`about`), edited or retired by them or an admin, and an admin's "is about" control
+  (`PATCH /memory/notes/:id { aboutMemberId }`, `setMember`). Existing notes are never moved by tethr.
+- **Connections have an owner** (`server/src/tethr/connections/`):
+  - `labels.ts` is the one mapping of a label to its servers (`labelOfServer`, `serversOfLabel`,
+    `providerOfServer`: `tethr` | `company` | `login`); `policy.ts parseMcpTool`, `denyRulesFor`,
+    `agentDenyRules` and discovery all use it.
+  - tethr's own tools and company entries are the company's. Every other connector comes from the login the
+    turn runs on, so it is that login's person's (`logins.ts loginOwner`; this Mac's login is the first
+    admin's). Seen per login (`loans.ts noteSeenOnLogin`, store `tethr-connection-owners.json`, in the reset
+    list).
+  - **The gate checks the person** (`owners.ts connectionRefusal`, called by the hook handler and the tools
+    endpoint; the hook token carries `job` and `brain`): a personal connection runs only in a turn that is
+    its owner's (their message, or a turn tethr started in their own chat; tethr's own chats count as the
+    first admin's) on its owner's login. Else: "Gmail here is Alec's; only Alec's own chats can use it." A
+    check that fails denies. **A team of one is never refused.**
+  - **Loans**: an agent uses a personal connection only when that login's person lent it by name
+    (`PUT /tethr/:c/connections/:label/loans { agentTag, lent, loginId? }`, the owner only; `loans.ts
+    setLoan`). The person who makes an agent, approves its card or changes its tools lends their own among
+    them (`owners.ts lendOnGrant`, from `team.ts`). An agent borrows from one login and runs there
+    (`brains.ts companyBrain`, "stays on <login>"). Loans show in `GET /team/:tag/settings` (`loans`), on
+    Integrations and in the change feed (not on a team of one).
+  - **Implied loans**: at boot, once per company (`healImpliedLoans`), an install with one admin records the
+    Mac login's connectors its existing agents already use. Nothing is lent to an agent made later.
+  - A card that would act through a person's connection carries `meta.connectionOwnerMemberId`, and that
+    person may decide it when it is tethr's own card.
+- **Company connections** (`connections/company.ts`): remote MCP servers tethr adds to a turn's MCP config
+  itself, each on only while its key is set. One entry: Stripe (`company_stripe`, `https://mcp.stripe.com`,
+  bearer `STRIPE_AGENT_KEY`, label "Stripe"). The key is only in the per-turn MCP config (mode 0600, removed
+  after the turn; `tools-bridge.ts buildTurnMcpConfig`), never in the model's environment (`STRIPE_` is
+  blanked) or prompt. Not for a sealed room or a private turn, not for an agent without the label, not when
+  the label is Off. It gets the label's mode and rules, plus its own tool names (`policy.ts
+  COMPANY_SERVER_RULES`: looking up reads, a change follows Spending). **Company work is denied a person's
+  connector of that label** (a deny rule and the gate). With the key unset nothing changes.
+- **Slack** (`slack-chat.ts`): a DM is the sender's own main chat; a channel thread is a side chat owned by
+  whoever mentioned tethr, and someone else in the same thread gets their own. "approve" / "reject" decide
+  the newest card of the sender's own chat that they may decide.
+- **The live map** (`activity/feed.ts seenBy`): an admin sees the whole team; anyone else their own agents and
+  what happened in chats they may open (`GET /activity` passes the caller; `GET /team` adds `chatOpen`).
+- **UI:** the drawer lists your chats (`chat/side-chat-row.tsx`: whose it is, a share toggle, remove) and only
+  the agents whose chats you may open; a chat that isn't yours says so and points to Needs you. Needs you has
+  Yours / Everyone for admins. Integrations: "whose connections" (`settings/ConnectionsCard.tsx`: Company,
+  Yours with **Lend to**, and for admins what each person has connected, by name only), and the connectors
+  list in those groups. The agent settings sheet shows what was lent to it. The Memory page shows who a note
+  is about (`memory/note-about.tsx`). Wording `lib/tethr-own-chats.ts`.
+- **Keep true:** a new chat route asks `requireChat`; a new card kind made in a chat needs no extra work to
+  stay private (`card-visibility.ts` goes by `meta.threadId` or its run), but a route that returns card text
+  must pass it through `visibleTo`; a new notification says who it is for; a new tethr-server tool is the
+  company's, a new company entry goes in `COMPANY_ENTRIES` with its key's name matching `isSecretName`;
+  never give a personal note to a turn that isn't its person's.
+- **Not built:** a member setting the mode of their own connections (modes stay per label, an admin's);
+  private uploads (a file follows its chat at the upload route, but lands in the shared folder every
+  member's Drive shows); Sage's digest still reads people's messages from every chat (masked, as before);
+  the first admin's old turns stay searchable only by the first admin.
+- Tests: `tethr-own-chats.test.ts` (18: the access table; own main chats and the first admin's history;
+  every chat route refused by id, admins included; sharing; agents' and tethr's own chats; reports and joined
+  cards; notifications' recipients and read state; Needs you and card visibility; personal notes; the
+  activity filter; Slack), `tethr-connection-owners.test.ts` (9: the label mapping; the Stripe entry's config
+  and key; a team of one; the right person on the right login; loans and the implied loan; per-login
+  discovery; the connection owner's card; company work kept off a person's Stripe). UI:
+  `lib/tethr-own-chats.test.ts` (4), `chat/side-chat-row.test.tsx` (4), `settings/ConnectionsCard.test.tsx`
+  (4), `memory/note-about.test.ts` (1). Older suites changed with it: `tethr-identity` (members now write in
+  their own chats; a waiting message is its sender's alone; Needs you is the caller's own), `tethr-brains`
+  (one chat made its owner's), `tethr-activity` (the viewer filter, and the loan in the feed).
 
 ## Six UI notes: cards that fold, agents that say when they run, level-ups, a lighter sidebar (2026-11-10)
 
