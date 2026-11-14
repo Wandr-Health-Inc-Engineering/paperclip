@@ -728,4 +728,69 @@ describePg("own chats on the server", () => {
     expect(all.nodes.agents.map((a) => a.tag).sort()).toEqual([adsTag, booksTag].sort());
     expect([mine, marks, inAds, inBooks].filter((id) => !runsOf(all).has(id))).toEqual([]);
   });
+
+  // ---- Slack ---------------------------------------------------------------------------
+
+  it("lands a Slack DM in the sender's own chat, and a channel thread in a side chat of theirs", async () => {
+    const { routeInboundKickoff } = await import("../tethr/slack.ts");
+    const { setSlackChatPosterForTests } = await import("../tethr/slack-chat.ts");
+    const posts: Array<{ channel?: string; threadTs?: string; text: string }> = [];
+    setSlackChatPosterForTests(async (p) => {
+      posts.push(p);
+      return { ok: true };
+    });
+    await db.update(tethrMembers).set({ slackUserId: "UALEC0001" }).where(eq(tethrMembers.id, alec.id));
+    await db.update(tethrMembers).set({ slackUserId: "UBEA00001" }).where(eq(tethrMembers.id, bea.id));
+    await db.update(tethrMembers).set({ slackUserId: "UMARK0001" }).where(eq(tethrMembers.id, mark.id));
+    try {
+      // A DM is the sender's own main chat, the same one as in the app.
+      const dm = await routeInboundKickoff(db, { requestText: "What is on today?", channel: "D-ALEC", threadTs: "1.1", isDM: true, userId: "UALEC0001" });
+      expect(dm?.threadId).toBe(await mainOf("alec"));
+      expect(await settle(dm!.routeRunId)).toMatchObject({ requestedByMemberId: alec.id });
+      const marksDm = await routeInboundKickoff(db, { requestText: "And for me?", channel: "D-MARK", threadTs: "1.2", isDM: true, userId: "UMARK0001" });
+      expect(marksDm?.threadId).toBe(companyId);
+      await settle(marksDm!.routeRunId);
+
+      // A channel thread: a side chat owned by whoever mentioned tethr, and theirs alone.
+      const first = await routeInboundKickoff(db, { requestText: "Draft the partner FAQ", channel: "C-TEAM", threadTs: "9.1", userId: "UALEC0001" });
+      await settle(first!.routeRunId);
+      expect(chats.listSideChats(companyId).find((c) => c.threadId === first!.threadId)).toMatchObject({ title: "Slack: Draft the partner FAQ", ownerMemberId: alec.id });
+      const again = await routeInboundKickoff(db, { requestText: "Add a pricing question", channel: "C-TEAM", threadTs: "9.1", userId: "UALEC0001" });
+      expect(again!.threadId).toBe(first!.threadId);
+      await settle(again!.routeRunId);
+      // Someone else in the same Slack thread gets a side chat of their own: nobody writes in another person's chat.
+      const other = await routeInboundKickoff(db, { requestText: "And a returns question", channel: "C-TEAM", threadTs: "9.1", userId: "UBEA00001" });
+      await settle(other!.routeRunId);
+      expect(other!.threadId).not.toBe(first!.threadId);
+      expect(chats.listSideChats(companyId).find((c) => c.threadId === other!.threadId)).toMatchObject({ ownerMemberId: bea.id });
+      await api("bea").get(url(`/chats/${first!.threadId}/runs`)).expect(403);
+      await api("alec").get(url(`/chats/${first!.threadId}/runs`)).expect(200);
+
+      // Approving from Slack decides a card of the sender's own chat that they may decide, and no other.
+      const alecsMain = await mainOf("alec");
+      const [turn] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "send it", invocationSource: "chat", threadId: alecsMain, status: "done", hops: [], requestedByMemberId: alec.id }).returning();
+      const mineToDecide = await gatingService(db).createOutput({
+        companyId,
+        agentId: tethrAgentId,
+        agentTag: "@tethr",
+        kind: "external_action",
+        title: "Send the supplier note",
+        body: "What it would send.",
+        sensitivity: "external",
+        routeRunId: turn!.id,
+        meta: { threadId: alecsMain, toolName: "mcp__claude_ai_Gmail__send_message", toolInput: {}, connectionOwnerMemberId: alec.id },
+      });
+      expect(await routeInboundKickoff(db, { requestText: "reject", channel: "D-ALEC", threadTs: "1.3", isDM: true, userId: "UALEC0001" })).toBeNull();
+      expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, mineToDecide.id)))[0]).toMatchObject({ status: "rejected", meta: { decidedBy: { memberId: alec.id } } });
+      // Bea's DM is her own chat: "reject" there finds no card of Alec's, so it is only a message.
+      const stillOpen = await card(adsAgentId, adsTag, adsThread);
+      const beasWord = await routeInboundKickoff(db, { requestText: "reject", channel: "D-BEA", threadTs: "1.4", isDM: true, userId: "UBEA00001" });
+      expect(beasWord?.threadId).toBe(await mainOf("bea"));
+      await settle(beasWord!.routeRunId);
+      expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, stillOpen.id)))[0]!.status).toBe("gated");
+      await api("mark").post(url(`/outputs/${stillOpen.id}/decide`)).send({ decision: "reject" }).expect(200);
+    } finally {
+      setSlackChatPosterForTests(null);
+    }
+  });
 });
