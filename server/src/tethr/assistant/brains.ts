@@ -30,6 +30,7 @@ import {
   brainKey,
   brainLabel,
   brainSettings,
+  brainsWereSetUp,
   COMPANY_KEY_LABEL,
   companyKey,
   getLogin,
@@ -39,6 +40,7 @@ import {
   loginsStore,
   MAC_BRAIN,
   MAC_LOGIN_ID,
+  markBrainsSetUp,
   markSignedOut,
   sameBrain,
   signInCommand,
@@ -111,6 +113,10 @@ export interface BrainWorld {
   monthEnds: string;
   /** Phase 33: the login an agent borrows a personal connection from (connections/loans.ts), if any. */
   lenderOf?(agentTag: string): string | null;
+  /** Brains were set up here once (the logins store remembers it): removing a login or the key never undoes that. */
+  setUpBefore?: boolean;
+  /** The logins store couldn't be read and nobody has said to carry on: who may use which login isn't known. */
+  loginsLost?: boolean;
 }
 
 export type BrainResolution =
@@ -126,16 +132,27 @@ export type BrainResolution =
   | { ok: false; reason: "none"; message: string };
 
 export const NO_BRAIN_MESSAGE = "tethr has no Claude login or company key you can use. Ask an admin to set up a company key, or link your own Claude login.";
+/** A person's message in a chat whose work runs on the company key, while people's messages may not use it. */
+export const KEY_NOT_FOR_PEOPLE_MESSAGE = "This chat's work runs on the company key, and people's messages may not use it. Ask an admin to allow chats on the company key in Integrations.";
+/** The logins store couldn't be read: tethr won't guess whose Claude login a message may use. */
+export const LOGINS_LOST_MESSAGE = "tethr can't read which Claude logins people may use right now (its logins file couldn't be read), so it won't guess. An admin can check it on the Integrations page and say to carry on.";
 
 const knownLogin = (world: BrainWorld, brain: Brain) => brain.kind === "company_key" || world.logins.some((l) => l.id === brain.loginId);
 
-/**
- * Has anyone set tethr up for more than one brain: a company key, an added
- * login, or this Mac's login named as one person's? Until then everyone's chat
- * runs on this Mac's login, exactly as before.
- */
-export function brainsSetUp(world: Pick<BrainWorld, "logins" | "keySet">): boolean {
+/** Is a brain set up right now: a company key, an added login, or this Mac's login named as one person's? */
+export function brainsSetUpNow(world: Pick<BrainWorld, "logins" | "keySet">): boolean {
   return world.keySet || world.logins.some((l) => l.id !== MAC_LOGIN_ID || l.memberId !== null);
+}
+
+/**
+ * Has anyone ever set tethr up for more than one brain? Until then everyone's
+ * chat runs on this Mac's login, exactly as before (32.2). Once it has, this
+ * Mac's login is its owner's alone (the first admin's when nobody is named):
+ * a member unlinking their own login, or the key being removed, never puts
+ * other people's chats back on it.
+ */
+export function brainsSetUp(world: Pick<BrainWorld, "logins" | "keySet" | "setUpBefore">): boolean {
+  return !!world.setUpBefore || brainsSetUpNow(world);
 }
 
 /** The brains a person's own chat may run on, in the order they are tried. */
@@ -188,6 +205,7 @@ const ownChatOfAPerson = (turn: BrainTurn) => turn.job === "chat" && turn.person
 
 /** Which brain a turn runs on, or why it can't run now. Pure. */
 export function resolveBrain(turn: BrainTurn, world: BrainWorld): BrainResolution {
+  if (turn.personTurn && world.loginsLost) return { ok: false, reason: "none", message: LOGINS_LOST_MESSAGE };
   if (ownChatOfAPerson(turn)) {
     const candidates = personBrains(world, turn.senderMemberId);
     if (!candidates.length) return { ok: false, reason: "none", message: NO_BRAIN_MESSAGE };
@@ -207,7 +225,14 @@ export function resolveBrain(turn: BrainTurn, world: BrainWorld): BrainResolutio
   const fromSession = turn.job === "chat" && turn.sessionBrain && knownLogin(world, turn.sessionBrain) && (turn.sessionBrain.kind !== "company_key" || world.keySet) ? turn.sessionBrain : null;
   const { brain, staysOn } = fromSession ? { brain: fromSession, staysOn: null } : companyBrain(world, turn.job === "chat" ? "scheduled" : turn.job, turn.agent);
   const hold = world.holdOf(brain);
-  return hold ? { ok: false, reason: "held", brain, hold, personal: false } : { ok: true, brain, passedOver: null, staysOn };
+  if (hold) return { ok: false, reason: "held", brain, hold, personal: false };
+  // A person's message that lands on the company key (one in an agent's chat whose work
+  // runs there) follows the rules of their own chats: allowed on the key, within their share.
+  if (turn.personTurn && brain.kind === "company_key") {
+    if (!world.settings.keyForChats) return { ok: false, reason: "none", message: KEY_NOT_FOR_PEOPLE_MESSAGE };
+    if (world.overPersonCap) return { ok: false, reason: "held", brain, hold: personCapHold(world), personal: true };
+  }
+  return { ok: true, brain, passedOver: null, staysOn };
 }
 
 /** A stand-in hold for a person whose month's share of the company key is used: it ends with the month. */
@@ -217,7 +242,7 @@ function personCapHold(world: BrainWorld): Hold {
 
 // ---- the company key's spend --------------------------------------------------------
 
-/** What turns on the company key cost since `since`, in dollars (one person's chats when `memberId` is given). */
+/** What turns on the company key cost since `since`, in dollars (one person's messages when `memberId` is given, in any chat). */
 export async function keySpendUsd(db: Db, companyId: string, since: Date, memberId?: string | null): Promise<number> {
   const [row] = await db
     .select({ usd: sql<string>`coalesce(sum((${tethrRouteRuns.runMeta}->>'billedUsd')::numeric), 0)` })
@@ -227,7 +252,7 @@ export async function keySpendUsd(db: Db, companyId: string, since: Date, member
         eq(tethrRouteRuns.companyId, companyId),
         gte(tethrRouteRuns.createdAt, since),
         sql`${tethrRouteRuns.runMeta}->'brain'->>'kind' = 'company_key'`,
-        ...(memberId ? [eq(tethrRouteRuns.requestedByMemberId, memberId), sql`${tethrRouteRuns.runMeta}->>'job' = 'chat'`] : []),
+        ...(memberId ? [eq(tethrRouteRuns.requestedByMemberId, memberId)] : []),
       ),
     );
   return Number(row?.usd ?? 0);
@@ -295,15 +320,20 @@ function wholeCents(carryKey: string, usd: number): number {
 async function worldFor(db: Db, companyId: string, model: string, senderMemberId: string | null, now: Date): Promise<BrainWorld> {
   const settings = brainSettings(companyId);
   const keySet = !!companyKey();
+  const logins = listLogins(companyId);
+  // The first time a turn finds a brain set up (the key, say), that is remembered.
+  if (brainsSetUpNow({ logins, keySet }) && !brainsWereSetUp(companyId)) await markBrainsSetUp(companyId, now);
   const timeZone = getSetup(companyId).timezone;
   const month = keySet ? await keyMonth(db, companyId, now) : null;
   const keyHold = month ? keyBudgetHold(month, now) : null;
   const overPersonCap =
     keySet && settings.keyForChats && senderMemberId ? (await keySpendUsd(db, companyId, monthStart(now, timeZone), senderMemberId)) >= settings.personMonthlyCapUsd : false;
   return {
-    logins: listLogins(companyId),
+    logins,
     settings,
     keySet,
+    setUpBefore: brainsWereSetUp(companyId),
+    loginsLost: !!loginsStore.lost(companyId),
     firstAdminId: (await firstAdmin(db, companyId))?.id ?? null,
     lenderOf: (tag) => lenderOf(companyId, tag),
     holdOf: (brain) => (brain.kind === "company_key" && keyHold ? keyHold : holdOn(companyId, brain, model, now)),
@@ -413,7 +443,9 @@ export async function pickTurnBrain(db: Db, input: TurnBrainInput): Promise<Pick
     };
   }
   if (resolved.reason === "none") {
-    return { ok: false, finish: { status: "failed", error: resolved.message, runMeta: { ...base, signIn: { reason: "no_brain" } } } };
+    // Nothing this person may run on draws the sign-in card; the other refusals are a plain sentence.
+    const noBrain = resolved.message === NO_BRAIN_MESSAGE;
+    return { ok: false, finish: { status: "failed", error: resolved.message, runMeta: { ...base, ...(noBrain ? { signIn: { reason: "no_brain" as const } } : {}) } } };
   }
   const timeZone = getSetup(companyId).timezone;
   const label = brainLabel(companyId, resolved.brain);

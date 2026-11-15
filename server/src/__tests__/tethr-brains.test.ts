@@ -16,6 +16,7 @@ import {
   HOLD_PROVIDER,
   keyMonth,
   liftHolds,
+  KEY_NOT_FOR_PEOPLE_MESSAGE,
   NO_BRAIN_MESSAGE,
   personalConnectors,
   personBrains,
@@ -283,8 +284,10 @@ describe("which brain a turn runs on: the rules", () => {
     expect(resolveBrain(work("scheduled"), w)).toMatchObject({ ok: true, brain: { kind: "login", loginId: "t1" } });
     // A kind with no setting stays on this Mac's login.
     expect(resolveBrain(work("quick"), w)).toMatchObject({ ok: true, brain: MAC_BRAIN });
-    // A person writing in an agent's chat is the agent's work.
-    expect(resolveBrain({ ...work("agents", { tag: "@scout", connectors: [] }), personTurn: true, senderMemberId: "bea" }, w)).toMatchObject({ ok: true, brain: KEY_BRAIN });
+    // A person writing in an agent's chat is the agent's work: on the key only where people's messages may use it.
+    const person = { ...work("agents", { tag: "@scout", connectors: [] }), personTurn: true, senderMemberId: "bea" };
+    expect(resolveBrain(person, w)).toEqual({ ok: false, reason: "none", message: KEY_NOT_FOR_PEOPLE_MESSAGE });
+    expect(resolveBrain(person, { ...w, settings: { ...settings, keyForChats: true } })).toMatchObject({ ok: true, brain: KEY_BRAIN });
     // Its brain is out: held, not moved.
     expect(resolveBrain(work("scheduled"), { ...w, holdOf: (b) => (brainKey(b) === "login:t1" ? hold(b) : null) })).toMatchObject({ ok: false, reason: "held", brain: { kind: "login", loginId: "t1" } });
     // The key was removed, or the login forgotten: back to this Mac's login.
@@ -775,7 +778,8 @@ describePg("brains on real turns", () => {
 
   it("bills a turn on the company key for real, so the budgets tethr has bind", async () => {
     process.env.TETHR_COMPANY_API_KEY = COMPANY_KEY;
-    await settings({ runsOn: { scheduled: KEY_BRAIN, agents: KEY_BRAIN } });
+    // People's messages may use the key: the admin writes in an agent's chat whose work runs there.
+    await settings({ runsOn: { scheduled: KEY_BRAIN, agents: KEY_BRAIN }, keyForChats: true });
     const costsOf = async (agentId: string) => (await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.agentId, agentId)))).map((c) => [c.costCents, c.billingType]);
 
     // What Claude said the turn cost.

@@ -9,12 +9,15 @@ import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclip
 import { authUsers, companyMemberships, costEvents, createDb, tethrMembers, tethrNotifications, tethrRouteRuns } from "@paperclipai/db";
 import type { TethrRunMeta } from "@paperclipai/shared";
 import { initTethrAdapter } from "../tethr/adapter.ts";
-import { setLimitSlackPosterForTests } from "../tethr/assistant/brains.ts";
+import { KEY_NOT_FOR_PEOPLE_MESSAGE, LOGINS_LOST_MESSAGE, NO_BRAIN_MESSAGE, setLimitSlackPosterForTests } from "../tethr/assistant/brains.ts";
 import { blankedSecrets, childMayKeep } from "../tethr/assistant/child-env.ts";
 import { activeHolds, holdOn, holdUntil, limitFrom, MAX_HOLD_MS, recordHold } from "../tethr/assistant/limits.ts";
-import { addLogin, getLogin, KEY_BRAIN, MAC_BRAIN, setAuthStatusRunnerForTests, updateBrainSettings, type Brain } from "../tethr/assistant/logins.ts";
+import { addLogin, getLogin, KEY_BRAIN, loginsStore, MAC_BRAIN, removeLogin, setAuthStatusRunnerForTests, updateBrainSettings, type Brain } from "../tethr/assistant/logins.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { stableThreadId } from "../tethr/ids.ts";
+import { clearStoreLoss } from "../tethr/store-file.ts";
+import { validateTeamSpec } from "../tethr/team-spec.ts";
+import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { DAY, HOUR } from "../tethr/time.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
@@ -215,6 +218,11 @@ describePg("security fixes on real turns", () => {
   const bells = async () => (await db.select().from(tethrNotifications).where(eq(tethrNotifications.companyId, companyId))).map((n) => n.title);
   const settings = (patch: Parameters<typeof updateBrainSettings>[1]) => updateBrainSettings(companyId, patch);
   const loginFor = async (who: typeof tethrMembers.$inferSelect, label: string) => (await addLogin(companyId, { label, memberId: who.id })).login;
+  async function newAgent(name: string, connectors: string[]) {
+    const team = teamService(db);
+    const spec = { name, title: "Research", mission: "Looks things up.", instructions: "Look things up carefully and report what you find.", connectors };
+    return team.create(companyId, validateTeamSpec(spec, { takenTags: await team.takenTags(companyId), connectors: teamConnectorLabels(companyId) }), { userId: "u-mark", via: "approval" }, { lead: null });
+  }
 
   beforeAll(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-security-brains-"));
@@ -278,7 +286,7 @@ describePg("security fixes on real turns", () => {
     plan = () => ({});
     // Each test starts with no company key, no added login, no holds, and nothing spent.
     delete process.env.TETHR_COMPANY_API_KEY;
-    fs.rmSync(process.env.TETHR_LOGINS_FILE!, { force: true });
+    for (const name of fs.readdirSync(dir)) if (name.startsWith("logins.json")) fs.rmSync(path.join(dir, name), { force: true });
     await db.update(tethrRouteRuns).set({ runMeta: null }).where(eq(tethrRouteRuns.companyId, companyId));
     await db.delete(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
   });
@@ -358,6 +366,75 @@ describePg("security fixes on real turns", () => {
       } finally {
         for (const name of Object.keys(PLANTED)) delete process.env[name];
       }
+    });
+  });
+
+  describe("B3: this computer's login stays its owner's once brains were set up", () => {
+    it("runs everyone on this computer's login before anything is set up (32.2)", async () => {
+      expect(folderOf((await say(bea, thread("b3-before"), "Hello")).ctx!)).toBeNull();
+      expect((await say(alec, thread("b3-before-alec"), "Hello")).row.status).toBe("done");
+    });
+
+    it("never puts a member back on it when they unlink their own login, or the key goes away", async () => {
+      const alecLogin = await loginFor(alec, "Alec");
+      expect(folderOf((await say(alec, thread("b3-alec"), "On my own login")).ctx!)).toBe(alecLogin.configDir);
+      await removeLogin(companyId, alecLogin.id);
+      // Unlinked: nothing of his own, and this computer's login is the first admin's.
+      for (const who of [alec, bea]) {
+        const refused = await say(who, thread(`b3-after-${who.name}`), "And now?");
+        expect(refused.ran, who.name).toHaveLength(0);
+        expect(refused.row, who.name).toMatchObject({ status: "failed", error: NO_BRAIN_MESSAGE });
+      }
+      // The first admin still runs there.
+      expect(folderOf((await say(mark, thread("b3-mark"), "Still fine?")).ctx!)).toBeNull();
+
+      // The same once a company key was found and then removed.
+      fs.rmSync(process.env.TETHR_LOGINS_FILE!, { force: true });
+      process.env.TETHR_COMPANY_API_KEY = COMPANY_KEY;
+      expect((await say(mark, thread("b3-key"), "With a key")).row.status).toBe("done");
+      delete process.env.TETHR_COMPANY_API_KEY;
+      const afterKey = await say(bea, thread("b3-key-bea"), "Hello?");
+      expect(afterKey.ran).toHaveLength(0);
+      expect(afterKey.row.error).toBe(NO_BRAIN_MESSAGE);
+    });
+
+    it("refuses a person's message plainly while the logins store couldn't be read", async () => {
+      fs.writeFileSync(process.env.TETHR_LOGINS_FILE!, "{ not json");
+      const refused = await say(mark, thread("b3-lost"), "Anyone there?");
+      expect(refused.ran).toHaveLength(0);
+      expect(refused.row).toMatchObject({ status: "failed", error: LOGINS_LOST_MESSAGE });
+      expect(refused.meta).not.toHaveProperty("signIn");
+      // An admin looked and said to carry on.
+      expect(clearStoreLoss(loginsStore.ref, companyId)).toBe(true);
+      expect((await say(mark, thread("b3-lost"), "And now?")).row.status).toBe("done");
+    });
+  });
+
+  describe("B4: a person's message on the company key follows the chat rules in an agent's chat too", () => {
+    it("refuses it when people's messages may not use the key, and counts it toward their share", async () => {
+      process.env.TETHR_COMPANY_API_KEY = COMPANY_KEY;
+      await settings({ runsOn: { agents: KEY_BRAIN } });
+      const scout = await newAgent("Key Helper", ["Tethr tools"]);
+      // Agents' own work runs on the key; Alec's message there may not.
+      const refused = await say(alec, scout.threadId, "Look this up");
+      expect(refused.ran).toHaveLength(0);
+      expect(refused.row).toMatchObject({ status: "failed", error: KEY_NOT_FOR_PEOPLE_MESSAGE });
+
+      // Allowed, with a $1 share: his own chat and the agent's chat add up.
+      await settings({ keyForChats: true, personMonthlyCapUsd: 1 });
+      plan = () => ({ costUsd: 0.7 });
+      const own = await say(alec, thread("b4-own"), "One");
+      expect(onKey(own.ctx!)).toBe(true);
+      const inAgentChat = await say(alec, scout.threadId, "Two");
+      expect(onKey(inAgentChat.ctx!)).toBe(true);
+      const capped = await say(alec, scout.threadId, "Three");
+      expect(capped.ran).toHaveLength(0);
+      expect(capped.meta!.limit).toMatchObject({ kind: "key_budget", personal: true });
+      // The agent's own work isn't a person's: it still runs.
+      plan = () => ({});
+      const work = await turn(() => runner.send({ companyId, threadId: scout.threadId, text: "Scheduled check", kind: "system" }));
+      expect(work.row.status).toBe("done");
+      expect(onKey(work.ctx!)).toBe(true);
     });
   });
 });
