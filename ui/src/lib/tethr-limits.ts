@@ -30,21 +30,27 @@ export function limitWhat(limit: Pick<TethrRunLimit, "kind" | "model">): string 
   return limit.kind === "weekly" ? "its weekly limit" : "its session limit";
 }
 
-/** The card's first line. */
-export function limitHeading(limit: TethrRunLimit): string {
+/** The card's first line: "Alec is out of usage until 3:45 pm", and once that time has passed, that it should have room again. */
+export function limitHeading(limit: TethrRunLimit, now: Date = new Date()): string {
+  const back = untilWords(limit.until, now);
+  if (!stillOut(limit.until, now)) return limit.personal ? "Your share of the company key has started over" : `${limit.brain} should have room again`;
   if (limit.personal) return "Your share of the company key is used for this month";
-  if (limit.kind === "model") return `${limit.brain} is out of ${tethrModelLabel(limit.model ?? "that model")} for the week`;
-  return `${limit.brain} is out of usage`;
+  if (limit.kind === "model") return `${limit.brain} is out of ${tethrModelLabel(limit.model ?? "that model")} until ${back}`;
+  return `${limit.brain} is out of usage until ${back}`;
 }
 
-/** What ran out and until when, in a sentence or two. */
+/** What ran out, in a sentence or two (the heading says until when). */
 export function limitBody(limit: TethrRunLimit, now: Date = new Date()): string {
   const back = untilWords(limit.until, now);
-  if (!stillOut(limit.until, now)) return `It reached ${limitWhat(limit)}. That has reset now, so this can run again.`;
+  const at = `${sameDayWords(limit.until, now)}${back}`;
+  if (!stillOut(limit.until, now)) {
+    if (limit.personal) return `It started over ${at}. Send your message again.`;
+    return limit.runsWhenFree ? `It reached ${limitWhat(limit)}, which reset ${at}. This runs by itself once there is room.` : `It reached ${limitWhat(limit)}, which reset ${at}. Try now to send your message.`;
+  }
   if (limit.personal) return `It starts over ${back}. An admin can raise your share in Integrations.`;
-  if (limit.kind === "model") return `It reached ${limitWhat(limit)}, until ${back}. Other models still run on it.`;
-  if (limit.runsWhenFree) return `It reached ${limitWhat(limit)}. This runs by itself when it has room again, ${sameDayWords(limit.until, now)}${back}.`;
-  return `It reached ${limitWhat(limit)}. It has room again ${sameDayWords(limit.until, now)}${back}. Nothing was lost: your message is kept.`;
+  if (limit.kind === "model") return `It reached ${limitWhat(limit)}. Other models still run on it.`;
+  if (limit.runsWhenFree) return `It reached ${limitWhat(limit)}. This runs by itself when it has room again.`;
+  return `It reached ${limitWhat(limit)}. Nothing was lost: your message is kept.`;
 }
 
 /** "at " before a time today, "on " before a day. */
@@ -57,16 +63,18 @@ export type LimitButton = { key: "switch" | "lighter" | "now" | "again"; label: 
 /**
  * The buttons a limit card offers the person looking: switch to another brain,
  * use a lighter model (only one model ran out, and the chat isn't an agent's),
- * try now (the limit may have reset early, or the hold may be wrong: the hold
- * ends and the message runs once more), or run it again once the limit has
- * reset. None when the message isn't theirs to run again. A person's own share
- * of the company key has no "try now": it starts over with the month.
+ * or try now (the limit may have reset early, or the hold may be wrong: the hold
+ * ends and the message runs once more). Once the reset time has passed, only
+ * Try now: the hold may still stand until tethr's next minute lifts it. None
+ * when the message isn't theirs to send again. A person's own share of the
+ * company key has no "try now": it starts over with the month, and then it is
+ * simply sent again.
  */
 export function limitButtons(limit: TethrRunLimit, opts: { mayRetry: boolean; agentChat: boolean; now?: Date }): LimitButton[] {
   // A follow-up tethr started runs again by itself: nothing for a person to press.
   if (!opts.mayRetry || limit.runsWhenFree) return [];
   const now = opts.now ?? new Date();
-  if (!stillOut(limit.until, now)) return [{ key: "again", label: "Run it again" }];
+  if (!stillOut(limit.until, now)) return [limit.personal ? { key: "again", label: "Send again" } : { key: "now", label: "Try now" }];
   const buttons: LimitButton[] = [];
   if (limit.switchTo) buttons.push({ key: "switch", label: `Switch to ${limit.switchTo}` });
   if (limit.kind === "model" && limit.lighterModel && !opts.agentChat) buttons.push({ key: "lighter", label: `Use ${tethrModelLabel(limit.lighterModel)}` });

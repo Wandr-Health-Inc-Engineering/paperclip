@@ -11,10 +11,11 @@ const addLogin = vi.fn(async () => ({ login: { id: "n1", label: "Alec" }, comman
 const checkLogin = vi.fn(async () => ({ login: { id: "n1", status: { checkedAt: "", signedIn: true, email: "alec@example.test", organization: null, plan: "team", error: null } }, command: "" }));
 const removeLogin = vi.fn(async () => ({ ok: true as const, signOut: 'CLAUDE_CONFIG_DIR="/x/logins/claude-a1" claude auth logout', folder: "/x/logins/claude-a1" }));
 const updateBrainSettings = vi.fn(async () => ({ settings: {} }));
+const readUsage = vi.fn(async () => view);
 vi.mock("@/api/tethr", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/tethr")>();
   const people = async () => ({ people: [{ id: "alec", name: "Alec Rivera", email: null, position: "coo", title: "COO", role: "member", status: "active", slackUserId: null }], positions: [] });
-  return { ...actual, tethrApi: { ...actual.tethrApi, usage: async () => view, people, addLogin, checkLogin, removeLogin, updateBrainSettings } };
+  return { ...actual, tethrApi: { ...actual.tethrApi, usage: readUsage, people, addLogin, checkLogin, removeLogin, updateBrainSettings } };
 });
 
 const { AccountsCard } = await import("./AccountsCard");
@@ -57,8 +58,11 @@ const usage = (over: Partial<TethrUsageView> = {}): TethrUsageView => ({
 describe("accounts and usage", () => {
   let root: Root | null = null;
   let host: HTMLDivElement;
+  let client: QueryClient;
   beforeEach(() => {
     for (const fn of [addLogin, checkLogin, removeLogin, updateBrainSettings]) fn.mockClear();
+    readUsage.mockReset();
+    readUsage.mockImplementation(async () => view);
   });
   afterEach(() => {
     act(() => root?.unmount());
@@ -69,9 +73,10 @@ describe("accounts and usage", () => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await act(async () => {
       root!.render(
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <QueryClientProvider client={client}>
           <AccountsCard companyId="c1" />
         </QueryClientProvider>,
       );
@@ -188,5 +193,44 @@ describe("accounts and usage", () => {
     view = { ...view, logins: [] };
     await render();
     expect(button("Link your Claude login")).toBeDefined();
+  });
+
+  it("keeps a forgotten login's sign-out command through the refresh, until Done, and moves the keyboard with it", async () => {
+    const alec = login({ id: "a1", label: "Alec", mac: false, mine: false, owner: { memberId: "alec", name: "Alec Rivera" }, usedFor: [] });
+    view = usage({ logins: [login(), alec] });
+    await render();
+    await act(async () => button("Forget")!.click());
+    // The refresh after forgetting no longer lists it.
+    view = usage({ logins: [login()] });
+    await act(async () => button("Forget it")!.click());
+    await settle();
+    await settle();
+    expect(readUsage.mock.calls.length).toBeGreaterThan(1);
+    const notice = [...host.querySelectorAll('[role="status"]')].find((el) => el.textContent?.includes("tethr forgot Alec"))!;
+    expect(notice.textContent).toContain('CLAUDE_CONFIG_DIR="/x/logins/claude-a1" claude auth logout');
+    // The row it replaced is gone, so the notice holds the keyboard.
+    expect(document.activeElement).toBe(notice);
+    // Another refresh keeps it.
+    await act(async () => client.invalidateQueries());
+    await settle();
+    expect(host.textContent).toContain("tethr forgot Alec");
+    // Done: the notice goes, and the keyboard moves to the next control (Add a login).
+    await act(async () => button("Done")!.click());
+    expect(host.textContent).not.toContain("tethr forgot Alec");
+    expect(document.activeElement).toBe(button("Add a login"));
+  });
+
+  it("keeps the last good reading when a refresh fails, and says so; says so plainly when nothing could be read", async () => {
+    view = usage();
+    await render();
+    readUsage.mockRejectedValue(new Error("Request failed: 502"));
+    await act(async () => client.invalidateQueries());
+    await settle();
+    expect(host.textContent).toContain("This Mac's login");
+    expect(host.textContent).toContain("Couldn't refresh just now. This is what was read just now.");
+    act(() => root?.unmount());
+    host.remove();
+    await render();
+    expect(host.textContent).toBe("Claude logins and usage couldn't be read. The page tries again on its own.");
   });
 });

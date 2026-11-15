@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { tethrApi, tethrKeys, type TethrBrainSettingsPatch, type TethrKeyUsage, type TethrLoginView, type TethrUsageView, type TethrUsageWindow } from "@/api/tethr";
 import { CopyLine } from "@/components/tethr/CopyLine";
-import { MonoTag, StatusDot } from "@/components/tethr/primitives";
+import { MonoTag, StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { holdLine, keyLine, keyPercent, loginLine, loginTone, mainWindows, meterTone, meterWidth, meterWords, stillOut } from "@/lib/tethr-limits";
 import { bucketAmount, bucketDetail } from "@/lib/tethr-model-choice";
 import { cn } from "@/lib/utils";
@@ -42,21 +42,42 @@ function useRefresh(companyId: string) {
   };
 }
 
+/** A login tethr just forgot: its sign-out command stays on screen until the person is done with it. */
+interface Forgotten {
+  id: string;
+  label: string;
+  signOut: string;
+}
+
 export function AccountsCard({ companyId }: { companyId: string }) {
-  const { data, isError } = useUsage(companyId);
+  const { data, isError, dataUpdatedAt } = useUsage(companyId);
   const refresh = useRefresh(companyId);
   const save = useMutation({ mutationFn: (patch: TethrBrainSettingsPatch) => tethrApi.updateBrainSettings(companyId, patch), onSettled: refresh });
-  if (isError) return null;
-  if (!data) return null;
+  const [forgotten, setForgotten] = useState<Forgotten[]>([]);
+  const panel = useRef<HTMLDivElement>(null);
+  if (!data) {
+    return isError ? <p className="px-1 text-[12px] text-[var(--tethr-bad)]">Claude logins and usage couldn't be read. The page tries again on its own.</p> : null;
+  }
+  const gone = new Set(forgotten.map((f) => f.id));
+  const dismiss = (id: string, next: HTMLElement | null) => {
+    setForgotten((all) => all.filter((f) => f.id !== id));
+    (next ?? panel.current)?.focus();
+  };
   return (
     <section className="space-y-2">
       <div className="px-1">
         <MonoTag>{data.admin ? "accounts and usage" : "your claude login"}</MonoTag>
       </div>
       <p className="px-1 text-[12px] leading-snug tethr-text-3">{intro(data)}</p>
-      <div className="tethr-panel divide-y divide-[var(--tethr-rim)] overflow-hidden">
-        {data.logins.map((login) => (
-          <LoginRow key={login.id} login={login} companyId={companyId} admin={data.admin} />
+      {isError ? <p className="px-1 text-[12px] text-[var(--tethr-bad)]">Couldn't refresh just now. This is what was read {formatRelative(new Date(dataUpdatedAt))}.</p> : null}
+      <div ref={panel} tabIndex={-1} className="tethr-panel divide-y divide-[var(--tethr-rim)] overflow-hidden outline-none">
+        {data.logins
+          .filter((login) => !gone.has(login.id))
+          .map((login) => (
+            <LoginRow key={login.id} login={login} companyId={companyId} admin={data.admin} onForgotten={(signOut) => setForgotten((all) => [...all, { id: login.id, label: login.label, signOut }])} />
+          ))}
+        {forgotten.map((f) => (
+          <ForgottenNotice key={f.id} login={f} onDone={(next) => dismiss(f.id, next)} />
         ))}
         <AddLogin companyId={companyId} admin={data.admin} hasOwn={data.logins.some((l) => l.mine && !l.mac)} />
         <KeyRow usage={data.key} admin={data.admin} onSave={(patch) => save.mutate(patch)} />
@@ -108,27 +129,45 @@ function intro(data: TethrUsageView): string {
     : "What tethr thinks on: each person's own Claude login for their chats, and the company's own key for the work you move onto it (\"Where tethr thinks\", below).";
 }
 
-function LoginRow({ login, companyId, admin }: { login: TethrLoginView; companyId: string; admin: boolean }) {
+/** Where a dismissed notice sends the keyboard: the first control after it (the next login, Add a login). */
+const FOCUSABLE = "button:not([disabled]), a[href], input:not([disabled]), select:not([disabled])";
+
+/**
+ * What a forgotten login leaves behind: the command that signs its folder out.
+ * It takes the keyboard when it appears (the row it replaces is gone), and stays
+ * through refreshes until Done.
+ */
+function ForgottenNotice({ login, onDone }: { login: Forgotten; onDone: (next: HTMLElement | null) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), []);
+  const done = () => {
+    let next = box.current?.nextElementSibling ?? null;
+    while (next && !next.querySelector(FOCUSABLE)) next = next.nextElementSibling;
+    onDone(next?.querySelector<HTMLElement>(FOCUSABLE) ?? null);
+  };
+  return (
+    <div ref={box} tabIndex={-1} role="status" className="space-y-2 px-4 py-3.5 outline-none">
+      <p className="text-[13px]">tethr forgot {login.label}. Its folder is still signed in on this computer. To sign it out, run:</p>
+      <CopyLine text={login.signOut} />
+      <button type="button" onClick={done} className={GHOST}>
+        Done
+      </button>
+    </div>
+  );
+}
+
+function LoginRow({ login, companyId, admin, onForgotten }: { login: TethrLoginView; companyId: string; admin: boolean; onForgotten: (signOut: string) => void }) {
   const refresh = useRefresh(companyId);
-  const [forgotten, setForgotten] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const check = useMutation({ mutationFn: () => tethrApi.checkLogin(companyId, login.id), onSettled: refresh });
   const forget = useMutation({
     mutationFn: () => tethrApi.removeLogin(companyId, login.id),
-    onSuccess: (gone) => setForgotten(gone.signOut),
+    onSuccess: (gone) => onForgotten(gone.signOut),
     onSettled: refresh,
   });
   const signedOut = login.status ? !login.status.signedIn : false;
   const holds = login.holds.filter((h) => stillOut(h.until));
   const windows = mainWindows(login.usage.windows);
-  if (forgotten) {
-    return (
-      <div className="space-y-2 px-4 py-3.5">
-        <p className="text-[13px]">tethr forgot {login.label}. Its folder is still signed in on this computer. To sign it out, run:</p>
-        <CopyLine text={forgotten} />
-      </div>
-    );
-  }
   return (
     <div className="space-y-2.5 px-4 py-3.5">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
