@@ -499,13 +499,17 @@ describePg("one truth: the budget incident, end to end", () => {
 
   it("ranks its sources: Right now, Recent changes, settings, and memory only as history", async () => {
     const md = (await runnerTurn(mainThread(), "What should we do next?")).claudeMd;
-    expect(md).toMatch(/^<!-- tethr:generated v11\./);
+    expect(md).toMatch(/^<!-- tethr:generated v12\./);
     expect(md).toContain("go by these in order: 1. Right now (live, read this turn). 2. Recent changes (what changed, who changed it, when). 3. The settings in this file (Connections, Goals, Your team). 4. Memory, and anything said earlier in a chat, as history only");
     expect(md).toContain("Never quote a budget, a spend figure or a campaign's state from memory, or from your own earlier messages, when Right now has it.");
     expect(md).toContain("Every figure in a reply or a report names its source and its time");
     expect(md).toContain("When none is set, say none is set and propose one with set_budget");
     expect(md).not.toContain("take it from memory");
     expect(md).not.toContain("in memory\")");
+    // tethr's own words are the same for every company: no one's name, no one company's figures, no dated decisions.
+    const fixedText = md.slice(md.indexOf("## Talking with the team"), md.indexOf("## Integration rules"));
+    expect(fixedText).toContain("[From <name>, <title>]");
+    expect(fixedText).not.toMatch(/Alec|Mark\b|\$912|\b169\b|20\d\d-\d\d-\d\d/);
     const sections = ["## Deciding what to do", "## Goals", "## Right now", "## Recent changes"].map((h) => md.indexOf(h));
     expect(sections.every((at, i) => at > 0 && (i === 0 || at > sections[i - 1]!))).toBe(true);
   });

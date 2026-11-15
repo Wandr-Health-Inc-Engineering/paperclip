@@ -54,7 +54,7 @@ export const FACT_TOOL_DEFS: McpToolDef[] = [
   {
     name: "record_decision",
     description:
-      'Record a decision the person just made in this chat, in the message they typed, so tethr and the other agents know it on their next turn: what was decided ("Daily budget for the malaria test") and the value ("$30 a day"). Use their own words and figures: a word or figure that isn\'t in what they wrote is refused, and nothing is recorded. It only works in a turn the person started by typing a message here (not an answer to a card). It records what was said and changes nothing by itself: if the decision moves a budget, a goal or an agent\'s settings, make that change too. Never a customer\'s details.',
+      'Record a decision the person just made in this chat, in the message they typed, so tethr and the other agents know it on their next turn: what was decided ("Daily budget for the search test") and the value ("$30 a day"). Use their own words and figures: a word or figure that isn\'t in what they wrote is refused, and nothing is recorded. It only works in a turn the person started by typing a message here (not an answer to a card). It records what was said and changes nothing by itself: if the decision moves a budget, a goal or an agent\'s settings, make that change too. Never a customer\'s details.',
     inputSchema: {
       type: "object",
       properties: {

@@ -109,7 +109,7 @@ export function buildSubagentSystemPrompt(
   memories: string[],
 ): string {
   const lines = [
-    `You are ${subagent.tag} (${subagent.name}), a specialist subagent at Wandr Health.`,
+    `You are ${subagent.tag} (${subagent.name}), a specialist subagent on the team.`,
     `Job: ${subagent.job}`,
   ];
   if (subagent.reads.length) lines.push(`You read: ${subagent.reads.join("; ")}`);

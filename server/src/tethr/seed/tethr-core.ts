@@ -131,7 +131,7 @@ const SUBAGENTS = [
       "No spend commitments; recommendations only",
     ],
     doneWhen: "The plan doc exists in the Drive and is linked in the reply.",
-    escalation: "Anything gated (medical/public/spend/pr) goes to the queue for Mark.",
+    escalation: "Anything gated (medical/public/spend/pr) goes to the queue for a person to decide.",
     sensitivity: "internal" as const,
   },
 ];

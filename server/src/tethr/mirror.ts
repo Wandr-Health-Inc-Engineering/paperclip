@@ -331,7 +331,7 @@ export async function ensureStartHere(): Promise<void> {
   const doc = [
     "# 00 Tethr — the agent workspace",
     "",
-    "This folder is written by Tethr, Wandr's marketing operations system.",
+    "This folder is written by tethr, the team's growth operations system.",
     "Every file here is a deliverable an agent produced AND a human approved —",
     "nothing lands here automatically without sign-off.",
     "",
@@ -342,7 +342,7 @@ export async function ensureStartHere(): Promise<void> {
     "  and keeps its own record. Park anything stale in 99 Archive.",
     "- Each markdown file starts with a small metadata block (agent, kind, date).",
     "",
-    "Questions? Ask in #scout or tag @Tethr in Slack.",
+    "Questions? Ask in #tethr or tag @Tethr in Slack.",
     "",
   ].join("\n");
   await writeAtomic(abs, doc).catch(() => {});
