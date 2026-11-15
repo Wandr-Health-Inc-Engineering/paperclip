@@ -17,6 +17,7 @@ import { tethrRoutes } from "../routes/tethr.ts";
 import { getSetup } from "../tethr/setup.ts";
 import { interpretSlackEvent, routeInboundKickoff } from "../tethr/slack.ts";
 import { saveSlackFiles, setSlackChatPosterForTests, slackReplyTargetOf } from "../tethr/slack-chat.ts";
+import { slackCardCode } from "../tethr/slack-codes.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 // Phase 26.1: one brain behind every door. An admin in Slack reaches the chat
@@ -266,12 +267,19 @@ describePg("Slack and the terminal reach the chat brain", () => {
     const [card] = await db.select().from(tethrOutputs).where(and(eq(tethrOutputs.routeRunId, ids!.routeRunId), eq(tethrOutputs.kind, "external_action")));
     expect(card!.status).toBe("gated");
     expect((card!.meta as Record<string, unknown>).slack).toEqual({ channel: "D1", threadTs: msg.threadTs, dm: true, askedBy: ADMIN });
-    expect(posts.at(-1)!.text).toMatch(/^Waiting for your approval: \*.*\*\. Reply \*approve\* or \*reject\* here/);
+    const code = slackCardCode(card!.id);
+    expect(posts.at(-1)!.text).toBe(`Waiting for your approval: *${card!.title}*. To decide it here, reply *approve ${code}* or *reject ${code}*; or decide it in tethr.`);
 
-    // "approve" in the DM decides it; the follow-up turn's result is posted to the same place.
+    // A bare "approve" decides nothing (security audit A5): it asks which card, by its code.
+    posts.length = 0;
+    expect(await routeInboundKickoff(db, dm("approve", ADMIN, { threadTs: "1800.0" }))).toBeNull();
+    expect(posts.at(-1)!.text).toBe(`Say which card: *${card!.title}*: reply *approve ${code}* or *reject ${code}*. Or decide it in tethr.`);
+    expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, card!.id)))[0]!.status).toBe("gated");
+
+    // "approve <code>" in the DM decides it; the follow-up turn's result is posted to the same place.
     posts.length = 0;
     answer = "Sent the partner FAQ to Jane.";
-    const decided = await routeInboundKickoff(db, dm("approve", ADMIN, { threadTs: "1800.1" }));
+    const decided = await routeInboundKickoff(db, dm(`approve ${code}`, ADMIN, { threadTs: "1800.1" }));
     expect(decided).toBeNull();
     expect(posts[0]!.text).toMatch(/^Approved: .*Running it now/);
     const [approved] = await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, card!.id));

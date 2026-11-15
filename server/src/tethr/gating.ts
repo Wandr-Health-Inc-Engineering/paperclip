@@ -13,6 +13,7 @@ import { logger } from "../middleware/logger.js";
 import { driveService } from "./drive.js";
 import { instantiateAgentFromSpec } from "./factory.js";
 import type { Decider } from "./identity.js";
+import { slackDecisionWords } from "./slack-codes.js";
 import { notificationService } from "./notify.js";
 import { trackerService, type TrackerName } from "./state.js";
 
@@ -1204,7 +1205,8 @@ export function cardCommentText(title: string, comment: string): string {
 export function approvalDmText(agentTag: string, title: string, outputId: string): string {
   const base = (process.env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
   const where = base ? `<${base}/queue/${outputId}|Review it in tethr>` : "Review it in tethr's Queue or the chat.";
-  return `${agentTag} needs your approval: *${title}*. ${where}`;
+  // A reply decides it only by naming its code (security audit 2026-11-13, A5).
+  return `${agentTag} needs your approval: *${title}*. ${where} Or ${slackDecisionWords(outputId)} here.`;
 }
 
 function labelForSensitivity(s: TethrSensitivity): string {

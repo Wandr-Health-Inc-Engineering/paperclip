@@ -16,6 +16,9 @@ import { gatingService } from "../tethr/gating.ts";
 import { getIntegrations, updateIntegrations } from "../tethr/integrations.ts";
 import { ownChatsService } from "../tethr/own-chats.ts";
 import { setSlackChatPosterForTests, setSlackEmailLookupForTests } from "../tethr/slack-chat.ts";
+import { fullMemberEmail, routeInboundKickoff } from "../tethr/slack.ts";
+import { slackCardCode } from "../tethr/slack-codes.ts";
+import { setRoster } from "../tethr/overseers.ts";
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { effectiveSettings } from "../tethr/agent-settings.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
@@ -396,5 +399,81 @@ describePg("rights hold on every path", () => {
     await api("admin").put(url(`/team/${adsTag}/settings`)).send({ tools: { Gmail: "auto" } }).expect(200);
     await updateIntegrations(companyId, { connectors: { Gmail: { mode: "ask" } } });
     expect(effectiveSettings(getIntegrations(companyId), (await team.get(companyId, adsTag))!, "Gmail").mode).toBe("auto");
+  });
+
+  // ---- A5 and the Slack spots of A8 ------------------------------------------------------
+
+  /** A card made in a given turn (so Slack finds it in that turn's chat or thread). */
+  const cardInTurn = (runId: string, threadId: string | null, over: { kind?: string; sensitivity?: "external" | "spend" | "org" | "pr" } = {}) =>
+    gatingService(db).createOutput({
+      companyId,
+      agentId: tethrAgentId,
+      agentTag: "@tethr",
+      routeRunId: runId,
+      kind: (over.kind ?? "external_action") as "external_action",
+      title: `A ${over.kind ?? "external_action"} card`,
+      body: "What it would do.",
+      sensitivity: over.sensitivity ?? "external",
+      meta: { threadId, toolName: "mcp__claude_ai_Gmail__create_draft", toolInput: {} },
+    });
+  const statusOf = async (id: string) => (await outputOf(id)).status;
+
+  it("A5: a word in Slack decides only the card it names by its code, and a bare word never a team or money card", async () => {
+    // Mark's DM is his own chat. Two cards wait there: a new agent, and an email. "approve" decides neither.
+    const turn = await turnIn(companyId, { member: mark });
+    const newAgent = await cardInTurn(turn.id, companyId, { kind: "team_agent", sensitivity: "org" });
+    const email = await cardInTurn(turn.id, companyId);
+    const dm = (text: string, ts: string) => routeInboundKickoff(db, { requestText: text, channel: "D1", threadTs: ts, isDM: true, userId: "UMARK0001" });
+    expect(await dm("approve", "5.1")).toBeNull();
+    expect([await statusOf(newAgent.id), await statusOf(email.id)]).toEqual(["gated", "gated"]);
+    expect(posts.at(-1)!.text).toContain(`approve ${slackCardCode(email.id)}`);
+    expect(posts.at(-1)!.text).toContain(`approve ${slackCardCode(newAgent.id)}`);
+    // Naming the email's code decides the email, and only it.
+    expect(await dm(`approve ${slackCardCode(email.id)}`, "5.2")).toBeNull();
+    expect([await statusOf(newAgent.id), await statusOf(email.id)]).toEqual(["gated", "approved"]);
+    await clearCards();
+
+    // A classic engine thread, decided by an approver an admin listed: a bare word decides an ordinary
+    // card made there, never one that spends; that one needs its code.
+    await setRoster(companyId, { growth: { name: "Sam", slackId: "USAM00001" } });
+    const [classic] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "x", invocationSource: "slack", status: "done", hops: [], sourceKey: "slack:im:DSAM" }).returning();
+    const money = await cardInTurn(classic!.id, null, { sensitivity: "spend" });
+    const sam = (text: string) => routeInboundKickoff(db, { requestText: text, channel: "DSAM", isDM: true, userId: "USAM00001" });
+    await sam("approve");
+    expect(await statusOf(money.id)).toBe("gated");
+    await sam(`reject ${slackCardCode(money.id)}`);
+    expect(await statusOf(money.id)).toBe("rejected");
+    const draft = await cardInTurn(classic!.id, null, { kind: "blog_draft", sensitivity: "pr" });
+    await sam("reject");
+    expect(await statusOf(draft.id)).toBe("rejected");
+    await setRoster(companyId, { growth: { name: "", slackId: "" } });
+    await clearCards();
+  });
+
+  it("A8 (Slack): a read-only sign-in can't act from Slack, and only a full member's email links an account", async () => {
+    // Core gives Alec's sign-in read-only access: from Slack he reads, as in the app.
+    const { companyMemberships } = await import("@paperclipai/db");
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "u-alec", membershipRole: "viewer", status: "active" });
+    const turn = await turnIn(await ownChatsService(db).mainThreadOfMember(companyId, alec.id), { member: alec });
+    const card = await cardInTurn(turn.id, null);
+    await db.update(tethrOutputs).set({ meta: { ...((await outputOf(card.id)).meta as object), connectionOwnerMemberId: alec.id } }).where(eq(tethrOutputs.id, card.id));
+    const runsBefore = (await db.select({ id: tethrRouteRuns.id }).from(tethrRouteRuns)).length;
+    expect(await routeInboundKickoff(db, { requestText: `approve ${slackCardCode(card.id)}`, channel: "D7", threadTs: "8.1", isDM: true, userId: "UALEC0001" })).toBeNull();
+    expect(await routeInboundKickoff(db, { requestText: "What changed?", channel: "D7", threadTs: "8.2", isDM: true, userId: "UALEC0001" })).toBeNull();
+    expect(await statusOf(card.id)).toBe("gated");
+    expect((await db.select({ id: tethrRouteRuns.id }).from(tethrRouteRuns)).length).toBe(runsBefore);
+    expect(posts.at(-1)!.text).toMatch(/^You can read tethr, but not use it/);
+    await db.delete(companyMemberships).where(eq(companyMemberships.principalId, "u-alec"));
+    await clearCards();
+
+    // Slack's email counts only for a full member of tethr's own workspace.
+    const home = { teamId: "T1" };
+    const user = { id: "U9", team_id: "T1", profile: { email: "bea@example.test" } };
+    expect(fullMemberEmail(user, home)).toBe("bea@example.test");
+    for (const other of [{ is_restricted: true }, { is_ultra_restricted: true }, { is_bot: true }, { deleted: true }, { is_stranger: true }, { team_id: "T-OTHER" }]) {
+      expect(fullMemberEmail({ ...user, ...other }, home), JSON.stringify(other)).toBeNull();
+    }
+    expect(fullMemberEmail(user, null)).toBeNull();
+    expect(fullMemberEmail({ ...user, team_id: "T2", enterprise_user: { enterprise_id: "E1" } }, { teamId: "T1", enterpriseId: "E1" })).toBe("bea@example.test");
   });
 });

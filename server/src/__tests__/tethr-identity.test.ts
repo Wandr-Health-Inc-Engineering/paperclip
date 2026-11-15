@@ -13,6 +13,7 @@ import { createChecklist, getChecklist } from "../tethr/assistant/checklists.ts"
 import { addSideChat, setSideChatShared } from "../tethr/chats.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { fromLine } from "../tethr/identity.ts";
+import { slackCardCode } from "../tethr/slack-codes.ts";
 import { getIntegrations } from "../tethr/integrations.ts";
 import { can, canAnswer, canChangeAgent, canChangeMessage, canDecideCard, canRunAgain, cardDeciders, refusalFor, RIGHT_KEYS, rightsOf, type CardFacts, type Who } from "../tethr/rights.ts";
 import { routeInboundKickoff } from "../tethr/slack.ts";
@@ -633,13 +634,13 @@ describePg("identity and rights on the server", () => {
     const tethrs = await makeCard(tethrAgentId, "@tethr");
     await inChatOf("admin", tethrs);
 
-    // Alec is on the team, but tethr's own outward card is an admin's.
-    expect(await routeInboundKickoff(db, { requestText: "approve", channel: "D7", threadTs: "7.2", isDM: true, userId: "UALEC0001" })).toBeNull();
+    // Alec is on the team, but tethr's own outward card is an admin's. (A reply names the card by its code.)
+    expect(await routeInboundKickoff(db, { requestText: `approve ${slackCardCode(inAlecs.id)}`, channel: "D7", threadTs: "7.2", isDM: true, userId: "UALEC0001" })).toBeNull();
     expect(posts.at(-1)!.text).toBe(`"${inAlecs.title}" waits on Mark Karam: only they or an admin can approve it.`);
     expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, inAlecs.id)))[0]!.status).toBe("gated");
     await api("admin").post(url(`/outputs/${inAlecs.id}/decide`)).send({ decision: "reject" }).expect(200);
 
-    expect(await routeInboundKickoff(db, { requestText: "reject", channel: "D1", threadTs: "1.2", isDM: true, userId: "UMARK0001" })).toBeNull();
+    expect(await routeInboundKickoff(db, { requestText: `reject ${slackCardCode(tethrs.id)}`, channel: "D1", threadTs: "1.2", isDM: true, userId: "UMARK0001" })).toBeNull();
     expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, tethrs.id)))[0]).toMatchObject({ status: "rejected", meta: { decidedBy: { memberId: mark.id, name: "Mark Karam" } } });
 
     // The pause switch: an admin's, in Slack too.
