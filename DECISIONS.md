@@ -792,6 +792,47 @@ Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29
 - **33.18 Not built: private uploads.** A file is refused for a chat its sender can't write in, but it lands
   in the shared folder, which every member's Drive page shows.
 
+## Security audit fixes, 2026-11-13 (memory, decisions and the feed)
+
+- **SF.1 (C1) A card a person answered is their turn, not their words.** A tap on a question, a finished
+  checklist and a card comment run with source key `chat-card`. Everywhere the speaker matters they count as
+  the person's (`isTethrPersonTurn`, `personTurnSql`); only a typed message (no source key) is evidence,
+  because tethr wrote the card answer's words and they can quote the agent that asked. Chosen over a flag on
+  the run so every existing "no source key" check stays the strict one by default.
+- **SF.2 (C1) Evidence must be about the note it replaces.** A typed message backs a replacement only when it
+  is about what both notes say, or states the newer note's figure where the older states another
+  (`wordsBack`). A change recorded in the turn backs it only when it is about what the older note says
+  (`aboutChange`, the rule the feed already used to mark notes). The seam returns the turn's changes from the
+  feed by run (the database), replacing a yes/no kept in memory.
+- **SF.3 (C1) A person's call stays theirs.** From an agent's chat, a person's note, a pinned note or a rule
+  ("Rule:", "How we do it:", "Not for us:") is replaced only on a card; a recorded change never covers them
+  anywhere. A decision note ("X's call") is not a rule, so the incident (a person and an agent cut a plan's
+  figure in the agent's chat by typing it) still replaces at once. A replacement never inherits a pin.
+- **SF.4 (C2) record_decision records a person's typed words, as the agent's record.** Every figure and
+  meaning-carrying word of what/value must be in the message that started the turn (`notSaid`: grammar words
+  skipped, plurals and tenses folded, "two" is 2). Strict on purpose: a label the agent invents is refused
+  with the words it added. The feed row is the recording agent's, and its note drops "Go by this over
+  anything said earlier".
+- **SF.5 (C3) Asking to replace changes nothing until a yes.** No mark and no hold in every turn while the
+  card waits (a different figure still marks, as any newer note would). Turned down or closed by a comment, it
+  clears the newer note's mark and retires a newer note saved for it. At most 3 replacement cards per saver.
+- **SF.6 (C4, Q1) The lower cap binds; the heal fills a connection once.** An agent is held to the lower of
+  its own cap and the connection's approved budget. The boot heal fills only a connection the feed has never
+  recorded a budget for (set or cleared): the feed is durable and append-only, so "an admin cleared it"
+  survives restarts with no new marker store.
+- **SF.7 (C5) Outside connector calls are names only in the feed.** The line is built from the connection,
+  the tool name and the gate's class, never from the call's input; a public send says "to someone outside the
+  company" instead of a masked address (so the feed needs nothing the hook didn't already log). The live map
+  shows a decision and an outside action by kind.
+- **SF.8 (C7) Titles and names that enter every chat are screened** with `injectionReason`: a task title or
+  headline that fails shows as its identifier, an actor or approver name as its kind.
+- **SF.9 Shared and personal notes never touch.** A shared note marks only shared notes, a personal note
+  only that person's; the change feed never marks a personal note; neither replaces the other (phase 33).
+- **SF.10 Open:** an agent's settings sheet sends its effective cap back on every save, and the route writes
+  any cap it is given as the connection's budget. With the lower-cap rule, re-saving the sheet of an agent
+  whose own cap is below the connection's lowers the connection's budget to it (a lowering, in the feed).
+  The route should write the budget only when the cap changed (routes/tethr-team.ts, another builder's file).
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.

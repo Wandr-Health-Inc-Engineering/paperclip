@@ -1961,11 +1961,14 @@ built in a separate lane). Migration **0100** (`tethr_changes`). DECISIONS 30.1-
       `team-report.ts changedInTurn`; tethr's record, not the agent's words).
     - `GET /tethr/:companyId/changes?since=&limit=` (`routes/tethr-facts.ts`): people only, agents get 403.
   - A plain change in a tool that can't spend or reach outside (a Gmail label) is recorded but told to nobody
-    (`isMaterial`). An outside connector's summary has addresses and long numbers masked, and is left out when
-    it names a person's health detail (`outsideSummary`); summaries are one line, at most 300 characters.
-    **Words that read like an instruction to tethr never travel** (`recordChange` → `wordsFor`, the same
-    `injectionReason` screen memory uses): the row keeps who, how and when, and its summary becomes a neutral
-    line. A campaign's or a metric's name is outside text.
+    (`isMaterial`). **An outside connector's call is names only** (`facts/actions.ts outsideSummary`, security
+    audit C5): "<connection>: <the tool's own words>" plus "to someone outside the company" for a public send,
+    built from the connection, the tool name and the gate's class, never from the call's input (no subject,
+    title, file name, address, channel or body); an approval's line too. Summaries are one line, at most 300
+    characters. **Words that read like an instruction to tethr never travel** (`recordChange` → `wordsFor`, the
+    same `injectionReason` screen memory uses): the row keeps who, how and when, and its summary becomes a
+    neutral line; an actor's or approver's name that fails it is stored as its kind ("a person on the team",
+    "an agent"; "approved by a person"). A campaign's or a metric's name is outside text.
   - The connector log (`spend/log.ts`, `tethr-connector-changes.json`, **now in the reset list**) stays: it
     holds a call from the moment the gate allows it, for the cap check and Integrations' activity list.
 - **"## Right now"** in CLAUDE.md, right after Goals (`facts/live.ts rightNowContextText`; company-level, the
@@ -1979,22 +1982,28 @@ built in a separate lane). Migration **0100** (`tethr_changes`). DECISIONS 30.1-
     recorded** (`onChange`), waits at most 4 seconds (`LIVE_READ_TIMEOUT_MS`) and never throws: a read that
     fails says so and tells tethr to run a report before quoting a figure, and an account that was too slow
     isn't waited on again for a minute. A person's own message to an agent never shows there (only tethr's
-    own "Task …" / "Roll-up …" headlines), and a campaign name that reads like an instruction shows as its id.
+    own "Task …" / "Roll-up …" headlines), and a campaign name, a task's title or a headline that reads like an
+    instruction shows as its id ("campaign 222", "WD-12"; security audit C7).
 - **One budget per connection** (`facts/budget.ts`). The approved budget IS
   `connectors[label].autonomy.spend.monthlyCapUsd` in Integrations, the number the gate enforces.
-  `effectiveSettings` and `TeamAgent.settings` replace an agent's own cap with it (`underBudget`), so tethr and
-  every agent are held to the same figure; a cap typed in an agent's settings sheet writes the connection's
-  budget. `healBudgets` (boot) moves a cap that lived only in an agent's settings to the connection: the
-  lowest one, once.
+  `effectiveSettings` and `TeamAgent.settings` hold an agent to the **lower** of its own cap and that budget
+  (`underBudget`; no budget = nothing spends on its own; security audit C4); a cap typed in an agent's settings
+  sheet writes the connection's budget. `healBudgets` (boot) moves a cap that lived only in an agent's settings
+  to a connection whose budget the feed has **never** recorded (set or cleared): the lowest one, once, with a
+  feed row; a budget an admin cleared stays cleared across restarts (Q1).
   - **`set_budget {connection, monthly_usd, why}`** (`assistant/fact-tools.ts`): tethr's chats and leads, a
     lead only for a connection it has. It's in `TEAM_TOOL_NAMES`, so sub-agents and solo agents are refused by
     the deny rules, the gate and the tools endpoint; private turns and Sage's rooms never get it. A raise or a
     first budget is a `budget_change` card (sensitivity `spend`, so never automatic;
     `gating.approveBudgetChange` checks it again and writes the cap); lowering applies at once.
-- **`record_decision {what, value}`** (every agent has it: `AGENT_ALWAYS_TOOLS`): only in a turn whose run row
-  has no `sourceKey`, in that chat (a person's own message). Refused in system, task and private turns and
-  Sage's rooms. Screened for instructions, health details and keys. It records what was said and changes
-  nothing; the change it implies is made with the tool for it.
+- **`record_decision {what, value}`** (every agent has it: `AGENT_ALWAYS_TOOLS`): only in a turn a person
+  started by **typing** in that chat (run row with no `sourceKey`; a card they answered doesn't count), and only
+  when every figure and meaning-carrying word of what/value is in that message (`facts/said.ts notSaid`;
+  security audit C2). Refused in system, task, card-answer and private turns and Sage's rooms. Screened for
+  instructions, health details and keys. The feed row is the **recording agent's** ("@x: recorded from <person>'s
+  message in its chat: …", `how: auto`, `meta.saidBy`), never the person's own entry, and its note to other
+  chats has no "Go by this over anything said earlier". It changes nothing; the change it implies is made with
+  the tool for it.
 - **Who owns what** (`facts/owners.ts`, `facts/holds.ts`). A connection's owner is the agent named on it
   (`connectors[label].owner`: a person through `PUT /integrations`, or tethr with `update_agent {owns}`; never
   a lead), else the only lead or solo agent that has it on Approval needed or Automatic.
@@ -2306,27 +2315,42 @@ of Phase 30 (Right now, the change feed, `set_budget`) is built separately and p
   replaced on evidence or marked). The `memory` tool reports each change on its own line (`addReply`,
   `changeNotes`): a refused change says "NOT done: why", the others still run, and the call is an error
   when any was refused. It never says "updated" unless a note was.
-- **Replace on evidence.** `add` takes `replaces` (a note's id or a quoted part of it) and `why`.
-  - It applies at once when the saver wrote the older note, or the turn holds the evidence
-    (`memory/evidence.ts turnEvidence`): **the turn was started by a person's own message in that chat**
-    (a chat run with no source key; never a system turn, a task turn, a private turn or Sage's rooms), or
-    **a change was recorded in that turn** (the change feed, through `setTurnChangeLookup`; until it's
-    plugged in, no change is ever found, and a lookup that throws grants nothing).
-  - **A note a person saved** (`isPersonNote`: saved by anything but an @tag) is replaced at once only on
-    a person's message; a recorded change is not enough.
+- **Replace on evidence** (tightened by the security audit, 2026-11-13: C1, C3). `add` takes `replaces` (a
+  note's id or a quoted part of it) and `why`.
+  - It applies at once when the saver wrote the older note, or the turn holds evidence **about that note**
+    (`memory/evidence.ts turnEvidence` → `notes.ts replaceBasis`):
+    - **what the person typed** to start the turn in that chat (`said`: a run with no source key; a card they
+      answered has `chat-card` and is no evidence; never a system, task or private turn or Sage's rooms), when
+      it backs the replacement (`truth.ts wordsBack`: about what both notes say, or stating the newer note's
+      figure where the older states another). "Yes" or "thanks" backs nothing.
+    - **a change recorded in that turn about what the older note says** (`aboutChange`: in its area, naming
+      its subject or sharing an id or two subject words). The seam (`setTurnChangeLookup`) returns the turn's
+      changes from the feed, by run; until it's plugged in none are found, and a lookup that throws finds none.
+  - **A person's call** (`isPersonNote`, a pinned note, or a rule: `isRuleNote`, "Rule:", "How we do it:",
+    "Not for us:") is never replaced on a recorded change, and from an **agent's chat** only on a card, typed
+    message or not. In tethr's own chats a typed message that backs it replaces it at once. A decision note
+    ("X's call") is not a rule: the incident's plan figure is still replaced when the person types the new one.
   - Otherwise it is a card: kind `memory_change`, the tidy's card and apply path
     (`gating.approveMemoryChange` → `learn/study.ts applyNoteChange` → `applyReplaceChange`), with
-    sensitivity **`destructive`** so an agent's auto-approve can never apply it. Until it's decided the
-    newer note is kept and the older one is marked. A card whose notes are gone closes `rejected` with the
-    reason. The chat that asked gets a note when it's approved.
+    sensitivity **`destructive`** so an agent's auto-approve can never apply it. **Until it's approved it
+    changes nothing**: the newer note is kept as an ordinary note, the older is not marked (only a different
+    figure marks it, as any newer note would) and nothing is held in every turn. **Turned down** (or closed by
+    a comment) (`refuseReplaceChange`): any mark the newer note put on the older clears, and a newer note saved
+    for the card is retired (`ReplaceChange.newNote`); the chat that asked hears it (not after a comment). At
+    most **3** of one saver's replacement cards wait at once (`REPLACEMENTS_WAITING_MAX`); past that the save
+    is refused whole, in words. A card whose notes are gone closes `rejected` with the reason. The chat that
+    asked gets a note when it's approved.
   - The older note is **retired, never deleted**: `replaced_by`, `replaced_by_note_id`, `replaced_at`,
     `replaced_reason` ("in a turn a person started in that chat; <why>", "a change was recorded in that
-    turn", "its own newer note", "approved on a card"). The newer note takes over the older one's pin and area.
+    turn", "its own newer note", "approved on a card"). The newer note takes the older one's area, **never its
+    pin** (a pin is a person's choice about that note).
   - Patch and remove are unchanged: an agent changes or removes only its own notes (`mayChange`).
     `agentMemoryRefusal` (never called) was removed with its test; the rule is tested through the tool.
 - **Conflict marks.** `flagConflicts(db, companyId, { area?, reason, figure?, subject?, since? })` (also on
-  the service) marks active notes whose area doesn't differ, that mention `subject` or are about the same
-  thing as what changed, and state a figure the change states differently: `stale_since`, `stale_reason`
+  the service) marks shared active notes (never a person's own, phase 33) whose area doesn't differ, that
+  mention `subject` or are about the same thing as what changed, and state a figure the change states
+  differently (a shared note marks only shared notes and a personal note only that person's, in `flagOlder`
+  and `sweepConflicts`; a personal note and a shared one never replace each other): `stale_since`, `stale_reason`
   (one screened line; text that reads like an instruction becomes "a recorded change"), `stale_note_id`
   (the newer note, when a save caused it). Every `add` and `patch` marks older notes the same way
   (`flagOlder`). A mark never edits text. It clears when the note is patched, replaced, retired or a
@@ -2356,7 +2380,18 @@ of Phase 30 (Right now, the change feed, `set_budget`) is built separately and p
   incident replayed with a stand-in Claude; an agent's near-duplicate; `replaces` at once and on a card,
   auto-approve can't apply it; a person's note; the change seam; conflict marks and Still right; both
   render paths in a real turn; an agent's patch and remove; the sweep), `tethr-route-guards.test.ts` (3),
-  `tethr-study.test.ts` (the tidy sees a mark), UI `lib/tethr-memory.test.ts` (2).
+  `tethr-study.test.ts` (the tidy sees a mark), UI `lib/tethr-memory.test.ts` (2). Security audit fixes
+  (2026-11-13): `tethr-security-facts.test.ts` (13: card answers are the person's turn but no evidence; a
+  person's call goes to a card from an agent's chat; change evidence only about the same thing; record_decision
+  in typed words only, as the agent's record; an unapproved replacement changes nothing and a turned-down one
+  undoes; the lower cap and the one-time heal; real outside actions in the feed and on the map as names only;
+  screened titles and names). Memory-truth tests now type the change they replace on (the incident's "We cut the
+  plan to two ad groups at $30 a day."), and a person's note is replaced at once only from tethr's own chat.
+- **Card answers** (security audit C1): a tap on a question, a finished checklist and a card comment are sent
+  with `kind: "card"` → source key **`chat-card`** (`TETHR_CARD_ANSWER_SOURCE`, packages/shared). They are the
+  person's turn wherever that matters (`isTethrPersonTurn`, `person-turns.ts personTurnSql`: who is speaking,
+  recaps, the index, the live map, the queued tray, restart recovery, retry, the brain it runs on) and never
+  evidence (`person-turns.ts isTyped`). A new place that asks "did a person start this turn?" uses those two.
 
 ## People: who is calling, and what they may do (phase 31, 2026-11-12)
 
