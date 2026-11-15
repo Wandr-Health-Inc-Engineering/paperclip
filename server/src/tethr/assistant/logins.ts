@@ -8,7 +8,7 @@ import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
 import { companyStore } from "../company-store.js";
 import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "./child-env.js";
 
-// Claude logins tethr can run on (phase 32). "This Mac's login" is the CLI's own
+// Claude logins tethr can run on (phase 32). "This computer's login" is the CLI's own
 // sign-in on this computer and always exists. Each added login is its own
 // Claude folder under the instance (CLAUDE_CONFIG_DIR), signed in by a person
 // with one command in a terminal: tethr never sees a password or a token, and

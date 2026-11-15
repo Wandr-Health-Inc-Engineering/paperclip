@@ -316,7 +316,7 @@ export function limitWords(limit: Pick<Limit, "kind" | "model">): string {
   return limit.kind === "weekly" ? "its weekly limit" : "its session limit";
 }
 
-/** "Team is out until 3:45 pm (its session limit)." */
+/** "Team is out of usage until 3:45 pm (its session limit)." */
 export function limitMessage(label: string, hold: Pick<Hold, "kind" | "model" | "until">, timeZone: string, now: Date = new Date()): string {
   return `${label} is out of usage until ${untilWords(hold.until, timeZone, now)} (${limitWords(hold)}).`;
 }

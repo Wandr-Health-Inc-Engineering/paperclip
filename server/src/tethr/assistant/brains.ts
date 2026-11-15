@@ -645,7 +645,7 @@ export interface WorkHold {
   brain: Brain;
   label: string;
   hold: Hold;
-  /** "Team is out until 3:45 pm (its session limit)." */
+  /** "Team is out of usage until 3:45 pm (its session limit)." */
   message: string;
 }
 
