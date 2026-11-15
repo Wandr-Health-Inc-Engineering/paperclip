@@ -665,7 +665,7 @@ export function gatingService(db: Db) {
     const asker = typeof meta.agentTag === "string" && meta.agentTag !== "@tethr" ? meta.agentTag : null;
     // A call to an outside connector can name people; tethr's own tools (Google Ads) name campaigns.
     const ownTool = typeof meta.toolName === "string" && meta.toolName.startsWith("mcp__tethr__");
-    const title = output.kind === "external_action" && !ownTool ? outsideSummary(String(meta.connector ?? "A connector"), output.title) : output.title;
+    const title = output.kind === "external_action" && !ownTool ? outsideSummary(String(meta.connector ?? "A connector"), String(meta.toolName ?? ""), String(meta.cls ?? "")) : output.title;
     await recordChangeSafely(db, input.companyId, {
       by: input.decidedBy ? { kind: "person", name: input.decidedBy.name } : await reviewerBy(db, input.companyId, input.reviewer),
       kind: "approval",

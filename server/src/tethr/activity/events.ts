@@ -326,6 +326,27 @@ function changeTarget(cast: Cast, change: Change, from: string): string {
   return change.kind === "goal" ? stationNodeId("goals") : from;
 }
 
+/**
+ * A change made through a connector outside tethr (mail, a calendar, files, payments). The gate logs those by
+ * their MCP tool name ("mcp__claude_ai_Gmail__send_message"); tethr's own tools (Google Ads) by their bare name.
+ */
+const outsideAction = (change: Change): boolean => {
+  if (change.kind !== "action" && change.kind !== "spend") return false;
+  const tool = (change.meta as { tool?: unknown } | null)?.tool;
+  return typeof tool === "string" && tool.startsWith("mcp__") && !tool.startsWith("mcp__tethr__");
+};
+
+/**
+ * What a change says on the map. A decision and an action in an outside
+ * connector are told by their kind only (security audit C5): the words of a
+ * decision, a subject line or a file name never reach the map.
+ */
+function changeText(change: Change): string {
+  if (change.kind === "decision") return "recorded a decision from a person's message";
+  if (outsideAction(change)) return `made ${change.kind === "spend" ? "a spending change" : "a change"} in ${change.connector ?? "a connected tool"}`;
+  return change.summary;
+}
+
 function changeEvent(cast: Cast, change: Change): Draft {
   const from = changeActor(cast, change);
   const approved = change.how === "approved" ? `, approved by ${change.approvedBy ?? "a person"}` : "";
@@ -336,7 +357,7 @@ function changeEvent(cast: Cast, change: Change): Draft {
     from,
     to: changeTarget(cast, change, from),
     tone: "ok",
-    text: `${change.actor} ${change.summary}${approved}`,
+    text: `${change.actor} ${changeText(change)}${approved}`,
     ...(change.runId ? { runId: change.runId } : {}),
     ...(change.threadId ? { threadId: change.threadId } : {}),
   };

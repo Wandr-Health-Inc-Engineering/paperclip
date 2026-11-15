@@ -107,9 +107,11 @@ describe("one truth: the change feed in words", () => {
     expect(recentChangesContextText([], "UTC")).toBeNull();
   });
 
-  it("masks what an outside connector's call names, and drops a person's health detail", () => {
-    expect(outsideSummary("Gmail", "Email to jane@partner.com — “Intro”")).toBe("Email to [email] — “Intro”");
-    expect(outsideSummary("Gmail", "Email — “Jane Doe has malaria and needs a refill”")).toBe("Gmail: an action (details left out)");
+  it("names an outside connector's call by the connection and the tool only, never what it carried (security audit C5)", () => {
+    expect(outsideSummary("Gmail", "mcp__claude_ai_Gmail__send_message", "public")).toBe("Gmail: send message to someone outside the company");
+    expect(outsideSummary("Gmail", "mcp__claude_ai_Gmail__send_message", "write")).toBe("Gmail: send message");
+    expect(outsideSummary("Slack", "mcp__claude_ai_Slack__slack_send_message", "write")).toBe("Slack: send message");
+    expect(outsideSummary("Stripe", "", "money")).toBe("Stripe: an action");
   });
 
   it("reads what a Google Ads call touches", () => {
