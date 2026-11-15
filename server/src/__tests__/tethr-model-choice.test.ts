@@ -24,7 +24,7 @@ import { teamSpecText, validateTeamSpec } from "../tethr/team-spec.ts";
 import { teamConnectorLabels, teamContextText, teamService } from "../tethr/team.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 29.1: one place decides what a turn runs on (model and effort), every
 // run records what it ran on and used, and a cost meter adds it up. No model is
@@ -358,7 +358,7 @@ describePg("model and effort on real turns", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();

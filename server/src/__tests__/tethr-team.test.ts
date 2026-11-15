@@ -36,7 +36,7 @@ import {
   validateTeamSpec,
 } from "../tethr/team-spec.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 23: tethr runs a team of agents. Each agent is a real Paperclip agent
 // that works its tasks as Claude session turns in its own chat, inside an
@@ -212,7 +212,7 @@ describePg("tethr team — agents that work in their own chats and report back",
   }, 60_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();

@@ -14,6 +14,7 @@ import { canonicalJson, inputHash } from "../tethr/assistant/grants.ts";
 import { handlePostToolUse, handlePreToolUse } from "../tethr/assistant/hook-handler.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 18.3: the enforced approval gate — hold → card → approve → one-time run.
 
@@ -86,6 +87,7 @@ describePg("tethr assistant gate — approvals", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });

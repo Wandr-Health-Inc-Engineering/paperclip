@@ -12,6 +12,7 @@ import { renderMemoryBlock, validateOps, type MemorySnapshot } from "../tethr/he
 import { chooseCore, noteLine, type Note, type SaveResult } from "../tethr/memory/notes.ts";
 import { conflictingFigure, differingFigure, figuresIn, hasLiveSource, noteMarks, sameThing, shortDate } from "../tethr/memory/truth.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Memory that stays true (phase 30). The incident: tethr saved a decision note
 // with a $1,200 a month budget, loaded into every turn. A day later an agent and
@@ -259,6 +260,7 @@ describePg("memory that stays true: saving, replacing and marking", () => {
   });
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     (await import("../tethr/assistant/runner.ts")).resetAssistantRunnerForTests();
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });

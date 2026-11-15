@@ -20,6 +20,7 @@ import { denyRulesFor, getIntegrations, updateIntegrations } from "../tethr/inte
 import { agentDenyRules, validateTeamSpec } from "../tethr/team-spec.ts";
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 33: connections have an owner. tethr's own tools and what it reaches
 // with a company key are the company's; every other connector belongs to the
@@ -182,6 +183,7 @@ describePg("connections with an owner, at the gate", () => {
   }, 120_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });

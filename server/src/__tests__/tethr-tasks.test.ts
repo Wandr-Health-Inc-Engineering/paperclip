@@ -17,7 +17,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { seedCeoAgent } from "../tethr/seed/ceo.ts";
 import { seedRankAgent } from "../tethr/seed/rank.ts";
@@ -156,7 +156,7 @@ describeEmbeddedPostgres("tethr tasks — delegation on Paperclip issues", () =>
   }, 60_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     await tempDb?.cleanup();
     fs.rmSync(storageDir, { recursive: true, force: true });
   });

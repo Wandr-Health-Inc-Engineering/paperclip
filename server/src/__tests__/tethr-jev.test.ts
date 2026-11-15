@@ -27,7 +27,7 @@ import { denyRulesFor, DEFAULT_INTEGRATIONS, integrationRulesText, updateIntegra
 import { issueHookToken } from "../tethr/assistant/gate.ts";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 19: Tethr's own chat tools — Jev scoring (score_list) and keyword_ideas,
 // served to the chat's Claude session through the "tethr" MCP bridge.
@@ -528,7 +528,7 @@ describePg("tethr jev — tools endpoint", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     await tempDb?.cleanup();
   });
 

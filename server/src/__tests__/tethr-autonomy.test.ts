@@ -26,6 +26,7 @@ import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTes
 import { gatingService } from "../tethr/gating.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Mark, 2026-11-10: "any connector needs to have ability to be autonomous or
 // manual with approval", budgets "approved by admin or set to auto in
@@ -425,6 +426,7 @@ describePg("Google Ads on its own, through the gate", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAdsBackendForTests(null);
     setAssistantRunnerForTests(null);
     await tempDb?.cleanup();

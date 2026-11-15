@@ -58,7 +58,7 @@ import { isAgentsPaused, setThrottle } from "../tethr/throttle.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { reportTethrRouteErrors } from "../routes/tethr-errors.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 34, second half: health that sees the chat, alerts that reach people,
 // the Slack safety items, what the logs keep, and the size of a message.
@@ -374,7 +374,7 @@ describePg("health on a real database", () => {
   }, 120_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     setAlertSlackPosterForTests(null);
     disconnectStores();
     await tempDb?.cleanup();

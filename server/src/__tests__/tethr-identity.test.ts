@@ -22,6 +22,7 @@ import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { isAgentsPaused } from "../tethr/throttle.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 31: tethr knows who is calling, checks what that person may do on the
 // server, records who did what, and tells the model who is speaking. A
@@ -230,6 +231,7 @@ describePg("identity and rights on the server", () => {
   }, 120_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setSlackChatPosterForTests(null);
     setSlackEmailLookupForTests(null);
     resetAssistantRunnerForTests();

@@ -17,6 +17,7 @@ import { getSetup, updateSetup } from "../tethr/setup.ts";
 import { HOUR, MINUTE } from "../tethr/time.ts";
 import { deliverIdea, hasSubstance, ideasThreadId, ideaTitle, NO_IDEA, sweepOutcomes, WATCH, Watcher } from "../tethr/watch.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 21: tethr watches Slack conversations, goals and quiet stretches, and
 // offers ideas — in the thread, the main chat and the bell — at a pace that
@@ -169,6 +170,7 @@ describePg("tethr watch — ideas", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     globalThis.fetch = realFetch;
     delete process.env.SLACK_BOT_TOKEN;
     setAssistantRunnerForTests(null);

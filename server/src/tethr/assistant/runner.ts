@@ -1074,3 +1074,10 @@ export function resetAssistantRunnerForTests() {
   queuedEdits.clear();
   turnJobs.clear();
 }
+
+/** Tests only: chat turns this process is running or still has queued (a suite's teardown waits until none are left). */
+export function turnsInFlightForTests(): number {
+  let queued = 0;
+  for (const waiting of state.threads.values()) queued += waiting.length;
+  return Math.max(0, state.running) + queued;
+}

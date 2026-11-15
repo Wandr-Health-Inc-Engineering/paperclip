@@ -26,7 +26,7 @@ import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { DAY, HOUR } from "../tethr/time.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Security audit fixes, 2026-11-13 (brains, stores and health): one regression
 // test per finding (B1 to B8, L1, L2, Q4 to Q6, Q10). No real Claude runs here:
@@ -287,7 +287,7 @@ describePg("security fixes on real turns", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     setLimitSlackPosterForTests(null);
     setAuthStatusRunnerForTests(null);
     setAssistantRunnerForTests(null);

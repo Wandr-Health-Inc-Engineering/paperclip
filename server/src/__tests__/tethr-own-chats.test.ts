@@ -21,6 +21,7 @@ import { AGENT_JOINED_SOURCE, AGENT_REPORT_SOURCE, deliverAgentReport, postJoine
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 33: each person has their own chat with tethr. The first admin keeps the
 // company's original chat with its history; a side chat is its owner's alone
@@ -245,6 +246,7 @@ describePg("own chats on the server", () => {
   }, 120_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });

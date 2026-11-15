@@ -24,7 +24,7 @@ import { goalsService } from "../tethr/goals.ts";
 import { medicalClaimReason } from "../tethr/screen.ts";
 import type { JevAnswer, JevQuestion, JevResponse } from "../tethr/jev.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 26.4-26.6: Jev at the other decision points (an agent's report, the
 // idea slots, list templates), the lessons record (propose, check, score,
@@ -134,7 +134,7 @@ describePg("Jev's other decisions, lessons and the learner", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     delete process.env.TYPESAFE_API_KEY;

@@ -13,6 +13,7 @@ import { instructionsFingerprint } from "../tethr/assistant/persona.ts";
 import { quarantineClaudeConfig } from "../tethr/assistant/workspace.ts";
 import { setThrottle } from "../tethr/throttle.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 18: the chat runner — one Claude Code session per thread, driven through
 // the claude-local adapter's execute() (faked here; no model is called).
@@ -86,6 +87,7 @@ describePg("tethr assistant runner", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
     for (const k of ["TETHR_CHATS_FILE", "TETHR_INTEGRATIONS_FILE", "TETHR_PAUSED_FILE", "TETHR_ASSISTANT_HOME", "TETHR_WORKSPACE_DIR"]) {

@@ -19,6 +19,7 @@ import { interpretSlackEvent, routeInboundKickoff } from "../tethr/slack.ts";
 import { saveSlackFiles, setSlackChatPosterForTests, slackReplyTargetOf } from "../tethr/slack-chat.ts";
 import { slackCardCode } from "../tethr/slack-codes.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 26.1: one brain behind every door. An admin in Slack reaches the chat
 // brain (a DM is the main chat, a channel thread its own side chat) and the
@@ -135,6 +136,7 @@ describePg("Slack and the terminal reach the chat brain", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     if (savedAnthropicKey !== undefined) process.env.ANTHROPIC_API_KEY = savedAnthropicKey;
     setSlackChatPosterForTests(null);
     resetAssistantRunnerForTests();

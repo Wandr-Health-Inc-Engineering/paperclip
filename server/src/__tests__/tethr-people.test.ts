@@ -13,7 +13,7 @@ import { resolveOverseer } from "../tethr/slack.ts";
 import { runTethrTool } from "../tethr/assistant/tethr-tools.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Mark, 2026-11-11: "add ability to change leadership and such, also agents should know
 // who to report to". The Team page's level 1 (the people tethr answers to) can be edited,
@@ -101,7 +101,7 @@ describePg("the leadership and the agents that answer to it", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await settleHeartbeatRuns(db);
+    await settleBackgroundRuns(db);
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
   });
