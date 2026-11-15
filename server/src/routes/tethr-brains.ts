@@ -73,13 +73,13 @@ export function tethrBrainRoutes(db: Db): Router {
       logFailure("logging a change to tethr's logins", { action }),
     );
 
-  // Accounts and usage: a member sees their own login and the company key's totals, admins see all.
+  // Logins and usage: a member sees their own login and the company key's totals, admins see all.
   // Reading a login's limits takes a few seconds: by default what is known comes back at
   // once and the reading carries on (`pending`); `?wait=1` waits for it.
   router.get("/tethr/:companyId/usage", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "see tethr's accounts and usage")) return;
+    if (!requirePerson(req, res, "see tethr's logins and usage")) return;
     res.json(await usageView(db, companyId, await callerOf(req, db, companyId), { wait: req.query.wait === "1" }));
   });
 
@@ -87,7 +87,7 @@ export function tethrBrainRoutes(db: Db): Router {
   router.get("/tethr/:companyId/usage/hold", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "see tethr's accounts and usage")) return;
+    if (!requirePerson(req, res, "see tethr's logins and usage")) return;
     res.json({ out: await brainsOut(db, companyId) });
   });
 

@@ -938,6 +938,36 @@ Findings A1-A8, C6, Q2, Q8 and SF.10 of the 2026-11-13 review. Tests: `tethr-sec
   to the connection's approved budget only when it differs from the cap the sheet showed (the agent's
   effective cap), and only for an admin; the sheet's mode buttons no longer send the cap back.
 
+## Finishing-quality pass, 2026-11-15 (server)
+
+Items Q3, Q7, Q9, Q11, Q13, L6, L8 and L9 of the 2026-11-13 review.
+
+- **FQ.1 Scheduled work in a person's chat thinks like that chat (L8).** Check-ins and the daily review run in
+  the main chat as job `scheduled`. They now take the chat's model and effort (`model-choice.ts rowJob`), so a
+  `scheduled` row on another model no longer starts the main chat's session fresh every time; that row's model
+  is for the routines in tethr's own Operations chat. Their login is still the `scheduled` row's ("Runs on"):
+  moving check-ins onto the chat's own login would spend that admin's personal usage on background work, which
+  is the admin's call, so a different login there still starts the session fresh. The run is still recorded as
+  `scheduled` work, and the hold check before a check-in asks with the chat's model.
+- **FQ.2 The agent that owns a connection may ask for its budget; lowering follows the speaker's rights (L9).**
+  Phase 30 gave set_budget to tethr and leads, so a solo agent running its own ad account could never ask. Now
+  the owner (`facts/owners.ts connectionOwner`) may: a raise or a first budget is still an admin's `spend` card.
+  Lowering applied at once for anyone; with phase 31's rights it applies at once only when an admin is speaking,
+  when no person is (tethr's or an agent's own work), or when the owner lowers its own connection. A member's
+  message otherwise turns it into the same card, decided by an admin.
+- **FQ.3 One "this month" (Q9).** The spend log and Jev's monthly cap counted UTC months while the company key
+  used the setup time zone; all three use `limits.ts monthStart` / `nextMonthStart` in the setup zone now.
+- **FQ.4 A recap names who spoke (Q7).** Earlier turns are labelled with the sender's name from the team list
+  (screened like the "[From …]" line), tethr's system turns as "tethr's own note" and the answers as "tethr"
+  (an agent's tag in its own chat). Which login a turn runs on is unchanged.
+- **FQ.5 One word per thing (Q11).** Claude "login", "company key", "approved budget", "out of usage until
+  <time>", "send again"; the default login is "This computer's login".
+- **FQ.6 Notes dated like the feed.** Notes, targets and audits read "Nov 10" (another year: "Nov 10, 2025")
+  through `facts/when.ts dayWords`, as the change feed does ("Nov 11, 2:00 am"), instead of "11/10".
+- **FQ.7 A test suite waits for what it woke (Q13).** `__tests__/helpers/settle-background.ts` waits, first in
+  `afterAll`, until no core heartbeat run is executing and no chat turn is running or queued in the process
+  (`runner.ts turnsInFlightForTests`), so Postgres is never stopped under them.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.

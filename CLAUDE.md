@@ -946,15 +946,18 @@ MANUAL-STEPS C6i is the first real check.
 - **Routes** (`routes/tethr-brains.ts`): `POST /logins`, `POST /logins/:id/check`, `PATCH|DELETE /logins/:id`
   (the `work` right + `mayManageLogin`; a member's `memberId` is always their own; only an admin says whose a
   login is), `PUT /brains/settings` (`integrations` right; recorded in the change feed), the retry route.
-- **UI:** Integrations opens with **Accounts and usage** (`settings/AccountsCard.tsx`, outside the admin-only
+- **UI:** Integrations opens with **Logins and usage** (`settings/AccountsCard.tsx`, outside the admin-only
   fieldset: a member links, checks and unlinks their own login there, titled "your claude login"): each login
   (dot, email and plan, whose, what runs on it), two meters with reset times (read in the background: the
   page polls while a reading is `pending`), Add a login (a name, and for an admin whose it is → the command
   with Copy → Check), the company key (this month against its limit, the limit, chats on it, each person's
-  share), "When one runs out", this week by job. "Where tethr thinks" rows gain **Runs on**
+  share), "When one runs out", this week by job. A load or save that fails on Integrations shows a plain line
+  where it happened and a dismissable bar at the foot of the page. "Where tethr thinks" rows gain **Runs on**
   (`settings/ThinkingCard.tsx RunsOnPicker`). The chat: `chat/limit-card.tsx` (`LimitCard`, `SignInCard`,
   `SwitchedLine`; buttons only on the newest turn and only for the sender or an admin; "Try now" while it is
-  still out; the buttons go after a tap, and a message already sent again says so). The top bar: "claude
+  still out; the buttons go after a tap, and a message already sent again says so). When the reset time passes
+  the card redraws to say the login should have room again and keeps Try now; a person's own share of the
+  company key gets Send again instead. The top bar: "claude
   limit · back 3:45 pm" beside "agents paused" (`TethrBell.tsx`). Setup → Connections: "Claude is signed in"
   (`connections.ts claudeCheck`, fix `claude`: the command and Check). Wording `lib/tethr-limits.ts`.
 - **Keep true (security audit fixes, 2026-11-13):** a limit or a sign-in is read only from the CLI's own words; a
@@ -1218,7 +1221,7 @@ moves unless something is really happening, every pulse is explained in words. P
 - **Components** (`ui/src/pages/tethr/team/`): `LiveMap.tsx` (an SVG for lines, rings and pulses; buttons and
   labels laid over it at the same coordinates), `LiveFeed.tsx` (three figures, a selected node's details, then
   16 rows; a live region; hover or focus lights the row's two nodes and the path between them; a click opens
-  the chat, the card on Needs you, or the agent), `live-card.tsx` (`LiveKey`: three lines in the map's
+  the chat, the card on Needs you, or the agent; its live region stays silent during a Replay), `live-card.tsx` (`LiveKey`: three lines in the map's
   lower-left corner, closable per device, behind a button where it would cover anything; `LiveDetails`: a
   selected node's details and actions), `LiveStrip.tsx` (the last 60 minutes edge to edge with the map's
   panel, a tick per event, Replay), `LiveView.tsx` (`TeamLive`: wide = feed beside the map, narrower = under
@@ -1239,7 +1242,7 @@ moves unless something is really happening, every pulse is explained in words. P
 - **The same map in a chat** (`ui/src/pages/tethr/chat/chat-map.tsx`): a button on the working pill opens it in
   the right-hand panel (the file panel's slot; a file opening covers it). The stations are what a turn can
   touch, with each connection it used along the bottom, built in the browser from that turn's own steps
-  through the same classifier; the ring is that chat's session (`?thread=`). It closes when the turn ends
+  through the same classifier; the ring is that chat's session (`?thread=`). Its stations are not tab stops. It closes when the turn ends
   unless pinned (`tethr.chat.mapPinned`). TethrChat.tsx gained 21 lines; the rest is in the new file.
 - **Keep:** the activity payload stays names only (add a source → add its marker to the no-leak test); the map
   never animates on its own; a new event kind needs a `pulseFor` and an `applyEvent` decision; layout changes
@@ -2046,6 +2049,11 @@ built in a separate lane). Migration **0100** (`tethr_changes`). DECISIONS 30.1-
     applies at once only when an admin is speaking, when no person is (`speakerOfTurn` null: tethr's or an
     agent's own work), or when the owner lowers its own connection**; a member's message otherwise makes it the
     same card, for an admin (phase 31 rights).
+- **The bell's line for a card** (`gating.ts cardBellTitle`) says what it asks in plain words: "Replace a memory
+  note" / "Change a memory note", "Set an approved budget", "Add an agent to the team", "Change an agent", "Save a
+  skill", "Run an action through a connection", "Delete files from tethr's folder", "Archive a file" (the bell
+  shows who asked beside it). Only the classic engine's outputs keep "@x staged … output for review". A new card
+  kind gets its own line there.
 - **`record_decision {what, value}`** (every agent has it: `AGENT_ALWAYS_TOOLS`): only in a turn a person
   started by **typing** in that chat (run row with no `sourceKey`; a card they answered doesn't count), and only
   when every figure and meaning-carrying word of what/value is in that message (`facts/said.ts notSaid`;
@@ -2352,9 +2360,10 @@ of Phase 30 (Right now, the change feed, `set_budget`) is built separately and p
   - A note has a **live source** (`hasLiveSource`) when it states a money rate, a budget/spend/cap with an
     amount, a campaign's or ad's state, or a schedule. The rate and state signs are the ones curation uses
     (`RATE_SIGNAL`, `STATE_SIGNAL`, shared with `statusScore`).
-- **Every note the model reads carries its date and who saved it** (`noteMarks`): "(11/10, @tethr)", then
-  "(figure as of 11/10; the live numbers win)" when it has a live source, then "(may be out of date since
-  11/11: why)" when marked. Dates are in the setup time zone. Used by the Memory block
+- **Every note the model reads carries its date and who saved it** (`noteMarks`): "(Nov 10, @tethr)", then
+  "(figure as of Nov 10; the live numbers win)" when it has a live source, then "(may be out of date since
+  Nov 11: why)" when marked. Dates are in the setup time zone, in the change feed's style through one helper
+  (`facts/when.ts dayWords`: "Nov 10", "Nov 10, 2025" in another year; `memory/truth.ts shortDate` uses it). Used by the Memory block
   (`renderMemoryBlock`, fed by `notesService.annotate`, which adds what the notes table knows to the
   snapshot), the "From long-term memory" notes of a turn and `recall` (`noteLine`), and Sage's tidy listing.
   **The live-source stamp is worked out when the note is shown, never written into its text**, so it also
@@ -2530,7 +2539,9 @@ before: the implicit user is the admin.**
   (`WaitingOn` in `chat/decision-cards.tsx`; checklists too); decided cards and the Queue record name the
   decider (`decidedLine(output, viewerMemberId)`, `deciderWords`). Needs you lists what waits on someone else
   in its own last group (`splitNeedsYou`); its count is yours. Integrations and an agent's settings sheet
-  are a disabled `fieldset` with a line saying who can change them; "Add someone" and Edit show to admins; the
+  are a disabled `fieldset` with a line saying who can change them (for a member, the agent settings sheet shows
+  the widening controls as admin-only, and its budget and runs a day can be lowered, not raised; the route
+  refuses the same: `WiderThanAdminSet` in `routes/tethr-team.ts`); "Add someone" and Edit show to admins; the
   person sheet has the role toggle, whether a sign-in is linked, and Unlink; admins see "Signed in, not on the
   team yet" on the Team page (`team/unplaced-sign-ins.tsx`: link to someone, or add them). Setup points only
   admins at itself.
