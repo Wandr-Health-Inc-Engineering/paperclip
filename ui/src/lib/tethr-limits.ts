@@ -43,6 +43,7 @@ export function limitBody(limit: TethrRunLimit, now: Date = new Date()): string 
   if (!stillOut(limit.until, now)) return `It reached ${limitWhat(limit)}. That has reset now, so this can run again.`;
   if (limit.personal) return `It starts over ${back}. An admin can raise your share in Integrations.`;
   if (limit.kind === "model") return `It reached ${limitWhat(limit)}, until ${back}. Other models still run on it.`;
+  if (limit.runsWhenFree) return `It reached ${limitWhat(limit)}. This runs by itself when it has room again, ${sameDayWords(limit.until, now)}${back}.`;
   return `It reached ${limitWhat(limit)}. It has room again ${sameDayWords(limit.until, now)}${back}. Nothing was lost: your message is kept.`;
 }
 
@@ -62,7 +63,8 @@ export type LimitButton = { key: "switch" | "lighter" | "now" | "again"; label: 
  * of the company key has no "try now": it starts over with the month.
  */
 export function limitButtons(limit: TethrRunLimit, opts: { mayRetry: boolean; agentChat: boolean; now?: Date }): LimitButton[] {
-  if (!opts.mayRetry) return [];
+  // A follow-up tethr started runs again by itself: nothing for a person to press.
+  if (!opts.mayRetry || limit.runsWhenFree) return [];
   const now = opts.now ?? new Date();
   if (!stillOut(limit.until, now)) return [{ key: "again", label: "Run it again" }];
   const buttons: LimitButton[] = [];

@@ -86,6 +86,10 @@ describe("the limit card's words", () => {
       { key: "switch", label: "Switch to Team" },
       { key: "now", label: "Try now" },
     ]);
+    // A follow-up tethr started runs by itself once there is room: no buttons, and the card says so.
+    const followUp = limit({ runsWhenFree: true });
+    expect(limitButtons(followUp, opts)).toEqual([]);
+    expect(limitBody(followUp, NOW)).toBe("It reached its session limit. This runs by itself when it has room again, at 3:45 pm.");
     // A person's own share of the company key starts over with the month: nothing to try now.
     expect(limitButtons(limit({ kind: "key_budget", personal: true }), opts)).toEqual([]);
     // The limit reset: it can simply run again.
