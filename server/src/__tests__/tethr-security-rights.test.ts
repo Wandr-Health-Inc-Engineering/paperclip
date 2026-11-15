@@ -514,4 +514,30 @@ describePg("rights hold on every path", () => {
     // A viewer neither.
     expect((await api("viewer").post(url("/drive/file")).send({ path: "/notes/x.md", content: "x" })).status).toBe(403);
   });
+
+  // ---- SF.10: a re-save never rewrites the connection's budget ---------------------------------
+
+  it("SF.10: saving an agent's sheet again with the cap it showed leaves the connection's budget alone", async () => {
+    const team = teamService(db);
+    const ownCap = { spend: { mode: "ask" as const, monthlyCapUsd: 300 }, outside: "ask" as const, deletes: "ask" as const };
+    await team.update(companyId, adsTag, { connectors: ["Gmail", "Meta Ads"], settings: { "Meta Ads": { mode: "ask", autonomy: ownCap } } }, { userId: "u-mark" });
+    await setMetaBudget(1000);
+    const sheet = async (who: "admin" | "alec") => (await api(who).get(url(`/team/${adsTag}/settings`)).expect(200)).body as { tools: Array<{ connector: string; autonomy: unknown }> };
+    const shown = (await sheet("admin")).tools.find((t) => t.connector === "Meta Ads")!.autonomy;
+    const resave = (who: "admin" | "alec", extra: Record<string, unknown> = {}) =>
+      api(who).put(url(`/team/${adsTag}/settings`)).send({ tools: { "Meta Ads": { mode: "ask", autonomy: shown } }, ...extra });
+    // The admin changes only its icon and mode row, as the sheet sends them: nothing about money moves.
+    await resave("admin", { icon: "rocket" }).expect(200);
+    const capNow = () => getIntegrations(companyId).connectors["Meta Ads"]?.autonomy?.spend.monthlyCapUsd;
+    expect(capNow()).toBe(1000);
+    // Its person may save the same row too: an unchanged cap isn't a budget change.
+    await resave("alec").expect(200);
+    expect(capNow()).toBe(1000);
+    // A cap actually typed is the connection's budget: an admin's.
+    const typed = { tools: { "Meta Ads": { mode: "ask", autonomy: { ...(shown as object), spend: { mode: "ask", monthlyCapUsd: 800 } } } } };
+    expect((await api("alec").put(url(`/team/${adsTag}/settings`)).send(typed)).status).toBe(403);
+    expect(capNow()).toBe(1000);
+    await api("admin").put(url(`/team/${adsTag}/settings`)).send(typed).expect(200);
+    expect(capNow()).toBe(800);
+  });
 });

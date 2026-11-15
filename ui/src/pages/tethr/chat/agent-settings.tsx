@@ -318,7 +318,7 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                       key={tool.connector}
                       tool={tool}
                       locked={locked}
-                      onMode={(mode) => setTool(tool.connector, { mode, autonomy: tool.autonomy })}
+                      onMode={(mode) => setTool(tool.connector, { mode })}
                       onAutonomy={(autonomy) => setTool(tool.connector, { mode: "auto", autonomy })}
                       onRemove={() => save.mutate({ connectors: data.connectors.filter((c) => c !== tool.connector) })}
                     />

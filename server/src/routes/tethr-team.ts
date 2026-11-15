@@ -35,15 +35,40 @@ import { agentRunsOn } from "../tethr/assistant/brains.js";
 // starting team" (a system turn in the main chat; under "Ask me" it only makes
 // approval cards). Mounted by tethrRoutes (routes/tethr.ts).
 
-/** The tools whose monthly cap a settings save names (so the connection's one budget follows it). */
-function capsGiven(tools: unknown): string[] {
+/** The monthly cap a settings save gives for one tool, as the agent's settings would read it; undefined when it gives none. */
+function capGiven(tools: unknown, tool: string): number | null | undefined {
+  const spend = ((tools as Record<string, unknown> | null)?.[tool] as { autonomy?: { spend?: unknown } } | null)?.autonomy?.spend;
+  if (!spend || typeof spend !== "object" || !("monthlyCapUsd" in spend)) return undefined;
+  const raw = (spend as { monthlyCapUsd?: unknown }).monthlyCapUsd;
+  const n = raw === null || raw === "" || raw === undefined ? null : Number(raw);
+  return n !== null && Number.isFinite(n) ? Math.round(n) : null;
+}
+
+/**
+ * The tools whose monthly cap a settings save changes (so the connection's one
+ * budget follows it). The sheet sends back the cap it shows with every change to
+ * a tool; a cap equal to what was shown is not a change (SF.10, 2026-11-13: an
+ * icon or a mode saved again used to rewrite the connection's budget).
+ */
+function capsChanged(tools: unknown, shown: (tool: string) => number | null): string[] {
   if (!tools || typeof tools !== "object") return [];
-  return Object.entries(tools as Record<string, unknown>)
-    .filter(([, value]) => {
-      const spend = (value as { autonomy?: { spend?: unknown } } | null)?.autonomy?.spend;
-      return !!spend && typeof spend === "object" && "monthlyCapUsd" in spend;
-    })
-    .map(([tool]) => tool);
+  return Object.keys(tools as Record<string, unknown>).filter((tool) => {
+    const given = capGiven(tools, tool);
+    return given !== undefined && given !== shown(tool);
+  });
+}
+
+/** A save's tools without the caps it only sent back unchanged, so the agent keeps its own. */
+function withoutUnchangedCaps(tools: unknown, changed: string[]): unknown {
+  if (!tools || typeof tools !== "object" || Array.isArray(tools)) return tools;
+  return Object.fromEntries(
+    Object.entries(tools as Record<string, unknown>).map(([tool, value]) => {
+      const autonomy = (value as { autonomy?: { spend?: unknown } } | null)?.autonomy;
+      if (changed.includes(tool) || !autonomy || typeof autonomy.spend !== "object" || !autonomy.spend) return [tool, value];
+      const { monthlyCapUsd: _sentBack, ...spend } = autonomy.spend as Record<string, unknown>;
+      return [tool, { ...(value as Record<string, unknown>), autonomy: { ...autonomy, spend } }];
+    }),
+  );
 }
 
 /**
@@ -249,7 +274,10 @@ export function tethrTeamRoutes(db: Db): Router {
       refuse(res, `Only an admin or ${agent.owner?.name ?? "the person it answers to"} can change ${agent.tag}'s settings.`);
       return;
     }
-    if (caller.role !== "admin" && (body.ownerMemberId !== undefined || capsGiven(body.tools).length)) {
+    // The caps the sheet showed: what this agent runs under now.
+    const shownCap = (tool: string) => effectiveSettings(getIntegrations(companyId), agent, tool).autonomy.spend.monthlyCapUsd;
+    const newCaps = capsChanged(body.tools, shownCap);
+    if (caller.role !== "admin" && (body.ownerMemberId !== undefined || newCaps.length)) {
       refuse(res, body.ownerMemberId !== undefined ? `Only an admin can change who ${agent.tag} answers to.` : "Only an admin can change a connection's approved budget.");
       return;
     }
@@ -285,12 +313,12 @@ export function tethrTeamRoutes(db: Db): Router {
                   return [t, { mode: mode === "off" ? "read" : mode, autonomy: autonomyFor(cfg, t) }];
                 }),
             );
-        patch.settings = { ...before, ...parseAgentSettings(body.tools, tools, { byPerson: true, before }) };
+        patch.settings = { ...before, ...parseAgentSettings(withoutUnchangedCaps(body.tools, newCaps), tools, { byPerson: true, before }) };
         if (caller.role !== "admin" && widensSettings(before, patch.settings)) throw new WiderThanAdminSet("a wider mode, or something running on its own");
         // There is one budget per connection (phase 30): a cap typed in an agent's sheet is the
         // connection's approved budget, for tethr and every agent that uses it.
         const who = { by: caller.name ? { kind: "person" as const, name: caller.name } : await personBy(db, companyId, actor.actorId), how: "by_hand" as const };
-        for (const tool of capsGiven(body.tools)) {
+        for (const tool of newCaps) {
           const cap = patch.settings[tool]?.autonomy.spend.monthlyCapUsd ?? null;
           await setApprovedBudget(db, companyId, tool, cap, who);
         }
