@@ -1,0 +1,304 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import express from "express";
+import request from "supertest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { and, eq } from "drizzle-orm";
+import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import { authUsers, companyMemberships, costEvents, createDb, tethrMembers, tethrNotifications, tethrRouteRuns } from "@paperclipai/db";
+import type { TethrRunMeta } from "@paperclipai/shared";
+import { initTethrAdapter } from "../tethr/adapter.ts";
+import { setLimitSlackPosterForTests } from "../tethr/assistant/brains.ts";
+import { activeHolds, holdOn, holdUntil, limitFrom, MAX_HOLD_MS, recordHold } from "../tethr/assistant/limits.ts";
+import { addLogin, getLogin, KEY_BRAIN, MAC_BRAIN, setAuthStatusRunnerForTests, updateBrainSettings, type Brain } from "../tethr/assistant/logins.ts";
+import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
+import { stableThreadId } from "../tethr/ids.ts";
+import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
+import { DAY, HOUR } from "../tethr/time.ts";
+import { tethrRoutes } from "../routes/tethr.ts";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+
+// Security audit fixes, 2026-11-13 (brains, stores and health): one regression
+// test per finding (B1 to B8, L1, L2, Q4 to Q6, Q10). No real Claude runs here:
+// the adapter's execute() and every CLI call are faked.
+
+const ZONE = "America/New_York";
+/** A Friday at 10:15 am in New York. */
+const NOW = new Date("2026-11-13T15:15:00Z");
+
+describe("B1: a usage limit's reset time is never trusted past what a limit can be", () => {
+  const opts = { timeZone: ZONE, now: NOW };
+
+  it("reads no reset time from a date that already passed (it would roll to next year)", () => {
+    // "Nov 12" was yesterday: the words name no time a limit could reset at.
+    expect(limitFrom(null, "You've hit your weekly limit · resets Nov 12 at 9am", [], opts)).toEqual({ kind: "weekly", resetsAt: null });
+    // A stream event years ahead, or in the past, names none either.
+    const event = (at: string) => ({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: Math.floor(new Date(at).getTime() / 1000) } });
+    expect(limitFrom(null, "", [event("2031-01-01T00:00:00Z")], opts)).toEqual({ kind: "session", resetsAt: null });
+    expect(limitFrom(null, "", [event("2026-11-01T00:00:00Z")], opts)).toEqual({ kind: "session", resetsAt: null });
+  });
+
+  it("caps a hold at eight days from now, whatever the reset time says", () => {
+    expect(MAX_HOLD_MS).toBe(8 * DAY);
+    const far = new Date(NOW.getTime() + 300 * DAY).toISOString();
+    expect(holdUntil({ kind: "weekly", resetsAt: far }, NOW).getTime()).toBe(NOW.getTime() + 8 * DAY);
+    // A key at its Console limit until next month rests eight days, then one turn finds out.
+    expect(holdUntil({ kind: "key_budget", resetsAt: "2026-12-01T00:00:00.000Z" }, NOW).getTime()).toBe(NOW.getTime() + 8 * DAY);
+    // A reset inside eight days is kept as it is; none named rests the short default.
+    const soon = new Date(NOW.getTime() + 3 * HOUR).toISOString();
+    expect(holdUntil({ kind: "session", resetsAt: soon }, NOW).toISOString()).toBe(soon);
+    expect(holdUntil({ kind: "session", resetsAt: null }, NOW).getTime()).toBe(NOW.getTime() + HOUR);
+  });
+});
+
+const support = await getEmbeddedPostgresTestSupport();
+const describePg = support.supported ? describe : describe.skip;
+
+const line = (o: unknown) => JSON.stringify(o) + "\n";
+const SESSION_LIMIT = "You've hit your session limit · resets 3:45pm";
+const COMPANY_KEY = "sk-ant-company-test-key";
+
+/** What the fake Claude does with one turn. */
+interface Plan {
+  /** What the model writes (streamed as its own text). */
+  say?: string;
+  /** The CLI ends the turn on an error result with this text (its own words, never the model's). */
+  cliError?: string;
+  /** The CLI ends on an error result with no text of its own (it ran out of steps). */
+  outOfSteps?: boolean;
+  /** The process exits badly after the model's answer was the result. */
+  badExitAfterAnswer?: boolean;
+  /** Use a tool before ending. */
+  tool?: boolean;
+  /** The turn times out after the model used these tokens. */
+  timeOutAfter?: { input: number; output: number };
+  /** What Claude says the turn cost. */
+  costUsd?: number;
+  /** Wait here until the test lets the turn go on. */
+  hold?: Promise<void>;
+}
+
+describePg("security fixes on real turns", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let dir!: string;
+  let companyId!: string;
+  let runner!: ReturnType<typeof assistantRunner>;
+  let mark!: typeof tethrMembers.$inferSelect;
+  let alec!: typeof tethrMembers.$inferSelect;
+  let bea!: typeof tethrMembers.$inferSelect;
+  const calls: AdapterExecutionContext[] = [];
+  let plan: (ctx: AdapterExecutionContext) => Plan = () => ({});
+  const slackNotes: Array<{ channel?: string; text: string }> = [];
+
+  const envOf = (ctx: AdapterExecutionContext) => (ctx.config as { env: Record<string, string> }).env;
+  const onKey = (ctx: AdapterExecutionContext) => envOf(ctx).ANTHROPIC_API_KEY === COMPANY_KEY;
+  const folderOf = (ctx: AdapterExecutionContext) => envOf(ctx).CLAUDE_CONFIG_DIR ?? null;
+
+  const fakeExecute = async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
+    calls.push(ctx);
+    const todo = plan(ctx);
+    const model = "claude-sonnet-5";
+    const sessionId = (ctx.runtime.sessionId as string | null) ?? `sess-${calls.length}`;
+    const billingType = onKey(ctx) ? "api" : "subscription";
+    const base = { signal: null, timedOut: false, sessionId, model, provider: "anthropic", biller: "anthropic", billingType } as const;
+    const out = (o: unknown) => ctx.onLog("stdout", line(o));
+    await out({ type: "system", subtype: "init", session_id: sessionId, model });
+    if (todo.hold) await todo.hold;
+    if (todo.tool) await out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "TodoWrite", input: {} }] } });
+    const said = todo.say ?? "Done.";
+    const usage = { input_tokens: 120, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 600 };
+    if (todo.timeOutAfter) {
+      await out({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: todo.timeOutAfter.input } } } });
+      await out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: said } } });
+      await out({ type: "stream_event", event: { type: "message_delta", usage: { output_tokens: todo.timeOutAfter.output } } });
+      return { exitCode: null, signal: "SIGTERM", timedOut: true, errorMessage: "Timed out after 900s", errorCode: "timeout" };
+    }
+    if (todo.cliError) {
+      // The CLI's own message arrives as the error result's text; the model wrote whatever it wrote before.
+      if (todo.say) await out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: todo.say } } });
+      await out({ type: "result", subtype: "success", is_error: true, result: todo.cliError, session_id: sessionId, usage: todo.say ? usage : { input_tokens: 0, output_tokens: 0 } });
+      return { ...base, exitCode: 1, errorMessage: `Claude run failed: subtype=success: ${todo.cliError}`, errorCode: null, usage: { inputTokens: 0, outputTokens: 0 }, costUsd: 0 };
+    }
+    await out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: said } } });
+    if (todo.outOfSteps) {
+      await out({ type: "result", subtype: "error_max_turns", is_error: true, session_id: sessionId, usage });
+      return { ...base, exitCode: 1, errorMessage: "Claude run failed: subtype=error_max_turns", errorCode: "max_turns_exhausted", usage: { inputTokens: 120, outputTokens: 600 }, costUsd: 0, summary: said };
+    }
+    await out({ type: "result", subtype: "success", result: said, is_error: false, session_id: sessionId, usage });
+    const counted = { inputTokens: 120, cachedInputTokens: 0, outputTokens: 600 };
+    if (todo.badExitAfterAnswer) {
+      // Core's adapter quotes the result's text in its error line: here that text is the model's answer.
+      return { ...base, exitCode: 1, errorMessage: `Claude run failed: subtype=success: ${said}`, errorCode: null, usage: counted, costUsd: 0, summary: said };
+    }
+    return { ...base, exitCode: 0, sessionParams: { sessionId, cwd: String(ctx.config.cwd) }, usage: counted, costUsd: todo.costUsd ?? 0, summary: said };
+  };
+
+  const session = (userId: string, role: string) => ({ type: "board", source: "session", userId, userName: userId, userEmail: null, companyIds: [companyId], memberships: [{ companyId, membershipRole: role, status: "active" }], isInstanceAdmin: false });
+  const appFor = (actor: Record<string, unknown>) => {
+    const a = express();
+    a.use(express.json());
+    a.use((req, _res, next) => {
+      (req as unknown as { actor: unknown }).actor = actor;
+      next();
+    });
+    a.use("/api", tethrRoutes(db));
+    return a;
+  };
+  let apps!: Record<"mark" | "alec" | "bea" | "agent", express.Express>;
+  const api = (who: keyof typeof apps) => request(apps[who]);
+  const url = (p: string) => `/api/tethr/${companyId}${p}`;
+
+  async function waitDone(runId: string) {
+    for (let i = 0; i < 400; i++) {
+      const [row] = await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, runId));
+      if (row && ["done", "failed", "stopped"].includes(row.status)) return row;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error("turn never finished");
+  }
+  const waitFor = async <T>(fn: () => Promise<T | null | undefined | false>, ms = 30_000): Promise<T> => {
+    const start = Date.now();
+    for (;;) {
+      const v = await fn();
+      if (v) return v as T;
+      if (Date.now() - start > ms) throw new Error("waitFor timed out");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  /** Run one turn: the run's row, and every call the fake Claude got for it. */
+  async function turn(start: () => Promise<{ routeRunId: string }>) {
+    const { routeRunId } = await start();
+    const row = await waitDone(routeRunId);
+    const ran = calls.filter((c) => c.runId === routeRunId);
+    return { row, ran, ctx: ran[ran.length - 1], meta: row.runMeta as TethrRunMeta | null };
+  }
+  const say = (who: typeof tethrMembers.$inferSelect | null, threadId: string, text: string) => turn(() => runner.send({ companyId, threadId, text, ...(who ? { fromMemberId: who.id, requestedByUserId: who.userId } : {}) }));
+  const thread = (name: string) => stableThreadId(`security-${name}`, companyId);
+  const bells = async () => (await db.select().from(tethrNotifications).where(eq(tethrNotifications.companyId, companyId))).map((n) => n.title);
+  const settings = (patch: Parameters<typeof updateBrainSettings>[1]) => updateBrainSettings(companyId, patch);
+  const loginFor = async (who: typeof tethrMembers.$inferSelect, label: string) => (await addLogin(companyId, { label, memberId: who.id })).login;
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-security-brains-"));
+    for (const [key, name] of [
+      ["TETHR_CHATS_FILE", "chats.json"],
+      ["TETHR_INTEGRATIONS_FILE", "integrations.json"],
+      ["TETHR_PAUSED_FILE", "paused.json"],
+      ["TETHR_SETUP_FILE", "setup.json"],
+      ["TETHR_QUESTIONS_FILE", "questions.json"],
+      ["TETHR_CHECKLISTS_FILE", "checklists.json"],
+      ["TETHR_OVERSEERS_FILE", "overseers.json"],
+      ["TETHR_BRAIN_FILE", "brain.json"],
+      ["TETHR_LEARNING_FILE", "learning.json"],
+      ["TETHR_STUDIES_FILE", "studies.json"],
+      ["TETHR_MEMORY_FILE", "memory.json"],
+      ["TETHR_GROWTH_MAP_FILE", "map.json"],
+      ["TETHR_PACE_FILE", "pace.json"],
+      ["TETHR_ARCHIVE_FILE", "archive.json"],
+      ["TETHR_CONNECTOR_CHANGES_FILE", "changes.json"],
+      ["TETHR_LOGINS_FILE", "logins.json"],
+    ] as const) {
+      process.env[key] = path.join(dir, name);
+    }
+    process.env.TETHR_LOGINS_DIR = path.join(dir, "logins");
+    process.env.TETHR_ASSISTANT_HOME = path.join(dir, "home");
+    process.env.TETHR_WORKSPACE_DIR = path.join(dir, "workspace");
+    process.env.TETHR_MEMORY_DIR = path.join(dir, "memory");
+    for (const k of ["ANTHROPIC_API_KEY", "SLACK_BOT_TOKEN", "TETHR_COMPANY_API_KEY", "TETHR_ASSISTANT_BILLING", "TETHR_CHILD_ENV_KEEP"]) delete process.env[k];
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tethr-security-brains-");
+    db = createDb(tempDb.connectionString);
+    companyId = (await seedTethrCore(db)).companyId;
+    initTethrAdapter(db);
+    setLimitSlackPosterForTests(async (note) => void slackNotes.push(note));
+    [mark] = await db.insert(tethrMembers).values({ companyId, name: "Mark Karam", position: "founder", title: "Founder", role: "admin", userId: "u-mark", slackUserId: "UMARK0001" }).returning();
+    [alec] = await db.insert(tethrMembers).values({ companyId, name: "Alec Rivera", position: "coo", title: "COO", role: "member", userId: "u-alec" }).returning();
+    [bea] = await db.insert(tethrMembers).values({ companyId, name: "Bea Lind", position: "growth", title: "Growth", role: "member", userId: "u-bea" }).returning();
+    const now = new Date();
+    for (const m of [mark, alec, bea]) {
+      await db.insert(authUsers).values({ id: m.userId!, name: m.name, email: `${m.userId}@example.test`, emailVerified: false, createdAt: now, updatedAt: now });
+      await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: m.userId!, status: "active", membershipRole: "operator" });
+    }
+    apps = { mark: appFor(session("u-mark", "owner")), alec: appFor(session("u-alec", "operator")), bea: appFor(session("u-bea", "operator")), agent: appFor({ type: "agent", agentId: "00000000-0000-4000-8000-000000000001", companyId }) };
+  }, 60_000);
+
+  afterAll(async () => {
+    setLimitSlackPosterForTests(null);
+    setAuthStatusRunnerForTests(null);
+    setAssistantRunnerForTests(null);
+    resetAssistantRunnerForTests();
+    for (const k of ["TETHR_COMPANY_API_KEY", "TETHR_LOGINS_FILE", "TETHR_LOGINS_DIR"]) delete process.env[k];
+    await tempDb?.cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    resetAssistantRunnerForTests();
+    runner = assistantRunner(db, { execute: fakeExecute });
+    setAssistantRunnerForTests(runner);
+    calls.length = 0;
+    slackNotes.length = 0;
+    plan = () => ({});
+    // Each test starts with no company key, no added login, no holds, and nothing spent.
+    delete process.env.TETHR_COMPANY_API_KEY;
+    fs.rmSync(process.env.TETHR_LOGINS_FILE!, { force: true });
+    await db.update(tethrRouteRuns).set({ runMeta: null }).where(eq(tethrRouteRuns.companyId, companyId));
+    await db.delete(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
+  });
+
+  describe("B1: only the CLI's own words can put a brain on hold", () => {
+    const QUOTED = [
+      "Search is paused for today. You've reached your Google Ads daily budget limit, and it resets Dec 1.",
+      "The page says: You've hit your weekly limit · resets Nov 12 at 9am. I'll keep trying.",
+      'From the email: "usage limit reached". Nothing else to report.',
+      "Stripe replied that your credit balance is too low to run this.",
+    ];
+
+    it("a turn that failed for another reason is never held for what the model wrote", async () => {
+      for (const [i, words] of QUOTED.entries()) {
+        // The model quoted limit wording (a web page, an email, a report), then the turn ran out of steps.
+        plan = () => ({ say: words, tool: true, outOfSteps: true });
+        const failed = await say(mark, thread(`quoted-${i}`), "Carry on with the checks");
+        expect(failed.row.status, words).toBe("failed");
+        expect(failed.meta, words).not.toHaveProperty("limit");
+        expect(activeHolds(companyId), words).toEqual([]);
+      }
+      // The same when the model's answer was the result and only the process exited badly:
+      // the adapter's error line quotes that answer, and it is still the model's.
+      plan = () => ({ say: SESSION_LIMIT, badExitAfterAnswer: true });
+      const quoted = await say(mark, thread("quoted-exit"), "What does the page say?");
+      expect(quoted.row.status).toBe("failed");
+      expect(quoted.meta).not.toHaveProperty("limit");
+      expect(activeHolds(companyId)).toEqual([]);
+      // Nothing was held, so the next message runs.
+      plan = () => ({});
+      expect((await say(mark, thread("quoted-exit"), "And now?")).row).toMatchObject({ status: "done", resultText: "Done." });
+      // Sign-in wording the model quoted doesn't mark a login signed out either.
+      const alecLogin = await loginFor(alec, "Alec");
+      plan = () => ({ say: "The docs page says: Invalid API key · Please run /login", tool: true, outOfSteps: true });
+      const quotedAuth = await say(alec, thread("quoted-auth"), "Read the setup page");
+      expect(quotedAuth.meta).not.toHaveProperty("signIn");
+      expect(getLogin(companyId, alecLogin.id)!.status).toBeNull();
+    });
+
+    it("still holds the brain when the CLI itself says the limit, and never for longer than eight days", async () => {
+      // The CLI's own sentence, as the error result's text, after the model had written something else.
+      plan = () => ({ say: "Looking at the numbers now.", cliError: SESSION_LIMIT });
+      const hit = await say(mark, thread("real-limit"), "Plan the week");
+      expect(hit.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^This Mac's login is out until .+ \(its session limit\)\.$/) });
+      expect(hit.meta!.limit).toMatchObject({ kind: "session", brain: "This Mac's login" });
+      expect(holdOn(companyId, MAC_BRAIN)).toMatchObject({ kind: "session" });
+      // A date that already passed would roll to next year: the hold rests the short default instead.
+      fs.rmSync(process.env.TETHR_LOGINS_FILE!, { force: true });
+      const twoDaysAgo = new Date(Date.now() - 2 * DAY).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      plan = () => ({ cliError: `You've hit your weekly limit · resets ${twoDaysAgo} at 9am` });
+      const before = Date.now();
+      await say(mark, thread("real-limit-past"), "Plan the month");
+      const hold = holdOn(companyId, MAC_BRAIN)!;
+      expect(hold.kind).toBe("weekly");
+      expect(new Date(hold.until).getTime() - before).toBeLessThanOrEqual(8 * DAY + 60_000);
+      expect(new Date(hold.until).getTime() - before).toBeLessThanOrEqual(6 * HOUR + 60_000);
+    });
+  });
+});

@@ -465,13 +465,19 @@ export interface TurnEndInput extends TurnBrainInput {
   actorId: string;
   result: AdapterExecutionResult | null;
   crash: string | null;
+  /** What the turn said (the model's answer): only to drop a bare limit sentence from the run's text. */
   text: string;
+  /**
+   * What the Claude CLI itself said about how the turn ended (events.ts cliWords:
+   * an error result's text, the adapter's error line when it isn't the model's
+   * answer). A usage limit and a sign-in problem are read from this and the crash
+   * only, never from the model's words.
+   */
+  cliSaid: string;
   /** The stream's limit events. */
   events: unknown[];
   /** The turn used a tool before it ended (it may have done something). */
   hadSteps: boolean;
-  /** The model wrote nothing (no output tokens): what the turn "said" is the CLI's own message. */
-  wroteNothing: boolean;
   stopped: boolean;
   /** The runner's own reading: it timed out, errored or exited badly. */
   failed: boolean;
@@ -495,8 +501,6 @@ export interface TurnEnd {
   cost: { costCents: number; billingType: string } | null;
 }
 
-/** How much of the end of a turn's text is read for a limit message. */
-const LIMIT_TAIL_CHARS = 600;
 const KEY_REFUSED = "The company key was refused. Check TETHR_COMPANY_API_KEY on the Environment page.";
 const CLI_MISSING = "Claude Code isn't installed on this computer, so tethr can't think. Install it, then sign in: claude auth login";
 
@@ -518,12 +522,14 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
   if (input.stopped) return end;
 
   const timeZone = getSetup(companyId).timezone;
-  // A limit is the last thing a turn says. An answer that only talks about limits isn't one:
-  // a turn that didn't fail counts only when the model wrote nothing and the CLI's limit
-  // sentence is all there is.
-  const said = [input.text.slice(-LIMIT_TAIL_CHARS), input.crash ?? ""].join("\n");
-  const cliSaidOnlyALimit = input.wroteNothing && !input.hadSteps && isOnlyALimitMessage(input.text);
-  const limit = (input.failed || cliSaidOnlyALimit) && !input.result?.timedOut ? limitFrom(input.result, said, input.events, { timeZone: cliTimeZone(timeZone), now }) : null;
+  // A limit is something the CLI says, never something the model writes: a web page, an
+  // email or a report the model quoted can't put a brain on hold. The adapter's own error
+  // line is in `cliSaid` only when it isn't the model's answer, so it isn't read again here.
+  // A turn that didn't fail counts only when the CLI's limit sentence is all there is.
+  const cli = [input.cliSaid, input.crash ?? ""].join("\n");
+  const outcome = { errorCode: input.result?.errorCode ?? null, retryNotBefore: input.result?.retryNotBefore ?? null };
+  const cliSaidOnlyALimit = !input.hadSteps && isOnlyALimitMessage(input.cliSaid);
+  const limit = (input.failed || cliSaidOnlyALimit) && !input.result?.timedOut ? limitFrom(outcome, cli, input.events, { timeZone: cliTimeZone(timeZone), now }) : null;
   if (limit) {
     const { hold } = await recordHold(companyId, picked.brain, limit, now);
     const turn = turnOf(input);
@@ -544,7 +550,7 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
     return end;
   }
   if (!input.failed) return end;
-  const trouble = troubleFrom(input.result, input.crash, input.text);
+  const trouble = troubleFrom(outcome, input.crash, input.cliSaid);
   const brain = picked.brain;
   if (trouble === "missing") {
     end.error = CLI_MISSING;

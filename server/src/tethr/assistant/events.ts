@@ -102,6 +102,32 @@ export function turnTokens(state: TurnState): TethrRunTokens | null {
   return s.input + s.cacheWrite + s.cacheRead + s.output > 0 ? { ...s } : null;
 }
 
+/**
+ * The result event's text when the CLI itself wrote it: an error result's
+ * text, or the text of a result in a turn where the model wrote nothing (no
+ * output in the result's own count, none streamed). Null when the text is the
+ * model's answer, or there is none.
+ */
+export function cliResultText(state: TurnState): string | null {
+  if (state.resultText === null) return null;
+  if (state.resultIsError) return state.resultText;
+  const modelWroteNothing = state.usage?.output === 0 && state.streamedUsage.output === 0;
+  return modelWroteNothing ? state.resultText : null;
+}
+
+/**
+ * What the CLI itself said about how the turn ended, never the model's words:
+ * the result's text when the CLI wrote it, and the adapter's error line unless
+ * that line quotes the model's answer (core's adapter puts the result's text
+ * in it). A usage limit and a sign-in problem are read from this only: a web
+ * page, an email or a report the model quoted can never put a brain on hold.
+ */
+export function cliWords(state: TurnState, adapterError: string | null | undefined): string {
+  const own = cliResultText(state);
+  const quotesTheAnswer = state.resultText !== null && own === null;
+  return [own, quotesTheAnswer ? null : adapterError].filter(Boolean).join("\n");
+}
+
 function relativeFile(file: string, ctx: EventContext): string {
   const abs = path.resolve(ctx.policy.cwd ?? ctx.policy.workspaceDir, file);
   for (const root of [ctx.mirrorRoot, ctx.policy.workspaceDir]) {

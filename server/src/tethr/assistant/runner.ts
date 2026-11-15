@@ -20,7 +20,7 @@ import { agentDenyRules, agentIdentityText, hasReportHeading, TEAM_TOOL_NAMES } 
 import { teamConnectorLabels, teamContextText, teamService, type TeamAgent } from "../team.js";
 import { getSetup } from "../setup.js";
 import { splitAttachments, withAttachments } from "./attachments.js";
-import { applyStreamLine, newTurnState } from "./events.js";
+import { applyStreamLine, cliWords, newTurnState } from "./events.js";
 import { buildSettings, ensureHookScript, issueHookToken, revokeHookToken, writeSettingsFile, type SlackReplyTarget } from "./gate.js";
 import { selfApiUrl } from "../self-url.js";
 import { stableThreadId } from "../ids.js";
@@ -832,8 +832,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     const ranBadly = !!crash || (!!result && (!!result.timedOut || !!result.errorMessage || turn.resultIsError || badExit));
     // Phase 32: what a turn on the company key cost, a usage limit (the brain goes on
     // hold), a sign-in that expired. A person's message that hit a limit before it did
-    // anything runs once more on the next brain, when the team chose "switch".
-    const ran = { picked, actorId: actor.id, result, crash, text: said, events: turn.limitEvents, hadSteps: turn.hops.length > 0, wroteNothing: ranMeta.tokens.output === 0, stopped, failed: ranBadly };
+    // anything runs once more on the next brain, when the team chose "switch". A limit
+    // and a sign-in are read from what the CLI itself said, never from the model's words.
+    const ran = { picked, actorId: actor.id, result, crash, text: said, cliSaid: cliWords(turn, result?.errorMessage), events: turn.limitEvents, hadSteps: turn.hops.length > 0, stopped, failed: ranBadly };
     const ended = await turnEnded(db, { companyId, threadId, job, choice, row, agent: member, ...ran, retried: !!retry, apiUsd: ranMeta.apiUsd });
     if (ended.rerunOn) {
       await finish(runId, { resultText: "", hops: [] });

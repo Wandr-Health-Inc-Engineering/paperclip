@@ -1,15 +1,18 @@
 import { tethrModelLabel, tethrModelTier } from "@paperclipai/shared";
-import { HOUR } from "../time.js";
+import { DAY, HOUR } from "../time.js";
 import { brainKey, loginsStore, type Brain, type Hold, type LimitKind } from "./logins.js";
 
-// "Out of usage", recognised (phase 32). A finished turn's result and text are
-// read for a usage limit: which one ran out and when it resets, in the setup
-// time zone. A sign-in that expired and a missing CLI are separate results with
+// "Out of usage", recognised (phase 32). What the Claude CLI itself said about
+// how a turn ended is read for a usage limit: which one ran out and when it
+// resets. A sign-in that expired and a missing CLI are separate results with
 // their own plain message. A brain that ran out is put on hold in the logins
 // store until its reset; holds lift by themselves.
 //
 // Only usage limits count. A busy or overloaded service ("rate limit",
 // "overloaded", 529) is a passing error, not a limit.
+//
+// A limit is something the CLI says, never something the model writes: callers
+// pass the CLI's own words only (events.ts cliWords), never a turn's answer.
 
 export interface Limit {
   kind: LimitKind;
@@ -261,11 +264,16 @@ function resetIn(near: string, opts: LimitOptions): Date | null {
   return from < 0 ? null : parseResetTime(near.slice(from), opts);
 }
 
+/** No limit resets further out than a month: a time past this was misread (a date that already passed rolls to next year). */
+const MAX_RESET_AHEAD_MS = 35 * DAY;
+
 /**
  * The usage limit a finished turn ran into, or null. `result` is what the
- * adapter reported, `text` everything the turn said (its answer and its error),
- * `events` the stream's limit events. Knows today's wording, the earlier ones,
- * the per-model variants and an API key that is out of room.
+ * adapter reported, `text` what the CLI itself said about how the turn ended
+ * (never the model's answer), `events` the stream's limit events. Knows today's
+ * wording, the earlier ones, the per-model variants and an API key that is out
+ * of room. A reset time in the past, or further out than any limit runs, is
+ * not taken: the limit then names no time.
  */
 export function limitFrom(result: TurnOutcome | null | undefined, text: string, events: unknown[] = [], opts: LimitOptions): Limit | null {
   const inText = findInText([text, result?.errorMessage ?? ""].join("\n"));
@@ -275,7 +283,8 @@ export function limitFrom(result: TurnOutcome | null | undefined, text: string, 
   const now = opts.now ?? new Date();
   const fromText = inText ? resetIn(inText.near, opts) : null;
   const fromAdapter = result?.retryNotBefore ? new Date(result.retryNotBefore) : null;
-  const resets = [fromText, inEvents?.resetsAt ? new Date(inEvents.resetsAt) : null, fromAdapter].find((at) => at && !Number.isNaN(at.getTime()) && at > now) ?? null;
+  const believable = (at: Date | null) => !!at && !Number.isNaN(at.getTime()) && at > now && at.getTime() - now.getTime() <= MAX_RESET_AHEAD_MS;
+  const resets = [fromText, inEvents?.resetsAt ? new Date(inEvents.resetsAt) : null, fromAdapter].find(believable) ?? null;
   return { kind: found.kind, ...(found.model ? { model: found.model } : {}), resetsAt: resets ? resets.toISOString() : null };
 }
 
@@ -322,10 +331,14 @@ export function slackLimitText(until: string, timeZone: string, now: Date = new 
 /** How long a brain rests when its limit named no reset time. A turn after that finds out whether it has room. */
 const REST_WITHOUT_A_TIME: Record<LimitKind, number> = { session: HOUR, weekly: 6 * HOUR, model: 6 * HOUR, key_budget: HOUR };
 
-/** When a brain that hit this limit may be tried again. */
+/** The longest a brain is held, whatever its reset time says: a week's limit and a day. Then one turn finds out whether it has room. */
+export const MAX_HOLD_MS = 8 * DAY;
+
+/** When a brain that hit this limit may be tried again: its reset, never more than eight days from now. */
 export function holdUntil(limit: Limit, now: Date = new Date()): Date {
   const resets = limit.resetsAt ? new Date(limit.resetsAt) : null;
-  return resets && resets > now ? resets : new Date(now.getTime() + REST_WITHOUT_A_TIME[limit.kind]);
+  const until = resets && resets > now ? resets.getTime() : now.getTime() + REST_WITHOUT_A_TIME[limit.kind];
+  return new Date(Math.min(until, now.getTime() + MAX_HOLD_MS));
 }
 
 /** Does a hold stop a turn on this model? A one-model hold stops only that model's family. */
@@ -350,7 +363,8 @@ const sameHold = (a: Hold, b: Pick<Hold, "brain" | "kind" | "model">) => a.brain
 /**
  * Put a brain on hold. One hold per brain, kind and model: hitting the same
  * limit again only moves its end. `fresh` says a hold started (nobody has been
- * told about it yet).
+ * told about it yet). Other holds whose time has come stay in the store until
+ * liftExpiredHolds lifts them: that is what starts the work that waited on them.
  */
 export async function recordHold(companyId: string, brain: Brain, limit: Limit, now: Date = new Date()): Promise<{ hold: Hold; fresh: boolean }> {
   const wanted = { brain: brainKey(brain), kind: limit.kind, ...(limit.model ? { model: limit.model } : {}) };
@@ -358,11 +372,10 @@ export async function recordHold(companyId: string, brain: Brain, limit: Limit, 
   let fresh = false;
   let hold!: Hold;
   await loginsStore.update(companyId, (s) => {
-    const running = (s.holds ?? []).filter((h) => new Date(h.until) > now);
-    const known = running.find((h) => sameHold(h, wanted));
+    const known = (s.holds ?? []).find((h) => sameHold(h, wanted) && new Date(h.until) > now);
     fresh = !known;
     hold = known ? { ...known, until } : { ...wanted, since: now.toISOString(), until };
-    return { ...s, holds: [...running.filter((h) => !sameHold(h, wanted)), hold] };
+    return { ...s, holds: [...(s.holds ?? []).filter((h) => !sameHold(h, wanted)), hold] };
   });
   return { hold, fresh };
 }
