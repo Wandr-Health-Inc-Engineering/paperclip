@@ -6,7 +6,6 @@ import { chatTaskResult, turnOutputs, waitForTurn, type ChatTaskResult } from ".
 import { openQuestions } from "./assistant/questions.js";
 import { choiceForJob, choiceForTurn } from "./assistant/model-choice.js";
 import { workHold } from "./assistant/brains.js";
-import { serialize } from "./atomic.js";
 import { logFailure } from "./best-effort.js";
 import { deliverAgentReport, type ReportOutcome } from "./team-report.js";
 import { agentRollupText, agentTaskText, type AgentIdentity, type ChildResult } from "./team-spec.js";
@@ -163,10 +162,8 @@ async function holdTaskForLimit(
     await tasks.setStatus(issueId, "cancelled", { agentId: ctx.agent.id });
   } else {
     await tasks.setStatus(issueId, "blocked", { agentId: ctx.agent.id });
-    // Two tasks of one agent can be held at the same moment: each adds itself to
-    // the list as it is now, one after the other, so neither drops the other.
-    const team = teamService(db);
-    await serialize(`tethr-held-tasks:${agent.agentId}`, async () => team.holdTask((await team.get(input.companyId, agent.tag)) ?? agent, issueId));
+    // Two tasks of one agent can be held at the same moment: holdTask adds each to the list as it is then.
+    await teamService(db).holdTask(agent, issueId);
   }
   return why;
 }

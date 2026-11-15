@@ -126,7 +126,6 @@ export interface TethrRouteResult {
 export interface TethrRouteRun {
   id: string;
   requestText: string;
-  requestedByUserId: string | null;
   invocationSource: string;
   /** "chat-system" marks a turn Tethr started (e.g. after an approval). */
   sourceKey?: string | null;
@@ -651,7 +650,9 @@ export interface TethrMember {
   title: string;
   role: "admin" | "member";
   status: "active" | "invited";
+  /** Their email and Slack ID come only to an admin; anyone else gets null and `slackLinked`. */
   slackUserId: string | null;
+  slackLinked?: boolean;
   /** Phase 31: a sign-in is tied to this person (the sign-in's own id stays on the server). */
   signInLinked?: boolean;
 }

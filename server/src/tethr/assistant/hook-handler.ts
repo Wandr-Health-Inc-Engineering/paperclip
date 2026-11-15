@@ -4,11 +4,12 @@ import { isTainted, markTainted } from "../chats.js";
 import { autonomyFor, getIntegrations, modeFor } from "../integrations.js";
 import { effectiveSettings, settingsOwner } from "../agent-settings.js";
 import { spendAdapterFor } from "../spend/adapters.js";
+import { approvalPastBudget } from "../spend/approved.js";
 import { checkSpend, type SpendCheck } from "../spend/guard.js";
 import { actionAllowed, actionSettled, approverName } from "../facts/actions.js";
 import { holdFor, teamOf } from "../facts/holds.js";
 import type { HookTokenContext } from "./gate.js";
-import { canonicalJson, consumeGrant, createPendingAction, findPending, inputHash, MAX_APPROVAL_INPUT_CHARS, recordFailure, recordOutcome, shortId } from "./grants.js";
+import { canonicalJson, committedByApprovals, consumeGrant, createPendingAction, findPending, inputHash, MAX_APPROVAL_INPUT_CHARS, recordFailure, recordOutcome, shortId } from "./grants.js";
 import { classify, decide, resolvesToPrivateHost } from "./policy.js";
 import { agentToolRefusal } from "../team-spec.js";
 import { sealedThreadTag } from "../learn/learner.js";
@@ -131,9 +132,11 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   const { mode, autonomy } = member ? effectiveSettings(cfg, settingsOwner(member, lead), c.connector) : { mode: modeFor(cfg, c.connector), autonomy: autonomyFor(cfg, c.connector) };
   // Spending: whether this call spends more (an account tethr can read knows a
   // budget cut isn't), and whether it stays under the cap that applies.
+  // Money approved on cards and not yet run counts like money spent (audit A4).
+  const hash = inputHash(toolName, toolInput);
   let spend: SpendCheck | null = null;
   if (c.connector && (mode === "auto" || mode === "ask") && (c.cls === "money" || (c.cls === "write" && spendAdapterFor(c.connector)))) {
-    spend = await checkSpend(ctx.companyId, c, toolInput, autonomy);
+    spend = await checkSpend(ctx.companyId, c, toolInput, autonomy, await committedByApprovals(db, ctx.companyId, c.connector, { threadId: ctx.threadId, hash }));
     c = spend.classified;
   }
   // The learner's research room holds nothing private, so a taint on its chat doesn't hold back its pages.
@@ -190,7 +193,13 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
       `Tethr approval gate: too long to review on an approval card, so it was not done — ${c.summary}. Make it shorter or split it up.`,
     );
   }
-  const hash = inputHash(toolName, toolInput);
+  const outOfBudget = await approvalPastBudget(db, ctx.companyId, ctx.threadId, hash);
+  if (outOfBudget) {
+    return preDecision(
+      "deny",
+      `Tethr approval gate: approved, but spending since then puts it past the approved budget, so it waits for an admin now (${shortId(outOfBudget)}) — ${c.summary}. Don't retry it; it runs once an admin approves it.`,
+    );
+  }
   const granted = await consumeGrant(db, ctx.companyId, ctx.threadId, hash);
   if (granted) {
     const blocked = await webBlocked();

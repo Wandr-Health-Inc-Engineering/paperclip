@@ -26,6 +26,10 @@ import { getRoster, normalizeOverseerRole, type OverseerRoster } from "./oversee
 import { contentPreview, wordCountLabel } from "./preview.js";
 import { setThrottle } from "./throttle.js";
 import { getIntegrations } from "./integrations.js";
+import { ADMIN_CARD_KINDS } from "./rights.js";
+import { slackCardCode, slackDecisionCode, slackDecisionWords } from "./slack-codes.js";
+
+export { slackCardCode, slackDecisionCode, slackDecisionWords };
 
 const SLACK_API = "https://slack.com/api";
 
@@ -81,6 +85,43 @@ interface SlackUser {
   id?: string;
   real_name?: string;
   profile?: { display_name?: string; real_name?: string; email?: string };
+  team_id?: string;
+  deleted?: boolean;
+  is_bot?: boolean;
+  /** A guest (single- or multi-channel). */
+  is_restricted?: boolean;
+  is_ultra_restricted?: boolean;
+  /** Someone tethr only shares a channel with across workspaces. */
+  is_stranger?: boolean;
+  enterprise_user?: { enterprise_id?: string };
+}
+
+/** The workspace tethr's Slack app is installed in. */
+export interface SlackHome {
+  teamId: string;
+  enterpriseId?: string | null;
+}
+
+/**
+ * Slack's email for a full member of tethr's own workspace, or null: never a guest,
+ * a bot, a removed account, or someone from another workspace through Slack Connect
+ * (security audit 2026-11-13, A8). Only such an email may tie a Slack account to a
+ * person on the team. Unknown workspace = nobody.
+ */
+export function fullMemberEmail(user: SlackUser | undefined, home: SlackHome | null): string | null {
+  if (!user || !home) return null;
+  if (user.deleted || user.is_bot || user.is_restricted || user.is_ultra_restricted || user.is_stranger) return null;
+  const sameWorkspace = user.team_id === home.teamId || (!!home.enterpriseId && user.enterprise_user?.enterprise_id === home.enterpriseId);
+  return sameWorkspace ? user.profile?.email?.trim() || null : null;
+}
+
+let home: SlackHome | null = null;
+/** tethr's own workspace (auth.test), read once it answers. */
+async function slackHome(): Promise<SlackHome | null> {
+  if (home) return home;
+  const data = await slackRead<{ team_id?: string; enterprise_id?: string }>("auth.test", {});
+  if (data?.team_id) home = { teamId: data.team_id, enterpriseId: data.enterprise_id ?? null };
+  return home;
 }
 const slackUserLabel = (u: SlackUser | undefined): string | null =>
   u?.profile?.display_name?.trim() || u?.real_name?.trim() || u?.profile?.real_name?.trim() || null;
@@ -91,16 +132,16 @@ export async function slackUserName(userId: string): Promise<string | null> {
   return slackUserLabel(data?.user);
 }
 
-/** The email Slack holds for a member (needs users:read.email), or null. Slack checks its own emails. */
+/** The email Slack holds for a full member of this workspace (needs users:read.email), or null. Slack checks its own emails. */
 export async function slackUserEmail(userId: string): Promise<string | null> {
-  const data = await slackRead<{ user?: SlackUser }>("users.info", { user: userId });
-  return data?.user?.profile?.email?.trim() || null;
+  const [data, workspace] = await Promise.all([slackRead<{ user?: SlackUser }>("users.info", { user: userId }), slackHome()]);
+  return fullMemberEmail(data?.user, workspace);
 }
 
-/** The Slack member with this email (needs users:read.email), or null. */
+/** The full member of this workspace with this email (needs users:read.email), or null. */
 export async function slackUserByEmail(email: string): Promise<{ slackUserId: string; name: string | null } | null> {
-  const data = await slackRead<{ user?: SlackUser }>("users.lookupByEmail", { email });
-  return data?.user?.id ? { slackUserId: data.user.id, name: slackUserLabel(data.user) } : null;
+  const [data, workspace] = await Promise.all([slackRead<{ user?: SlackUser }>("users.lookupByEmail", { email }), slackHome()]);
+  return data?.user?.id && fullMemberEmail(data.user, workspace) ? { slackUserId: data.user.id, name: slackUserLabel(data.user) } : null;
 }
 
 // ---- Slack's control characters ----------------------------------------------
@@ -843,6 +884,11 @@ export function slackDecisionIntent(text: string): "approve" | "reject" | null {
   return null;
 }
 
+/** A card a bare decision word may decide (in the prompt's own classic thread): never one that changes the team or spends. */
+export function bareWordDecides(card: { kind: string; sensitivity: string }): boolean {
+  return !ADMIN_CARD_KINDS.has(card.kind) && card.sensitivity !== "org" && card.sensitivity !== "spend";
+}
+
 /**
  * Who may approve/reject a staged item by replying in Slack: the people on the
  * overseer roster (Settings → overseers, by Slack member id) plus an optional
@@ -869,22 +915,23 @@ export function resolveSlackApprover(
   return null;
 }
 
-/** The admin behind a Slack account (a person on the team, or someone on the approver lists an admin keeps), or null. */
+/** The admin behind a Slack account (a person on the team, capped like their sign-in, or someone on the approver lists an admin keeps), or null. */
 async function slackAdmin(db: Db, companyId: string, slackUserId: string | undefined): Promise<{ name: string } | null> {
-  const { memberForSlackId } = await import("./identity.js");
+  const { memberForSlackId, whoIsMember } = await import("./identity.js");
   const member = await memberForSlackId(db, companyId, slackUserId);
-  if (member) return member.role === "admin" ? { name: member.name } : null;
+  if (member) return (await whoIsMember(db, companyId, member)).role === "admin" ? { name: member.name } : null;
   return resolveSlackApprover(getRoster(companyId), slackUserId);
 }
 
-/** The newest still-pending gated output produced in this Slack origin. */
+/** The newest still-pending gated output produced in this Slack origin; with a code, the one it names. */
 export async function findPendingGatedForThread(
   db: Db,
   companyId: string,
   sourceKey: string | null,
+  code: string | null = null,
 ): Promise<typeof tethrOutputs.$inferSelect | null> {
   if (!sourceKey) return null;
-  const [row] = await db
+  const rows = await db
     .select({ output: tethrOutputs })
     .from(tethrOutputs)
     .innerJoin(tethrRouteRuns, eq(tethrRouteRuns.id, tethrOutputs.routeRunId))
@@ -896,8 +943,8 @@ export async function findPendingGatedForThread(
       ),
     )
     .orderBy(desc(tethrOutputs.createdAt))
-    .limit(1);
-  return row?.output ?? null;
+    .limit(code ? 100 : 1);
+  return (code ? rows.find((r) => slackCardCode(r.output.id) === code) : rows[0])?.output ?? null;
 }
 
 function approvedMessage(output: typeof tethrOutputs.$inferSelect): string {
@@ -1137,16 +1184,26 @@ export async function routeInboundKickoff(
   if (sourceKey && !forceFresh) {
     const decision = slackDecisionIntent(requestText);
     if (decision) {
-      const pending = await findPendingGatedForThread(db, companyId, sourceKey);
+      const code = slackDecisionCode(requestText);
+      const pending = await findPendingGatedForThread(db, companyId, sourceKey, code);
+      if (pending && !code && !bareWordDecides(pending)) {
+        // A card that changes the team or spends money is never decided by a bare word (audit A5).
+        await postSlackMessage({
+          channel: interp.channel,
+          threadTs: interp.threadTs,
+          text: `To ${decision} "${pending.title}" from Slack, ${slackDecisionWords(pending.id)} here. Or decide it in the Queue.`,
+        });
+        return null;
+      }
       if (pending) {
         // Phase 31: a person on the team approves from Slack by the same rights as in the app
-        // (an admin; the asking agent's person; whoever asked, for an ordinary card). The overseer
-        // roster and the env list still name approvers an admin vouched for.
-        const { memberForSlackId } = await import("./identity.js");
+        // (an admin; the asking agent's person; whoever asked, for an ordinary card), capped like
+        // their sign-in. The overseer roster and the env list still name approvers an admin vouched for.
+        const { memberForSlackId, whoIsMember } = await import("./identity.js");
         const { cardRightsService } = await import("./card-rights.js");
         const member = await memberForSlackId(db, companyId, interp.userId);
         const mayDecide = member
-          ? ((await cardRightsService(db).decideViews(companyId, { role: member.role === "admin" ? "admin" : "member", memberId: member.id }, [pending])).get(pending.id)?.can ?? false)
+          ? ((await cardRightsService(db).decideViews(companyId, await whoIsMember(db, companyId, member), [pending], { deciding: decision === "approve" })).get(pending.id)?.can ?? false)
           : false;
         const approver = member && mayDecide ? { slackId: interp.userId!, name: member.name } : resolveSlackApprover(getRoster(companyId), interp.userId);
         if (!approver) {

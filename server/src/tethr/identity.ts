@@ -1,7 +1,7 @@
 import type { Request } from "express";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { authUsers, companyMemberships, instanceUserRoles, tethrMembers } from "@paperclipai/db";
+import { authUsers, companyMemberships, instanceUserRoles, tethrMembers, tethrRouteRuns } from "@paperclipai/db";
 import { oneLine } from "./goals.js";
 import { rightsOf, type TeamRole, type Who } from "./rights.js";
 import { injectionReason } from "./screen.js";
@@ -12,9 +12,9 @@ import { injectionReason } from "./screen.js";
 // is the admin, exactly as before.
 //
 // A sign-in is tied to a person three ways: an admin places them (placeUser), a
-// person added with an email signs in with that same email (linkByEmail), or
-// never by a display name. An admin seat is not claimed by an email alone,
-// because core doesn't verify emails: an admin places another admin by hand.
+// person added with an email signs in with that same email once core has verified
+// it (linkByEmail), or never by a display name. An admin seat is not claimed by an
+// email alone: an admin places another admin by hand.
 
 export type MemberRow = typeof tethrMembers.$inferSelect;
 
@@ -85,6 +85,93 @@ export async function memberForUserId(db: Db, companyId: string, userId: string 
   return (await linkedMember(db, companyId, userId)) ?? (userId === LOCAL_USER_ID ? firstAdmin(db, companyId) : null);
 }
 
+/** Does this sign-in run the instance? */
+async function runsInstance(db: Db, userId: string): Promise<boolean> {
+  const [admin] = await db.select({ id: instanceUserRoles.id }).from(instanceUserRoles).where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin"))).limit(1);
+  return !!admin;
+}
+
+/** Core's read-only membership for a stored sign-in: the same cap `roleOf` puts on a request. */
+async function readOnlyInCore(db: Db, companyId: string, userId: string | null): Promise<boolean> {
+  if (!userId || userId === LOCAL_USER_ID) return false;
+  const [membership] = await db
+    .select({ role: companyMemberships.membershipRole })
+    .from(companyMemberships)
+    .where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId), eq(companyMemberships.status, "active")))
+    .limit(1);
+  return membership?.role === "viewer" && !(await runsInstance(db, userId));
+}
+
+/**
+ * What a person on the team may do when they act away from a request (from Slack,
+ * through a stored decision, as the speaker of a chat turn): their role on the
+ * team, capped at reading when core gave their sign-in read-only access.
+ */
+export async function whoIsMember(db: Db, companyId: string, member: MemberRow): Promise<Who> {
+  if (member.status !== "active" || (await readOnlyInCore(db, companyId, member.userId))) return { role: "viewer", memberId: member.id };
+  return { role: member.role === "admin" ? "admin" : "member", memberId: member.id };
+}
+
+/**
+ * Is everyone on the team an admin (or is nobody on it yet)? Then whoever acts is
+ * an admin: the single-user install, where a turn tethr starts and a stored
+ * decision can only be the one person's.
+ */
+export async function everyoneIsAdmin(db: Db, companyId: string): Promise<boolean> {
+  const [other] = await db
+    .select({ id: tethrMembers.id })
+    .from(tethrMembers)
+    .where(and(eq(tethrMembers.companyId, companyId), ne(tethrMembers.role, "admin"), inArray(tethrMembers.status, ["active", "invited"])))
+    .limit(1);
+  return !other;
+}
+
+/**
+ * What the person behind a stored sign-in may do here (a decision recorded away
+ * from tethr's routes): someone on the team by their role, capped like a request;
+ * a sign-in on nobody's row only as an admin when it runs the instance (the
+ * single user of a local install before setup). null: nobody tethr knows.
+ */
+export async function whoIsUser(db: Db, companyId: string, userId: string): Promise<{ who: Who; member: MemberRow | null } | null> {
+  const member = await memberForUserId(db, companyId, userId);
+  if (member) return { who: await whoIsMember(db, companyId, member), member };
+  return userId === LOCAL_USER_ID || (await runsInstance(db, userId)) ? { who: { role: "admin", memberId: null }, member: null } : null;
+}
+
+/** Does the person behind a stored sign-in hold an admin's rights here? */
+export async function userIsAdmin(db: Db, companyId: string, userId: string | null | undefined): Promise<boolean> {
+  return !!userId && (await whoIsUser(db, companyId, userId))?.who.role === "admin";
+}
+
+/**
+ * Who a chat turn acts for (security audit 2026-11-13, A2): the person whose own
+ * message started it, with what they may do. null when nobody is speaking (a turn
+ * tethr started, or one that can't be found): tethr then acts on its own, and a
+ * change only an admin may make waits for one.
+ */
+export async function speakerOfTurn(db: Db, companyId: string, runId: string | null | undefined): Promise<Who | null> {
+  if (await everyoneIsAdmin(db, companyId)) return { role: "admin", memberId: null };
+  if (!runId || !isUuid(runId)) return null;
+  const [run] = await db
+    .select({ sourceKey: tethrRouteRuns.sourceKey, memberId: tethrRouteRuns.requestedByMemberId, userId: tethrRouteRuns.requestedByUserId })
+    .from(tethrRouteRuns)
+    .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.id, runId)))
+    .limit(1);
+  // Only a person's own message has a speaker (the runner gives every other turn a source key).
+  if (!run || run.sourceKey !== null) return null;
+  const member = await memberById(db, companyId, run.memberId);
+  if (member) return whoIsMember(db, companyId, member);
+  return { role: (await userIsAdmin(db, companyId, run.userId)) ? "admin" : "viewer", memberId: null };
+}
+
+/** Names for stored sign-in ids, for what the app is shown: the person tied to it, the first admin for a local install's user, else null. */
+export async function signInNames(db: Db, companyId: string): Promise<(userId: string) => string | null> {
+  const rows = await db.select({ userId: tethrMembers.userId, name: tethrMembers.name }).from(tethrMembers).where(eq(tethrMembers.companyId, companyId));
+  const byUser = new Map(rows.filter((r) => r.userId).map((r) => [r.userId!, r.name]));
+  const local = (await firstAdmin(db, companyId))?.name ?? null;
+  return (userId) => byUser.get(userId) ?? (userId === LOCAL_USER_ID ? local : null);
+}
+
 /** The active person with this Slack account. */
 export async function memberForSlackId(db: Db, companyId: string, slackUserId: string | null | undefined): Promise<MemberRow | null> {
   if (!slackUserId) return null;
@@ -116,12 +203,14 @@ async function unlinkedByEmail(db: Db, companyId: string, email: string, field: 
 /**
  * A sign-in with access to the company and no person yet: tie it to the one
  * unlinked person with the same email. Only the email core holds for that user
- * counts, never a name, and never for an admin's seat unless the sign-in already
- * runs the instance.
+ * counts, never a name, and only once core records it as verified (security
+ * audit 2026-11-13, A6: anyone could sign up with a teammate's address). Never
+ * an admin's seat unless the sign-in already runs the instance, which may also
+ * take its own seat before its email is verified (it holds every right anyway).
  */
 async function linkByEmail(db: Db, companyId: string, userId: string, instanceAdmin: boolean): Promise<MemberRow | null> {
-  const [user] = await db.select({ email: authUsers.email }).from(authUsers).where(eq(authUsers.id, userId)).limit(1);
-  if (!user?.email?.trim()) return null;
+  const [user] = await db.select({ email: authUsers.email, verified: authUsers.emailVerified }).from(authUsers).where(eq(authUsers.id, userId)).limit(1);
+  if (!user?.email?.trim() || !(user.verified || instanceAdmin)) return null;
   const person = await unlinkedByEmail(db, companyId, user.email, "userId");
   if (!person || (person.role === "admin" && !instanceAdmin)) return null;
   const [linked] = await db
@@ -239,9 +328,7 @@ async function canSignInTo(db: Db, companyId: string, userId: string): Promise<b
     .from(companyMemberships)
     .where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId), eq(companyMemberships.status, "active")))
     .limit(1);
-  if (membership) return true;
-  const [admin] = await db.select({ id: instanceUserRoles.id }).from(instanceUserRoles).where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin"))).limit(1);
-  return !!admin;
+  return !!membership || runsInstance(db, userId);
 }
 
 /** An admin ties a sign-in to a person on the team. One sign-in, one person. */

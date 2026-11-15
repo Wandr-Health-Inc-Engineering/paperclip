@@ -26,24 +26,30 @@ function toolOf(c: Classified): string {
 /** Why spending asks while tethr's own record of the month is lost. */
 export const SPEND_COUNT_UNKNOWN_NOTE = "tethr lost its record of what it spent this month, so spending asks until an admin clears that on the Integrations page";
 
-export async function checkSpend(companyId: string, c: Classified, input: Record<string, unknown>, autonomy: ConnectorAutonomy): Promise<SpendCheck> {
-  const check = await assessSpend(companyId, c, input, autonomy);
+/**
+ * `committedUsd`: money approved on cards for this connection and not yet run
+ * (grants.ts committedByApprovals). It counts against the cap like money already
+ * planned or spent, so several cards can't each fit the same room (audit A4).
+ */
+export async function checkSpend(companyId: string, c: Classified, input: Record<string, unknown>, autonomy: ConnectorAutonomy, committedUsd = 0): Promise<SpendCheck> {
+  const check = await assessSpend(companyId, c, input, autonomy, committedUsd);
   // Fail safe: with the month's count unknown, nothing that spends runs on its own.
   if (check.classified.cls !== "money" || !spendCountUnknown(companyId)) return check;
   return { ...check, withinCap: false, spendNote: SPEND_COUNT_UNKNOWN_NOTE };
 }
 
-async function assessSpend(companyId: string, c: Classified, input: Record<string, unknown>, autonomy: ConnectorAutonomy): Promise<SpendCheck> {
+async function assessSpend(companyId: string, c: Classified, input: Record<string, unknown>, autonomy: ConnectorAutonomy, committedUsd: number): Promise<SpendCheck> {
   const cap = autonomy.spend.monthlyCapUsd;
   const capText = (currency: string) => (cap !== null ? `the cap is ${formatMoney(cap, currency)} a month` : "no monthly cap is set");
+  const counting = (currency: string) => (committedUsd > 0 ? `, counting ${formatMoney(committedUsd, currency)} approved and not yet run` : "");
   const adapter = spendAdapterFor(c.connector);
   if (adapter && (c.cls === "money" || c.cls === "write")) {
     try {
       const assessment = await adapter.assess(companyId, toolOf(c), input);
       if (assessment.monthlyDelta <= 0) return { classified: { ...c, cls: c.cls === "money" ? "write" : c.cls }, withinCap: true, spendNote: null, amount: null };
       const planned = await adapter.plannedMonthly();
-      const after = planned.amount + assessment.monthlyDelta;
-      const where = `${formatMoney(after, planned.currency)} a month planned after this; ${capText(planned.currency)}`;
+      const after = planned.amount + assessment.monthlyDelta + committedUsd;
+      const where = `${formatMoney(after, planned.currency)} a month planned after this${counting(planned.currency)}; ${capText(planned.currency)}`;
       return {
         classified: { ...c, cls: "money" },
         withinCap: cap !== null && after <= cap && !assessment.personEdit,
@@ -58,11 +64,11 @@ async function assessSpend(companyId: string, c: Classified, input: Record<strin
   if (c.cls !== "money") return { classified: c, withinCap: false, spendNote: null, amount: null };
   const amount = monthlyAmountOf(input);
   if (amount === null) return { classified: c, withinCap: false, spendNote: "tethr can't tell how much this spends, so it asks", amount: null };
-  const after = spentThisMonth(companyId, c.connector ?? "") + amount;
+  const after = spentThisMonth(companyId, c.connector ?? "") + amount + committedUsd;
   return {
     classified: c,
     withinCap: cap !== null && after <= cap,
-    spendNote: `${formatMoney(after)} through tethr this month after this; ${capText("USD")}`,
+    spendNote: `${formatMoney(after)} through tethr this month after this${counting("USD")}; ${capText("USD")}`,
     amount,
   };
 }

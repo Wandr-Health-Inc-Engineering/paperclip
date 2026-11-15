@@ -13,6 +13,7 @@ import { createChecklist, getChecklist } from "../tethr/assistant/checklists.ts"
 import { addSideChat, setSideChatShared } from "../tethr/chats.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { fromLine } from "../tethr/identity.ts";
+import { slackCardCode } from "../tethr/slack-codes.ts";
 import { getIntegrations } from "../tethr/integrations.ts";
 import { can, canAnswer, canChangeAgent, canChangeMessage, canDecideCard, canRunAgain, cardDeciders, refusalFor, RIGHT_KEYS, rightsOf, type CardFacts, type Who } from "../tethr/rights.ts";
 import { routeInboundKickoff } from "../tethr/slack.ts";
@@ -158,9 +159,9 @@ describePg("identity and rights on the server", () => {
   const api = (who: keyof typeof apps) => request(apps[who]);
   const url = (p: string) => `/api/tethr/${companyId}${p}`;
 
-  async function signIn(userId: string, name: string, email: string, role = "operator") {
+  async function signIn(userId: string, name: string, email: string, role = "operator", emailVerified = false) {
     const now = new Date();
-    await db.insert(authUsers).values({ id: userId, name, email, emailVerified: false, createdAt: now, updatedAt: now });
+    await db.insert(authUsers).values({ id: userId, name, email, emailVerified, createdAt: now, updatedAt: now });
     await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: userId, status: "active", membershipRole: role });
   }
 
@@ -284,8 +285,11 @@ describePg("identity and rights on the server", () => {
     expect((await db.select().from(tethrMembers).where(eq(tethrMembers.id, dana!.id)))[0]).toMatchObject({ userId: null, status: "invited" });
     await db.delete(authUsers).where(eq(authUsers.id, "u-outsider"));
 
-    // The email core holds matches (whatever the case): linked, and active from then on.
+    // The email core holds matches but core hasn't verified it (anyone can sign up with an address): no link.
     await signIn("u-dana", "D. Okoye", "dana@example.test");
+    expect(await me(session("u-dana", "operator"))).toMatchObject({ onTeam: false, member: null });
+    // Verified, and it matches (whatever the case): linked, and active from then on.
+    await db.update(authUsers).set({ emailVerified: true }).where(eq(authUsers.id, "u-dana"));
     expect(await me(session("u-dana", "operator"))).toMatchObject({ role: "member", onTeam: true, member: { id: dana!.id } });
     expect((await db.select().from(tethrMembers).where(eq(tethrMembers.id, dana!.id)))[0]).toMatchObject({ userId: "u-dana", status: "active" });
   });
@@ -633,13 +637,13 @@ describePg("identity and rights on the server", () => {
     const tethrs = await makeCard(tethrAgentId, "@tethr");
     await inChatOf("admin", tethrs);
 
-    // Alec is on the team, but tethr's own outward card is an admin's.
-    expect(await routeInboundKickoff(db, { requestText: "approve", channel: "D7", threadTs: "7.2", isDM: true, userId: "UALEC0001" })).toBeNull();
+    // Alec is on the team, but tethr's own outward card is an admin's. (A reply names the card by its code.)
+    expect(await routeInboundKickoff(db, { requestText: `approve ${slackCardCode(inAlecs.id)}`, channel: "D7", threadTs: "7.2", isDM: true, userId: "UALEC0001" })).toBeNull();
     expect(posts.at(-1)!.text).toBe(`"${inAlecs.title}" waits on Mark Karam: only they or an admin can approve it.`);
     expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, inAlecs.id)))[0]!.status).toBe("gated");
     await api("admin").post(url(`/outputs/${inAlecs.id}/decide`)).send({ decision: "reject" }).expect(200);
 
-    expect(await routeInboundKickoff(db, { requestText: "reject", channel: "D1", threadTs: "1.2", isDM: true, userId: "UMARK0001" })).toBeNull();
+    expect(await routeInboundKickoff(db, { requestText: `reject ${slackCardCode(tethrs.id)}`, channel: "D1", threadTs: "1.2", isDM: true, userId: "UMARK0001" })).toBeNull();
     expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, tethrs.id)))[0]).toMatchObject({ status: "rejected", meta: { decidedBy: { memberId: mark.id, name: "Mark Karam" } } });
 
     // The pause switch: an admin's, in Slack too.

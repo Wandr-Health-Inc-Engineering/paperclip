@@ -370,8 +370,14 @@ describeEmbeddedPostgres("tethr Tinkr (org mechanic)", () => {
     const [stillGated2] = await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, staged!.id));
     expect(stillGated2.status).toBe("gated");
 
-    // The roster's growth overseer approves → applied, and the approval names them.
+    // A bare word never decides a card that changes the team (security audit A5): it names the code to send.
     await routeInboundKickoff(db, { requestText: "approve", channel: "CAPPROVERS", isDM: true, userId: "UMARK" });
+    const [stillGated3] = await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, staged!.id));
+    expect(stillGated3.status).toBe("gated");
+
+    // The roster's growth overseer approves it by its code → applied, and the approval names them.
+    const { slackCardCode } = await import("../tethr/slack-codes.ts");
+    await routeInboundKickoff(db, { requestText: `approve ${slackCardCode(staged!.id)}`, channel: "CAPPROVERS", isDM: true, userId: "UMARK" });
     const [decided] = await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, staged!.id));
     expect(decided.status).not.toBe("gated");
     const [approval] = await db.select().from(approvals).where(eq(approvals.id, decided.approvalId!));

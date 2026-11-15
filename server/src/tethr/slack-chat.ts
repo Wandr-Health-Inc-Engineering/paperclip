@@ -13,10 +13,10 @@ import { logFailure } from "./best-effort.js";
 import * as chats from "./chats.js";
 import { cardRightsService } from "./card-rights.js";
 import { companyProfileService } from "./company.js";
-import { linkSlackByEmail, memberForSlackId, type MemberRow } from "./identity.js";
+import { linkSlackByEmail, memberForSlackId, whoIsMember, type MemberRow } from "./identity.js";
 import { getIntegrations } from "./integrations.js";
 import { ownChatsService } from "./own-chats.js";
-import type { Who } from "./rights.js";
+import { can, type Who } from "./rights.js";
 import {
   chunkSlackText,
   isSlackFileUrl,
@@ -31,6 +31,7 @@ import {
   toSlackMrkdwn,
 } from "./slack.js";
 import { getSetup, updateSetup } from "./setup.js";
+import { slackCardCode, slackDecisionCode, slackDecisionWords } from "./slack-codes.js";
 import { slackLimitText } from "./assistant/limits.js";
 import { HOUR, SECOND } from "./time.js";
 
@@ -112,9 +113,6 @@ export async function chatBrainAsker(db: Db, companyId: string, slackUserId: str
   const member = await slackMember(db, companyId, slackUserId);
   return member ? { slackId: slackUserId, name: member.name, member } : null;
 }
-
-/** A person on the team as rights.ts sees them. */
-export const whoIs = (member: MemberRow): Who => ({ role: member.role === "admin" ? "admin" : "member", memberId: member.id });
 
 // ---- a sender tethr doesn't know ----------------------------------------------------
 
@@ -242,25 +240,40 @@ const acks = new Map<string, NodeJS.Timeout>();
  * there first; someone else who mentions it in the same thread gets a side chat
  * of their own, so nobody writes in another person's chat from Slack.
  */
-async function slackChatOf(db: Db, companyId: string, sourceKey: string | null, member: MemberRow): Promise<{ key: string; threadId: string | null } | null> {
+async function slackChatOf(db: Db, companyId: string, sourceKey: string | null, member: MemberRow, who: Who): Promise<{ key: string; threadId: string | null } | null> {
   if (!sourceKey) return null;
   const first = chats.slackLinkedThread(companyId, sourceKey);
   if (!first) return { key: sourceKey, threadId: null };
-  if ((await ownChatsService(db).accessFor(companyId, whoIs(member), first)).write) return { key: sourceKey, threadId: first };
+  if ((await ownChatsService(db).accessFor(companyId, who, first)).write) return { key: sourceKey, threadId: first };
   const own = `${sourceKey}|${member.id}`;
   return { key: own, threadId: chats.slackLinkedThread(companyId, own) };
 }
 
-/** The newest card still waiting on a person in this chat. */
-async function pendingCardInThread(db: Db, companyId: string, threadId: string) {
-  const [row] = await db
+const WAITING = ["gated", "changes_requested"];
+
+/** The cards still waiting on a person in this chat, newest first. */
+async function pendingCardsInThread(db: Db, companyId: string, threadId: string) {
+  const rows = await db
     .select({ output: tethrOutputs })
     .from(tethrOutputs)
     .innerJoin(tethrRouteRuns, eq(tethrRouteRuns.id, tethrOutputs.routeRunId))
-    .where(and(eq(tethrOutputs.companyId, companyId), eq(tethrRouteRuns.threadId, threadId), inArray(tethrOutputs.status, ["gated", "changes_requested"])))
+    .where(and(eq(tethrOutputs.companyId, companyId), eq(tethrRouteRuns.threadId, threadId), inArray(tethrOutputs.status, WAITING)))
     .orderBy(desc(tethrOutputs.createdAt))
-    .limit(1);
-  return row?.output ?? null;
+    .limit(20);
+  return rows.map((r) => r.output);
+}
+
+/** The one waiting card a reply's code names. Two waiting cards with one code: neither (decide it in tethr). */
+async function pendingCardByCode(db: Db, companyId: string, code: string) {
+  const rows = await db.select().from(tethrOutputs).where(and(eq(tethrOutputs.companyId, companyId), inArray(tethrOutputs.status, WAITING)));
+  const named = rows.filter((o) => o.approvalId && slackCardCode(o.id) === code);
+  return named.length === 1 ? named[0]! : null;
+}
+
+/** What tethr says to a bare "approve" while cards wait: which code to send. In a channel, no titles. */
+function whichCardText(decision: "approve" | "reject", cards: Array<{ id: string; title: string }>, dm: boolean): string {
+  if (!dm || cards.length > 5) return `Say which card: ${decision} it with the code from its message (e.g. *${decision} 1234*), or decide it in tethr.`;
+  return `Say which card: ${cards.map((c) => `*${c.title}*: ${slackDecisionWords(c.id)}`).join("; ")}. Or decide it in tethr.`;
 }
 
 /**
@@ -281,19 +294,33 @@ export async function startSlackChatTurn(
     await reply("I couldn't tell who sent that, so I haven't acted on it.");
     return null;
   }
+  // What they may do, capped like their sign-in (core's read-only access reads only, in Slack too).
+  const who = await whoIsMember(db, companyId, member);
+  if (!can(who, "work")) {
+    await reply("You can read tethr, but not use it to do things yet, so I haven't acted on that. Ask an admin.");
+    return null;
+  }
   // A DM is the sender's own main chat; a channel thread is a side chat of theirs.
-  const link = req.isDM ? null : await slackChatOf(db, companyId, slackSourceKey(req), member);
+  const link = req.isDM ? null : await slackChatOf(db, companyId, slackSourceKey(req), member, who);
   const threadId = req.isDM ? await ownChatsService(db).mainThreadOfMember(companyId, member.id) : (link?.threadId ?? null);
 
-  // "approve" / "reject" in a conversation with a card waiting decides it.
+  // "approve 4821" / "reject 4821" decides the waiting card with that code (audit A5): a bare word
+  // decides nothing, it asks which card.
   const decision = slackDecisionIntent(req.requestText);
-  if (decision && threadId && !req.files?.length) {
-    const card = await pendingCardInThread(db, companyId, threadId);
+  if (decision && !req.files?.length) {
+    const code = slackDecisionCode(req.requestText);
+    const card = code ? await pendingCardByCode(db, companyId, code) : null;
+    const waiting = card || !threadId ? [] : await pendingCardsInThread(db, companyId, threadId);
+    if (!card && waiting.length) {
+      await reply(`${code ? `No card is waiting with the code ${code}. ` : ""}${whichCardText(decision, waiting, req.isDM === true)}`);
+      return null;
+    }
     if (card) {
       // The same rights as in the app: an admin, the asking agent's person, or (an ordinary card) whoever asked.
-      const view = (await cardRightsService(db).decideViews(companyId, whoIs(member), [card])).get(card.id);
-      if (view && !view.can) {
-        await reply(`"${card.title}" waits on ${view.waitingOn ?? "an admin"}: only they or an admin can ${decision} it.`);
+      // A money card's budget is checked again on approval. No answer about their rights is a no.
+      const view = (await cardRightsService(db).decideViews(companyId, who, [card], { deciding: decision === "approve" })).get(card.id);
+      if (!view?.can) {
+        await reply(`"${card.title}" waits on ${view?.waitingOn ?? "an admin"}: only they or an admin can ${decision} it.`);
         return null;
       }
       const { gatingService } = await import("./gating.js");
@@ -349,7 +376,7 @@ export async function startSlackChatTurn(
   // A message in Slack is an answer to what was open in that chat, like one typed in the app.
   if (threadId) {
     const answerer = { by: `${asker.name} (Slack)`, memberId: member.id, name: member.name };
-    await closeQuestionsAnsweredInChat(companyId, threadId, answerer, new Date(), await cardRightsService(db).answerable(companyId, whoIs(member), threadId));
+    await closeQuestionsAnsweredInChat(companyId, threadId, answerer, new Date(), await cardRightsService(db).answerable(companyId, who, threadId));
   }
   // The turn runs as the person who wrote it: their name opens the message, and the run records them.
   const ids = await getAssistantRunner(db).send({
@@ -434,13 +461,14 @@ export async function deliverSlackTurn(
   }
   for (const chunk of answerChunks(answer)) await poster({ channel: t.channel, threadTs: t.threadTs, text: chunk });
   if (cards.length) {
+    // Each card carries its own code: a reply decides the card it names (audit A5).
     await poster({
       channel: t.channel,
       threadTs: t.threadTs,
       text:
         cards.length === 1
-          ? `Waiting for your approval: *${cards[0]!.title}*. Reply *approve* or *reject* here, or decide it in tethr.`
-          : `Waiting for your approval: ${cards.map((c) => `*${c.title}*`).join("; ")}. Reply *approve* or *reject* here to decide the newest, or decide them in tethr.`,
+          ? `Waiting for your approval: *${cards[0]!.title}*. To decide it here, ${slackDecisionWords(cards[0]!.id)}; or decide it in tethr.`
+          : `Waiting for your approval: ${cards.map((c) => `*${c.title}* (${slackDecisionWords(c.id)})`).join("; ")}. Or decide them in tethr.`,
     });
   }
   logger.debug({ runId: input.runId, privately }, "tethr slack: chat answer posted");

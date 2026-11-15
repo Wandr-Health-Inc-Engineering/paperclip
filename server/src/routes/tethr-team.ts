@@ -10,7 +10,7 @@ import * as chats from "../tethr/chats.js";
 import { ownChatsService } from "../tethr/own-chats.js";
 import { adminFirstName, companyProfileService } from "../tethr/company.js";
 import { autonomyFor, getIntegrations, modeFor } from "../tethr/integrations.js";
-import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, type AgentSettings } from "../tethr/agent-settings.js";
+import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, widensSettings, type AgentSettings } from "../tethr/agent-settings.js";
 import { kindsForConnector } from "../tethr/assistant/policy.js";
 import { choiceForTurn, ModelChoiceError, parseChoicePatch } from "../tethr/assistant/model-choice.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
@@ -35,16 +35,48 @@ import { agentRunsOn } from "../tethr/assistant/brains.js";
 // starting team" (a system turn in the main chat; under "Ask me" it only makes
 // approval cards). Mounted by tethrRoutes (routes/tethr.ts).
 
-/** The tools whose monthly cap a settings save names (so the connection's one budget follows it). */
-function capsGiven(tools: unknown): string[] {
-  if (!tools || typeof tools !== "object") return [];
-  return Object.entries(tools as Record<string, unknown>)
-    .filter(([, value]) => {
-      const spend = (value as { autonomy?: { spend?: unknown } } | null)?.autonomy?.spend;
-      return !!spend && typeof spend === "object" && "monthlyCapUsd" in spend;
-    })
-    .map(([tool]) => tool);
+/** The monthly cap a settings save gives for one tool, as the agent's settings would read it; undefined when it gives none. */
+function capGiven(tools: unknown, tool: string): number | null | undefined {
+  const spend = ((tools as Record<string, unknown> | null)?.[tool] as { autonomy?: { spend?: unknown } } | null)?.autonomy?.spend;
+  if (!spend || typeof spend !== "object" || !("monthlyCapUsd" in spend)) return undefined;
+  const raw = (spend as { monthlyCapUsd?: unknown }).monthlyCapUsd;
+  const n = raw === null || raw === "" || raw === undefined ? null : Number(raw);
+  return n !== null && Number.isFinite(n) ? Math.round(n) : null;
 }
+
+/**
+ * The tools whose monthly cap a settings save changes (so the connection's one
+ * budget follows it). The sheet sends back the cap it shows with every change to
+ * a tool; a cap equal to what was shown is not a change (SF.10, 2026-11-13: an
+ * icon or a mode saved again used to rewrite the connection's budget).
+ */
+function capsChanged(tools: unknown, shown: (tool: string) => number | null): string[] {
+  if (!tools || typeof tools !== "object") return [];
+  return Object.keys(tools as Record<string, unknown>).filter((tool) => {
+    const given = capGiven(tools, tool);
+    return given !== undefined && given !== shown(tool);
+  });
+}
+
+/** A save's tools without the caps it only sent back unchanged, so the agent keeps its own. */
+function withoutUnchangedCaps(tools: unknown, changed: string[]): unknown {
+  if (!tools || typeof tools !== "object" || Array.isArray(tools)) return tools;
+  return Object.fromEntries(
+    Object.entries(tools as Record<string, unknown>).map(([tool, value]) => {
+      const autonomy = (value as { autonomy?: { spend?: unknown } } | null)?.autonomy;
+      if (changed.includes(tool) || !autonomy || typeof autonomy.spend !== "object" || !autonomy.spend) return [tool, value];
+      const { monthlyCapUsd: _sentBack, ...spend } = autonomy.spend as Record<string, unknown>;
+      return [tool, { ...(value as Record<string, unknown>), autonomy: { ...autonomy, spend } }];
+    }),
+  );
+}
+
+/**
+ * What an agent's person asked for goes past what an admin set (security audit
+ * 2026-11-13, A3): new tools, a wider mode, kinds that run on their own, a bigger
+ * budget, more runs. Only an admin lets an agent do more.
+ */
+class WiderThanAdminSet extends Error {}
 
 export function tethrTeamRoutes(db: Db): Router {
   const router = Router();
@@ -242,7 +274,10 @@ export function tethrTeamRoutes(db: Db): Router {
       refuse(res, `Only an admin or ${agent.owner?.name ?? "the person it answers to"} can change ${agent.tag}'s settings.`);
       return;
     }
-    if (caller.role !== "admin" && (body.ownerMemberId !== undefined || capsGiven(body.tools).length)) {
+    // The caps the sheet showed: what this agent runs under now.
+    const shownCap = (tool: string) => effectiveSettings(getIntegrations(companyId), agent, tool).autonomy.spend.monthlyCapUsd;
+    const newCaps = capsChanged(body.tools, shownCap);
+    if (caller.role !== "admin" && (body.ownerMemberId !== undefined || newCaps.length)) {
       refuse(res, body.ownerMemberId !== undefined ? `Only an admin can change who ${agent.tag} answers to.` : "Only an admin can change a connection's approved budget.");
       return;
     }
@@ -256,6 +291,8 @@ export function tethrTeamRoutes(db: Db): Router {
         if (off.length) throw new TeamInputError(`${off.join(", ")} ${off.length === 1 ? "is" : "are"} off in Integrations; switch it on there first.`);
         const beyondLead = lead ? wanted.filter((c) => !lead.connectors.includes(c)) : [];
         if (beyondLead.length) throw new TeamInputError(`A sub-agent can only use tools its lead has; ${lead!.tag} doesn't have ${beyondLead.join(", ")}.`);
+        const added = wanted.filter((c) => !agent.connectors.includes(c));
+        if (caller.role !== "admin" && added.length) throw new WiderThanAdminSet(`new tools (${added.join(", ")})`);
         patch.connectors = wanted;
       }
       if (body.tools !== undefined) {
@@ -276,11 +313,12 @@ export function tethrTeamRoutes(db: Db): Router {
                   return [t, { mode: mode === "off" ? "read" : mode, autonomy: autonomyFor(cfg, t) }];
                 }),
             );
-        patch.settings = { ...before, ...parseAgentSettings(body.tools, tools, { byPerson: true, before }) };
+        patch.settings = { ...before, ...parseAgentSettings(withoutUnchangedCaps(body.tools, newCaps), tools, { byPerson: true, before }) };
+        if (caller.role !== "admin" && widensSettings(before, patch.settings)) throw new WiderThanAdminSet("a wider mode, or something running on its own");
         // There is one budget per connection (phase 30): a cap typed in an agent's sheet is the
         // connection's approved budget, for tethr and every agent that uses it.
         const who = { by: caller.name ? { kind: "person" as const, name: caller.name } : await personBy(db, companyId, actor.actorId), how: "by_hand" as const };
-        for (const tool of capsGiven(body.tools)) {
+        for (const tool of newCaps) {
           const cap = patch.settings[tool]?.autonomy.spend.monthlyCapUsd ?? null;
           await setApprovedBudget(db, companyId, tool, cap, who);
         }
@@ -289,11 +327,13 @@ export function tethrTeamRoutes(db: Db): Router {
         const n = Number(body.budgetMonthlyUsd);
         if (!Number.isFinite(n) || n < 1 || n > TEAM_LIMITS.budgetMaxUsd) throw new TeamInputError(`The monthly budget is 1 to ${TEAM_LIMITS.budgetMaxUsd} dollars.`);
         patch.budgetMonthlyUsd = Math.round(n * 100) / 100;
+        if (caller.role !== "admin" && Math.round(patch.budgetMonthlyUsd * 100) > agent.budgetMonthlyCents) throw new WiderThanAdminSet("a bigger monthly budget");
       }
       if (body.maxRunsPerDay !== undefined) {
         const n = Number(body.maxRunsPerDay);
         if (!Number.isInteger(n) || n < 1 || n > TEAM_LIMITS.runsMax) throw new TeamInputError(`Runs a day is a whole number from 1 to ${TEAM_LIMITS.runsMax}.`);
         patch.maxRunsPerDay = n;
+        if (caller.role !== "admin" && n > agent.maxRunsPerDay) throw new WiderThanAdminSet("more runs a day");
       }
       // Its icon is its own, a sub-agent's too (it's not one of the settings that live on a lead).
       if (body.icon !== undefined) patch.icon = validateIcon(body.icon);
@@ -317,7 +357,7 @@ export function tethrTeamRoutes(db: Db): Router {
         res.status(400).json({ error: "Nothing to change." });
         return;
       }
-      const updated = await team.update(companyId, agent.tag, patch, { userId: actor.actorId });
+      const updated = await team.update(companyId, agent.tag, patch, { userId: actor.actorId, name: caller.name });
       // Its tools, settings, limits, schedule and person reach tethr through the change feed
       // (team.update). Its job's wording isn't in the feed, so tethr gets a note for that.
       const { title, mission, instructions, needs, skills } = patch;
@@ -327,6 +367,10 @@ export function tethrTeamRoutes(db: Db): Router {
       }
       res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner, model: updated.model, effort: updated.effort });
     } catch (err) {
+      if (err instanceof WiderThanAdminSet) {
+        refuse(res, `Only an admin can let ${agent.tag} do more than an admin set: ${err.message}. Nothing was changed. Ask an admin, or ask tethr to send them a card.`);
+        return;
+      }
       if (err instanceof TeamInputError || err instanceof AgentSettingsError || err instanceof ModelChoiceError) {
         res.status(400).json({ error: err.message });
         return;
@@ -391,7 +435,7 @@ export function tethrTeamRoutes(db: Db): Router {
     }
     try {
       // tethr hears through the change feed (team.setPaused).
-      const agent = await teamService(db).setPaused(companyId, String(req.params.tag), req.body?.paused !== false, { userId: actor.actorId });
+      const agent = await teamService(db).setPaused(companyId, String(req.params.tag), req.body?.paused !== false, { userId: actor.actorId, name: caller.name });
       res.json({ tag: agent.tag, paused: agent.paused });
     } catch (err) {
       if (err instanceof TeamInputError) {

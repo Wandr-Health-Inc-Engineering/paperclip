@@ -14,6 +14,7 @@ import { driveService } from "./drive.js";
 import { instantiateAgentFromSpec } from "./factory.js";
 import type { Decider } from "./identity.js";
 import type { ReplaceChange } from "./memory/notes.js";
+import { slackDecisionWords } from "./slack-codes.js";
 import { notificationService } from "./notify.js";
 import { trackerService, type TrackerName } from "./state.js";
 
@@ -698,7 +699,7 @@ export function gatingService(db: Db) {
       const { from } = await setApprovedBudget(db, companyId, connection, monthlyUsd, {
         by: byTag(typeof meta.agentTag === "string" ? meta.agentTag : null),
         how: "approved",
-        approvedBy: await personName(db, companyId, reviewer),
+        approvedBy: await personName(db, companyId, reviewer, (meta.decidedBy as { name?: string } | undefined)?.name),
         threadId,
         why: typeof budget.why === "string" ? budget.why : null,
       });
@@ -902,8 +903,20 @@ export function gatingService(db: Db) {
       } else {
         const tag = String(meta.tag ?? "");
         const patch = (meta.patch ?? {}) as Parameters<typeof team.update>[2];
+        const owns = Array.isArray(meta.owns) ? meta.owns.filter((l): l is string => typeof l === "string") : null;
+        // Which connections it owns (an admin's call, asked for by tethr): checked again, it may have lost a tool since.
+        const agent = owns ? await team.get(companyId, tag) : null;
+        if (owns) {
+          const { canOwn } = await import("./facts/owners.js");
+          const lost = owns.filter((label) => !agent || !canOwn(agent, label));
+          if (lost.length) throw new Error(`${tag} can't own ${lost.join(", ")} any more.`);
+        }
         if (Object.keys(patch).length) await team.update(companyId, tag, patch, actor);
         if (meta.resume === true) await team.setPaused(companyId, tag, false, actor);
+        if (owns) {
+          const { setOwnedConnections, whoFromActor } = await import("./facts/settings-feed.js");
+          await setOwnedConnections(db, companyId, tag, owns, await whoFromActor(db, companyId, actor));
+        }
         note = `Approved: ${output.title}. It's applied.`;
       }
     } catch (err) {
@@ -1201,7 +1214,8 @@ export function cardCommentText(title: string, comment: string): string {
 export function approvalDmText(agentTag: string, title: string, outputId: string): string {
   const base = (process.env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
   const where = base ? `<${base}/queue/${outputId}|Review it in tethr>` : "Review it in tethr's Queue or the chat.";
-  return `${agentTag} needs your approval: *${title}*. ${where}`;
+  // A reply decides it only by naming its code (security audit 2026-11-13, A5).
+  return `${agentTag} needs your approval: *${title}*. ${where} Or ${slackDecisionWords(outputId)} here.`;
 }
 
 function labelForSensitivity(s: TethrSensitivity): string {

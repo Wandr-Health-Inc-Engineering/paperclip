@@ -14,6 +14,7 @@ import * as chats from "../tethr/chats.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { notificationService } from "../tethr/notify.ts";
 import { stableThreadId } from "../tethr/ids.ts";
+import { slackCardCode } from "../tethr/slack-codes.ts";
 import { chatAccess, mainThreadOf, systemThreads, type ChatWorld } from "../tethr/own-chats.ts";
 import type { Who } from "../tethr/rights.ts";
 import { AGENT_JOINED_SOURCE, AGENT_REPORT_SOURCE, deliverAgentReport, postJoinedCard } from "../tethr/team-report.ts";
@@ -780,7 +781,10 @@ describePg("own chats on the server", () => {
         routeRunId: turn!.id,
         meta: { threadId: alecsMain, toolName: "mcp__claude_ai_Gmail__send_message", toolInput: {}, connectionOwnerMemberId: alec.id },
       });
+      // A bare word decides nothing (audit A5): it asks which card, by its code.
       expect(await routeInboundKickoff(db, { requestText: "reject", channel: "D-ALEC", threadTs: "1.3", isDM: true, userId: "UALEC0001" })).toBeNull();
+      expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, mineToDecide.id)))[0]!.status).toBe("gated");
+      expect(await routeInboundKickoff(db, { requestText: `reject ${slackCardCode(mineToDecide.id)}`, channel: "D-ALEC", threadTs: "1.3", isDM: true, userId: "UALEC0001" })).toBeNull();
       expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, mineToDecide.id)))[0]).toMatchObject({ status: "rejected", meta: { decidedBy: { memberId: alec.id } } });
       // Bea's DM is her own chat: "reject" there finds no card of Alec's, so it is only a message.
       const stillOpen = await card(adsAgentId, adsTag, adsThread);

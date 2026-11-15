@@ -174,7 +174,9 @@ describePg("tethr assistant gate — approvals", () => {
     prompts.length = 0;
     await gatingService(db).decide({ companyId, outputId: card.id, decision: "reject", reviewer: "local-board" });
     await new Promise((r) => setTimeout(r, 100));
-    expect(prompts).toHaveLength(0);
+    // No turn about this card. (The previous test's approval follow-up can still land
+    // here late: the runner is swapped between tests but a turn already started finishes.)
+    expect(prompts.filter((p) => p.includes("Reject me"))).toHaveLength(0);
     const notes = await takeNotes(companyId, threadId);
     expect(notes.some((n) => n.includes("Rejected in tethr: Email to mark@travelwithwandr.com — “Reject me”"))).toBe(true);
   });

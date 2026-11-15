@@ -138,7 +138,13 @@ describePg("the leadership and the agents that answer to it", () => {
     const people = (await request(app).get(`/api/tethr/${companyId}/people`).expect(200)).body.people as Array<{ id: string; name: string }>;
     const alec = people.find((p) => p.name === "Alec Rivera")!;
     const frank = people.find((p) => p.name === "Frank Osei")!;
-    const ctx = { workspaceDir: path.join(dir, "workspace"), db, companyId, threadId: companyId };
+    // The admin (Mark) is the one asking: who an agent answers to is an admin's call (security audit A2).
+    const { tethrRouteRuns } = await import("@paperclipai/db");
+    const [turn] = await db
+      .insert(tethrRouteRuns)
+      .values({ companyId, requestText: "x", invocationSource: "chat", threadId: companyId, status: "running", hops: [], requestedByMemberId: people.find((p) => p.name === "Mark Karam")!.id })
+      .returning();
+    const ctx = { workspaceDir: path.join(dir, "workspace"), db, companyId, threadId: companyId, runId: turn!.id };
 
     // Nobody picked: whoever's position fits its work (a tracking job is tech: Frank, the CTO).
     const lead = await team.create(
@@ -160,7 +166,7 @@ describePg("the leadership and the agents that answer to it", () => {
     );
     expect(tracking.owner).toMatchObject({ name: "Frank Osei" });
 
-    // tethr names a person: it answers to them at once, and its instructions say so.
+    // tethr names a person an admin asked for: it answers to them at once, and its instructions say so.
     const named = await runTethrTool("update_agent", { agent: lead.tag, owner: "Alec" }, ctx);
     expect(named.text).toContain("answers to Alec Rivera");
     const now = (await team.get(companyId, lead.tag))!;
