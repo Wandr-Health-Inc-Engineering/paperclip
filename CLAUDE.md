@@ -778,8 +778,12 @@ what it used. Claude only: no other engines, no logins, no limit handling (phase
 - **Sessions:** a saved session records its `model`. A turn on another model doesn't resume it
   (`sessionFitsChoice`): it starts a fresh session with the recap, the same path as a changed instructions
   fingerprint. **Effort never resets a session.** A session saved before this counts as made with the chat
-  default. Known cost: check-ins and the daily review run in the main chat, so a `scheduled` row on another
-  model than the chat's starts the main chat's session fresh each time (the row says so on Integrations).
+  default. **Scheduled work in a person's chat thinks like that chat** (`model-choice.ts rowJob`, `isPersonsChat`):
+  check-ins and the daily review run in the main chat as job `scheduled`, but take the main chat's model and
+  effort (its own pick, else the default), so they never start its session fresh; the `scheduled` row's model and
+  effort are for the routines in tethr's own Operations chat. The row's **Runs on** still decides their login (a
+  different login than the chat's session does start it fresh: whose usage pays is the admin's call), and the
+  run is still recorded as `scheduled` work. `team-brain.ts` asks `workHold` with the chat's model.
 - **Agents:** `model` / `effort` on a team agent (`adapterConfig`, null = follow; a sub-agent may have its
   own), in `TeamAgent`, `TeamPatch`, `TeamAgentSpec`, `PUT /team/:tag/settings` (a person: any id) and
   `create_agent` / `update_agent` (listed names). **tethr's tier rule** (`aboveChatLimits`, `splitByLimits`):

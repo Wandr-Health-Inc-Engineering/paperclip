@@ -117,7 +117,8 @@ export interface SendInput {
    * its answer is posted back to that Slack conversation. */
   slack?: SlackReplyTarget;
   /** Phase 29.1: which kind of work a system turn is ("scheduled" for a rhythm run or a
-   * check-in), for its model and effort. Left out, it follows from where the turn runs. */
+   * check-in), for its model, effort and login. Left out, it follows from where the turn runs.
+   * Scheduled work in a person's chat takes that chat's model and effort (model-choice.ts rowJob). */
   job?: TethrModelJob;
 }
 
