@@ -79,6 +79,24 @@ describe("the live map's feed", () => {
     expect(rows()[0]!.className).toContain("tethr-live-row");
   });
 
+  it("reads nothing out while a replay plays, nor the rows that come back when it ends", () => {
+    render({ events: [event("a")] });
+    const live = host.querySelector("ol")!;
+    render({ events: [event("r2"), event("r1")], quiet: true });
+    const replaying = host.querySelector("ol")!;
+    expect(replaying.getAttribute("aria-live")).toBe("off");
+    // Each replayed event is a row, none of them announced.
+    render({ events: [event("r3"), event("r2"), event("r1")], quiet: true });
+    expect(host.querySelector("ol")).toBe(replaying);
+    expect(replaying.getAttribute("aria-live")).toBe("off");
+    // Back to live: a new list, so the rows it starts with aren't additions to read out.
+    render({ events: [event("b"), event("a")] });
+    const back = host.querySelector("ol")!;
+    expect(back).not.toBe(replaying);
+    expect(back).not.toBe(live);
+    expect(back.getAttribute("aria-live")).toBe("polite");
+  });
+
   it("shows the time once for rows in the same minute, and keeps the column", () => {
     render({
       events: [event("c", { at: "2026-11-12T15:00:50.000Z" }), event("b", { at: "2026-11-12T15:00:10.000Z" }), event("a", { at: "2026-11-12T14:59:30.000Z" })],
@@ -163,6 +181,8 @@ describe("the live map's feed", () => {
     expect(card!.tagName).toBe("A");
     expect(card!.getAttribute("href")).toBe("/queue/card-9");
     expect(plain!.tagName).toBe("DIV");
+    // With no path to light either (a chat's own map), a row is only words: no tab stop.
+    expect(plain!.getAttribute("tabindex")).toBeNull();
   });
 
   it("says so when nothing has happened", () => {

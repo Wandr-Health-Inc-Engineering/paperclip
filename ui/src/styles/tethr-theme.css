@@ -2432,6 +2432,13 @@ html.tethr-intro-hold .tethr-welcome * {
   .tethr-live-node[data-kind="tethr"][data-selected="true"] {
     box-shadow: 0 0 0 5px var(--live-line-faint);
   }
+  /* A node that isn't a control (a chat map's station, "+n more") doesn't answer the pointer. */
+  .tethr-live-node[data-inert="true"]:hover {
+    box-shadow: inset 0 0 0 1px var(--tethr-rim-strong);
+  }
+  .tethr-live-node[data-kind="tethr"][data-inert="true"]:hover {
+    box-shadow: none;
+  }
   /* A connection is a port: a small pill with its icon and its name inside. */
   .tethr-live-node[data-kind="port"] {
     display: flex;

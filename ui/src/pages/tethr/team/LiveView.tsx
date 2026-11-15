@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ActivityEvent, ActivityNodes, TeamActivity } from "@paperclipai/shared/tethr-activity";
 import { activityApi, activityKeys } from "@/api/tethr-activity";
@@ -86,8 +86,19 @@ interface LiveBodyProps extends Omit<TeamLiveProps, "preview"> {
   stale: number | null;
 }
 
+/**
+ * Closing a node's details hands the keyboard back to that node on the map (the
+ * control that opened them), when it was in the details: otherwise it would drop
+ * to the page as the details go.
+ */
+function returnFocusToNode(root: HTMLElement | null, nodeId: string) {
+  if (!root || !document.activeElement?.closest(".tethr-live-details")) return;
+  [...root.querySelectorAll<HTMLElement>("[data-node]")].find((el) => el.dataset.node === nodeId)?.focus();
+}
+
 function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSettings, onEditPerson }: LiveBodyProps) {
   const { nodes } = activity;
+  const body = useRef<HTMLDivElement>(null);
   const arrangement = liveArrangement(width);
   const mapWidth = arrangement === "wide" ? width - FEED_WIDTH - GAP : width;
   const reduced = useReducedMotion();
@@ -104,16 +115,20 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
   const [hovered, setHovered] = useState<ActivityEvent | null>(null);
   const timing = nodes.tethr.running || nodes.agents.some((a) => a.state === "working" || a.state === "waiting");
   const now = useNow(timing || !!replay);
+  const closeDetails = useCallback(() => {
+    if (selected) returnFocusToNode(body.current, selected);
+    setSelected(null);
+  }, [selected]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (replay) stop();
-      else setSelected(null);
+      else closeDetails();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [replay, stop]);
+  }, [replay, stop, closeDetails]);
 
   const shown = replay ? replay.events : live.shown;
   const states = replay ? replay.states : beforeArrival(statesOf(nodes), live.arriving);
@@ -122,7 +137,7 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
   const figures = liveFigures(nodes, states);
   // Someone selected, and still on the map: their details, beside the map or under it, never over it.
   const picked = layout && selected && isOnMap(nodes, selected) ? selected : null;
-  const details = picked ? <LiveDetails nodes={nodes} selected={picked} now={now} preview={preview} reportOf={reportOf} onSelect={setSelected} onSettings={onSettings} onEditPerson={onEditPerson} /> : null;
+  const details = picked ? <LiveDetails nodes={nodes} selected={picked} now={now} preview={preview} reportOf={reportOf} onSelect={setSelected} onClose={closeDetails} onSettings={onSettings} onEditPerson={onEditPerson} /> : null;
   const notes = <LiveNotes companyId={companyId} nodes={nodes} preview={preview} />;
   // What the map is showing when it isn't simply now: said on the map itself, so nothing moves.
   const status = replay ? "Replaying the last hour. Esc returns to live." : stale !== null ? `Couldn't refresh. Showing ${stale ? clockTime(new Date(stale).toISOString()) : "the last update"}.` : null;
@@ -153,6 +168,7 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
       hrefOf={hrefOf}
       onHover={setHovered}
       scrolls={wide}
+      quiet={!!replay}
       className={cn("tethr-panel overflow-hidden", wide && "h-full")}
       empty={replay ? "Replaying the last hour…" : undefined}
     />
@@ -172,7 +188,7 @@ function LiveBody({ companyId, activity, width, preview, stale, reportOf, onSett
   const strip = <LiveStrip ticks={stripTicks(activity.events, Date.parse(activity.now))} now={Date.parse(activity.now)} replaying={replay} onReplay={start} onLive={stop} />;
 
   return (
-    <div className="space-y-3">
+    <div ref={body} className="space-y-3">
       {notes}
       {wide ? (
         <div className="grid items-stretch" style={{ gridTemplateColumns: `minmax(0, 1fr) ${FEED_WIDTH}px`, columnGap: GAP }}>
@@ -224,11 +240,10 @@ function Stage({
   return (
     <div className="tethr-panel relative overflow-hidden">
       <LiveMap layout={layout} view={view} pulses={pulses} highlight={highlight} selected={selected} onSelect={onSelect} contextFill={nodes.tethr.context?.fill ?? null} alt={mapAlt(nodes)}>
-        {status ? (
-          <p role="status" className="pointer-events-none absolute left-3.5 top-3 text-[11.5px] leading-tight tethr-text-3">
-            {status}
-          </p>
-        ) : null}
+        {/* Always there, so a replay starting is read out once (the feed stays quiet while it plays). */}
+        <p role="status" className="pointer-events-none absolute left-3.5 top-3 text-[11.5px] leading-tight tethr-text-3">
+          {status}
+        </p>
         {nodes.agents.length === 0 ? (
           <p className="pointer-events-none absolute -translate-x-1/2 text-center text-[12px] tethr-text-3" style={{ left: layout.centre.x, top: layout.centre.y + layout.ringR * 0.55 }}>
             No agents yet

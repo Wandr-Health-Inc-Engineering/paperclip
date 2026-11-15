@@ -144,8 +144,12 @@ describe("the chat's model and effort chip", () => {
     expect(dialog()!.textContent).toContain("A model id is letters, digits, dots and dashes.");
     expect(setChatModelChoice).not.toHaveBeenCalled();
     await type("claude-sonnet-5-5[1m]");
-    await act(async () => button("Use").click());
+    const use = button("Use");
+    use.focus();
+    await act(async () => use.click());
     expect(setChatModelChoice).toHaveBeenCalledWith("c1", "t1", { model: "claude-sonnet-5-5[1m]" });
+    // The field folds away: the keyboard goes back to the button that opened it.
+    expect(document.activeElement).toBe(button("Another model"));
   });
 
   it("edits the agent's own setting in an agent's chat", async () => {

@@ -107,6 +107,8 @@ export interface LiveDetailsProps {
   /** The first line of an agent's last report, where the page has it. */
   reportOf?: (tag: string) => string | null;
   onSelect: (id: string | null) => void;
+  /** Close: the page hands the keyboard back to the node they were about. */
+  onClose: () => void;
   onSettings: (tag: string) => void;
   onEditPerson: (memberId: string) => void;
 }
@@ -147,7 +149,7 @@ function stateWords(agent: ActivityAgent, nodes: ActivityNodes, now: number): st
   return "Idle";
 }
 
-function AgentDetails({ agent, nodes, now, preview, reportOf, onSelect, onSettings }: LiveDetailsProps & { agent: ActivityAgent }) {
+function AgentDetails({ agent, nodes, now, preview, reportOf, onSelect, onClose, onSettings }: LiveDetailsProps & { agent: ActivityAgent }) {
   const Icon = tethrIcon(agent.icon);
   const owner = nodes.people.find((p) => p.id === agent.ownerId);
   const lead = agent.leadTag ? nodes.agents.find((a) => a.tag === agent.leadTag) : undefined;
@@ -156,7 +158,7 @@ function AgentDetails({ agent, nodes, now, preview, reportOf, onSelect, onSettin
   const next = agent.nextRunAt && !agent.paused ? nextRunShort(agent.nextRunAt, new Date(now)) : "";
   return (
     <div className="space-y-3">
-      <CardHead tile={<Icon className="h-4 w-4" />} name={agent.name} sub={agent.title || agent.tag} tone={dotOf(statesOf(nodes)[agentNodeId(agent.tag)])} state={stateWords(agent, nodes, now)} onClose={() => onSelect(null)} />
+      <CardHead tile={<Icon className="h-4 w-4" />} name={agent.name} sub={agent.title || agent.tag} tone={dotOf(statesOf(nodes)[agentNodeId(agent.tag)])} state={stateWords(agent, nodes, now)} onClose={onClose} />
       <dl className="space-y-1.5">
         <Fact label="Answers to">
           {owner ? owner.name : "The admin"}
@@ -198,7 +200,7 @@ function AgentDetails({ agent, nodes, now, preview, reportOf, onSelect, onSettin
   );
 }
 
-function PersonDetails({ person, nodes, preview, onSelect, onEditPerson }: LiveDetailsProps & { person: ActivityPerson }) {
+function PersonDetails({ person, nodes, preview, onSelect, onClose, onEditPerson }: LiveDetailsProps & { person: ActivityPerson }) {
   const theirs = nodes.agents.filter((a) => a.ownerId === person.id && !a.leadTag);
   return (
     <div className="space-y-3">
@@ -208,7 +210,7 @@ function PersonDetails({ person, nodes, preview, onSelect, onEditPerson }: LiveD
         sub={person.title || null}
         tone={person.waiting ? "warn" : null}
         state={person.waiting ? `${person.waiting} waiting on them` : "Nothing waiting on them"}
-        onClose={() => onSelect(null)}
+        onClose={onClose}
       />
       <dl className="space-y-1.5">
         <Fact label="Their agents">
@@ -242,7 +244,7 @@ function PersonDetails({ person, nodes, preview, onSelect, onEditPerson }: LiveD
   );
 }
 
-function TethrDetails({ nodes, now, preview, onSelect }: LiveDetailsProps) {
+function TethrDetails({ nodes, now, preview, onClose }: LiveDetailsProps) {
   const { running, since, context, runsOn } = nodes.tethr;
   const on = [runsOn?.model, runsOn?.effort].filter(Boolean).join(", ");
   return (
@@ -253,7 +255,7 @@ function TethrDetails({ nodes, now, preview, onSelect }: LiveDetailsProps) {
         sub="Runs the team"
         tone={running ? "live" : null}
         state={running ? `Working for ${elapsedShort(since, now) || "a moment"}` : "Idle"}
-        onClose={() => onSelect(null)}
+        onClose={onClose}
       />
       <dl className="space-y-1.5">
         <Fact label="Main chat">
@@ -281,12 +283,12 @@ function TethrDetails({ nodes, now, preview, onSelect }: LiveDetailsProps) {
   );
 }
 
-function ConnectionDetails({ connection, nodes, preview, onSelect }: LiveDetailsProps & { connection: ActivityConnection }) {
+function ConnectionDetails({ connection, nodes, preview, onSelect, onClose }: LiveDetailsProps & { connection: ActivityConnection }) {
   const owner = connection.owner ? nodes.agents.find((a) => a.tag === connection.owner) : undefined;
   const used = connection.planned ?? connection.spent;
   return (
     <div className="space-y-3">
-      <CardHead tile={<Plug className="h-4 w-4" />} name={connection.label} sub="A connection agents can change" onClose={() => onSelect(null)} />
+      <CardHead tile={<Plug className="h-4 w-4" />} name={connection.label} sub="A connection agents can change" onClose={onClose} />
       <dl className="space-y-1.5">
         <Fact label="Run by">
           {owner ? (

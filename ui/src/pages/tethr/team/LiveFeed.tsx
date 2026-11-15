@@ -88,6 +88,7 @@ export function LiveFeed({
   onHover,
   max,
   scrolls = false,
+  quiet = false,
   empty = "Nothing has happened yet. The first pulse shows here.",
   className,
 }: {
@@ -104,6 +105,12 @@ export function LiveFeed({
   max?: number;
   /** The panel has a height of its own (it stands beside the map): the rows scroll inside it. */
   scrolls?: boolean;
+  /**
+   * A replay is playing: its rows aren't read out one by one (the map's own
+   * status line says a replay is on). The list is a new one when it ends, so
+   * the rows that come back aren't read out either.
+   */
+  quiet?: boolean;
   empty?: string;
   className?: string;
 }) {
@@ -112,9 +119,10 @@ export function LiveFeed({
   const fit = useWholeRows(rows.map((row) => `${row.event.id}:${row.count}`).join("|"));
   const list = (
     <ol
+      key={quiet ? "replay" : "live"}
       ref={fit.list}
       role="log"
-      aria-live="polite"
+      aria-live={quiet ? "off" : "polite"}
       aria-relevant="additions"
       className={cn("py-1.5", scrolls && "tethr-live-rows")}
       style={scrolls && fit.height ? { maxHeight: fit.height } : undefined}
@@ -176,6 +184,7 @@ function FeedLine({ row, time, names, href, onHover }: { row: FeedRow; time: str
     </>
   );
   // A row that leads somewhere is a link; one that doesn't can still be focused, to light its path.
+  // With no path to light (a chat's own map), it's only words: no tab stop.
   if (href) {
     return (
       <Link to={href} className={cn(LINE, LINE_ACTIVE)} {...hover}>
@@ -183,6 +192,7 @@ function FeedLine({ row, time, names, href, onHover }: { row: FeedRow; time: str
       </Link>
     );
   }
+  if (!onHover) return <div className={LINE}>{inside}</div>;
   return (
     <div tabIndex={0} className={cn(LINE, LINE_ACTIVE)} {...hover}>
       {inside}

@@ -47,7 +47,7 @@ describe("a chat's own map", () => {
       );
     });
   };
-  const nodes = () => [...host.querySelectorAll("button.tethr-live-node")].map((b) => b.getAttribute("aria-label"));
+  const nodes = () => [...host.querySelectorAll(".tethr-live-node")].map((b) => b.getAttribute("aria-label"));
   /** Let the panel's read of the chat's session land. */
   const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
 
@@ -64,7 +64,7 @@ describe("a chat's own map", () => {
     window.localStorage.clear();
   });
 
-  it("shows what the turn touches as stations, each a button that says how it stands", async () => {
+  it("shows what the turn touches as stations, each read aloud with how it stands", async () => {
     await render(turn("r1", "running", STEPS));
     await settle();
     expect(thread).toHaveBeenCalledWith("c1", "t1");
@@ -79,7 +79,7 @@ describe("a chat's own map", () => {
       "Approvals, stopped here",
       "Gmail, touched 1 time",
     ]);
-    const dot = (name: string) => [...host.querySelectorAll("button.tethr-live-node")].find((b) => b.getAttribute("aria-label")!.startsWith(name))!.querySelector(".tethr-dot")?.className ?? "";
+    const dot = (name: string) => [...host.querySelectorAll(".tethr-live-node")].find((b) => b.getAttribute("aria-label")!.startsWith(name))!.querySelector(".tethr-dot")?.className ?? "";
     expect(dot("The web")).toContain("tethr-dot-live");
     expect(dot("Approvals")).toContain("tethr-dot-bad");
     expect(dot("Files")).toBe("");
@@ -87,6 +87,16 @@ describe("a chat's own map", () => {
     expect(host.querySelector(".tethr-live-centre-fill")!.getAttribute("stroke-dasharray")).toBe("50 100");
     expect(host.textContent).toContain("50% of context");
     expect(host.querySelector("aside")!.getAttribute("aria-label")).toBe("A map of what this turn touches");
+  });
+
+  it("takes the keyboard only where something happens: the pin and close, never a station or a step", async () => {
+    await render(turn("r1", "running", STEPS));
+    await settle();
+    // A station does nothing when chosen, so it's an image, not a button.
+    expect(host.querySelectorAll("button.tethr-live-node")).toHaveLength(0);
+    expect([...host.querySelectorAll(".tethr-live-node")].every((n) => n.getAttribute("role") === "img")).toBe(true);
+    const stops = [...host.querySelectorAll<HTMLElement>("button, a[href], [tabindex]")].filter((el) => el.tabIndex >= 0);
+    expect(stops.map((el) => el.getAttribute("aria-label"))).toEqual(["Pin: keep open after the turn ends", "Close the map (Esc)"]);
   });
 
   it("lists the steps in words, newest first, names only", async () => {
