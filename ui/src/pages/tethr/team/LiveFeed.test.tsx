@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityEvent } from "@paperclipai/shared/tethr-activity";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 vi.mock("@/lib/router", () => ({
   Link: ({ to, children, ...rest }: { to: string; children: unknown }) => (
@@ -140,6 +142,22 @@ describe("the live map's feed", () => {
     // Under the map (stacked) every row shows and nothing scrolls or fades.
     render({ events: Array.from({ length: 12 }, (_v, i) => event(`e${i}`)) });
     expect(host.querySelector("ol")!.className).not.toContain("tethr-live-rows");
+  });
+
+  it("scrolls beside the map with no track drawn: a thin thumb only while the rows are pointed at or focused", () => {
+    // The brand's stylesheet as written (the test runner doesn't load CSS).
+    const theme = readFileSync(join(import.meta.dirname, "../../../styles/tethr-theme.css"), "utf8");
+    const rule = (selector: string) => {
+      const at = theme.indexOf(`${selector} {`);
+      expect(at).toBeGreaterThan(-1);
+      // Outside any @layer: index.css's dark-mode scrollbar track is unlayered, and a layered rule never beats it.
+      const before = theme.slice(0, at);
+      expect(before.split("{").length - before.split("}").length).toBe(0);
+      return theme.slice(at, theme.indexOf("}", at));
+    };
+    expect(rule(".tethr-live .tethr-live-rows")).toContain("scrollbar-color: transparent transparent;");
+    expect(rule(".tethr-live .tethr-live-rows::-webkit-scrollbar-track")).toContain("background: transparent;");
+    expect(rule(".tethr-live .tethr-live-rows::-webkit-scrollbar-thumb")).toContain("background: transparent;");
   });
 
   it("tells a run of the same step once, with how many more", () => {

@@ -2592,7 +2592,6 @@ html.tethr-intro-hold .tethr-welcome * {
      a mask, never a hard cut through a line. */
   .tethr-live-rows {
     overflow-y: auto;
-    scrollbar-width: thin;
     --live-fade-above: #000;
     --live-fade-below: #000;
     -webkit-mask-image: linear-gradient(to bottom, var(--live-fade-above) 0, #000 22px, #000 calc(100% - 22px), var(--live-fade-below) 100%);
@@ -2634,6 +2633,34 @@ html.tethr-intro-hold .tethr-welcome * {
     background-color: var(--foreground);
     transition: left 320ms linear;
   }
+}
+
+/* The feed's rows beside the map scroll with a quiet bar, like the sidebar's:
+   no track, and a thin thumb only while the pointer or the keyboard is in the
+   rows. Unlayered and one class deeper, so index.css's dark-mode scrollbar
+   track (unlayered too) doesn't draw a groove down the panel. */
+.tethr-live .tethr-live-rows {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.tethr-live .tethr-live-rows:hover,
+.tethr-live .tethr-live-rows:focus-within {
+  scrollbar-color: color-mix(in srgb, var(--foreground) 26%, transparent) transparent;
+}
+.tethr-live .tethr-live-rows::-webkit-scrollbar {
+  width: 6px;
+  background: transparent;
+}
+.tethr-live .tethr-live-rows::-webkit-scrollbar-track {
+  background: transparent;
+}
+.tethr-live .tethr-live-rows::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: transparent;
+}
+.tethr-live .tethr-live-rows:hover::-webkit-scrollbar-thumb,
+.tethr-live .tethr-live-rows:focus-within::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--foreground) 26%, transparent);
 }
 
 @keyframes tethr-live-turn {
