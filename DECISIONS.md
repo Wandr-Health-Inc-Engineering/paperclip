@@ -792,6 +792,59 @@ Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29
 - **33.18 Not built: private uploads.** A file is refused for a chat its sender can't write in, but it lands
   in the shared folder, which every member's Drive page shows.
 
+## Security audit fixes, 2026-11-13 (rights and routes)
+
+Findings A1-A8, C6, Q2, Q8 and SF.10 of the 2026-11-13 review. Tests: `tethr-security-rights.test.ts`.
+
+- **SA.1 A core-approved card is applied only for someone who may decide it (A1).** Core's approve route asks
+  only for company access, so the boot repair no longer trusts an approved core row: it applies the card in
+  the name of the person behind `decidedByUserId`, by tethr's own rights (`card-rights.ts`), and puts every
+  other row back to pending. A local install's user and a sign-in that runs the instance count as an admin.
+  Dropping the repair was weighed: it would strand cards a person really approved before the core Inbox was
+  retired.
+- **SA.2 The tools act for whoever is speaking (A2, C6).** `identity.ts speakerOfTurn` reads the run: the
+  person whose own message started the turn, capped like their sign-in; nobody for a turn tethr started.
+  What a route keeps for an admin (who an agent answers to, which agent owns a connection, new tools for an
+  agent, a new agent's named person) applies at once only with an admin speaking; otherwise it's a
+  `team_change` / `team_agent` card, which only an admin decides. A team of admins only (a single-user
+  install) speaks as an admin, so nothing changes there. Someone who may not change an agent gets nothing
+  done at once for them (pause, resume, skills, icon, model).
+- **SA.3 An agent's person narrows its settings; only an admin widens them (A3).** The settings route refuses a
+  non-admin new tools, a wider mode, kinds on their own, a bigger budget or more runs, with a plain sentence.
+  The review also suggested capping an agent's mode at the company's mode for the connector; that was NOT
+  done: it contradicts decision 69 (an agent's own settings may go past tethr's own, e.g. Google Ads is Read
+  only for tethr by default while the paid ads agent asks or runs on its own) and broke that flow. With every
+  way an agent's settings rise now an admin's, an agent above the company's mode is always an admin's choice.
+- **SA.4 Money approved and not yet run counts against the budget (A4).** `checkSpend` takes what approved,
+  unused cards for the connection commit (`grants.ts committedByApprovals`). The budget is checked again when
+  an agent's person approves (`decideViews(..., { deciding })`) and when the approval is used
+  (`spend/approved.ts approvalPastBudget`): a card no longer inside it waits again, for an admin, and the
+  admins hear. An admin's approval is never re-checked.
+- **SA.5 A Slack reply names its card (A5).** Every Slack approval prompt (the chat's thread line, the
+  approver DM) carries a 4-digit code (`slack-codes.ts`), and "approve 4821" decides that card, by the
+  replier's rights. A bare word decides nothing in the chat path (it lists the codes, titles only in a DM);
+  in a classic engine thread it still decides an ordinary card made there, never a team or money card.
+  Codes are not secret: rights decide.
+- **SA.6 Only a verified email links a sign-in (A6).** `linkByEmail` needs `authUsers.emailVerified`. An
+  instance admin may still take its own seat unverified (it holds every right anyway), so an authenticated
+  single-user install links as before.
+- **SA.7 No route lets an agent's key through (A7).** `personHasRight` is gone; the internal Drive's writes, the
+  shared Drive's folder/move/archive, run-now, digest, propose, mirror backfill and `POST /route` ask
+  `requireRight`. No tethr agent calls them (they run in the server); the terminal client uses a person's key.
+- **SA.8 People's contacts and sign-in ids stay on the server (A8).** `/setup` and `/people` send emails,
+  Slack IDs and the pending Slack claim to admins only (`slackLinked` for everyone). Runs drop
+  `requestedByUserId`; cards and approvals show only a "<name> (Slack)" or "auto:@tag" reviewer
+  (`card-rights.ts shownReviewer`); `/audit` is people-only and names people. In Slack, a read-only sign-in
+  can't act, no rights answer is a no, and only a full member of tethr's own workspace links by email (no
+  guests, bots, removed accounts or Slack Connect).
+- **SA.9 A held task is never lost (Q2).** `team.holdTask` / `releaseHeld` change the list one at a time per
+  agent on the list as it is then; a release removes only the tasks it dealt with.
+- **SA.10 The feed never guesses a name (Q8).** `facts/who.ts personName` names a linked sign-in, the local
+  user as the first admin, or "a person on the team"; routes pass the caller's own name.
+- **SA.11 A re-saved sheet never rewrites a connection's budget (SF.10).** The agent settings route writes a cap
+  to the connection's approved budget only when it differs from the cap the sheet showed (the agent's
+  effective cap), and only for an admin; the sheet's mode buttons no longer send the cap back.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.

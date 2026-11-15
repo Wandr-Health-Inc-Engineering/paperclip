@@ -2063,8 +2063,8 @@ DECISIONS 42-43.
 - **Approvals:** the turn token carries the target, so an approval card made in that turn has
   `meta.slack`.
   - `gating.createOutput` skips the separate approver DM for it; the thread line asks instead.
-  - "approve"/"reject" in that conversation decides the newest card of its chat
-    (`pendingCardInThread`).
+  - "approve 4821" / "reject 4821" (the card's code from its prompt) decides that card, by the replier's
+    rights; a bare word decides nothing (security audit 2026-11-13, A5; `slack-codes.ts`).
   - `approveExternalAction` wakes the chat with the same target, so the approved action's result
     is posted back to Slack, whichever way it was approved.
 - **Never post connector data into a channel.** If the chat is tainted (read a connector, or
@@ -2373,9 +2373,10 @@ before: the implicit user is the admin.**
     A sign-in with access and no person is "signed in, not on the team yet": role `viewer`.
   - **Linking a sign-in:** by an admin (`placeUser`, `unlinkUser`; `POST|DELETE /tethr/:c/people/:id/link`, or
     `POST /people` with `userId`), or by itself when the email **core holds** for that user (`authUsers.email`,
-    never the request's, never a name) equals exactly one unlinked active or invited person's email
-    (`linkByEmail`; their status becomes active). **An admin's seat is never claimed by an email alone** (core
-    doesn't verify emails) unless the sign-in already runs the instance: an admin places another admin by hand.
+    never the request's, never a name) equals exactly one unlinked active or invited person's email **and core
+    records it as verified** (`linkByEmail`; their status becomes active; audit A6: an instance admin may take its
+    own seat unverified). **An admin's seat is never claimed by an email alone** unless the sign-in already runs
+    the instance: an admin places another admin by hand.
   - `memberForUserId` names a stored user id (`"local-board"` is the first admin); `facts/who.ts personName` uses
     the same rule for the change feed.
 - **Rights, in one small map** (`server/src/tethr/rights.ts`, pure): `RIGHTS` (`people`, `slackLink`,
@@ -2392,8 +2393,8 @@ before: the implicit user is the admin.**
   - `canChangeMessage`: the sender or an admin (a queued message).
 - **Enforced on the server.** `routes/tethr-people.ts`: `requireRight(req, res, db, companyId, right, what)`
   (agents get the old "Only a person can …", a person without the right gets "Only an admin can ….");
-  `personHasRight` for the few routes an agent's key could always call (the internal Drive, run-now, digest,
-  propose, fsdrive, backfill): the agent passes as before, a person needs the right. `server/src/tethr/card-rights.ts`
+  no route lets an agent's key through any more (audit A7: `personHasRight` is gone; the internal Drive, run-now,
+  digest, propose, fsdrive, backfill and `POST /route` ask `requireRight`). `server/src/tethr/card-rights.ts`
   gathers a card's facts (the agent's person from the roster, the sender from the run, the budget mark) and marks
   what the app reads: every output, question and checklist carries `decide: { can, waitingOn }` (`marker`), in the
   chat runs, `/outputs`, `/outputs/:id` and `/needs-you` (whose `count` is what waits on the caller; `total` is
@@ -2409,7 +2410,9 @@ before: the implicit user is the admin.**
     growth map, the Drive's files, notifications, idea feedback, rechecking connections, asking tethr to
     suggest agents. Goals stay any member's because the chat's `save_goal` already is.
   - An agent's settings and pausing: `canChangeAgent`; its person can't change who it answers to or a
-    connection's approved budget (those are an admin's).
+    connection's approved budget, and can't let it do more (new tools, a wider mode, kinds on their own, a bigger
+    budget, more runs: audit A3); those are an admin's. A cap the sheet sends back unchanged is not a budget
+    change (SF.10).
   - Writing in a chat closes only the open questions the writer may answer (`cardRights.answerable`).
 - **Who did it is recorded:** a decision keeps `meta.decidedBy { memberId, name, at }` (stamped before anything
   is applied, `gating.stampDecider`) and `byMemberId`/`byName` in its activity entry; `reviewer` stays the user id
@@ -2427,7 +2430,9 @@ before: the implicit user is the admin.**
   the turn runs as them (`chatBrainAsker` → `slackMember`). A Slack account nobody has is linked by itself only
   when Slack says its email is exactly one person's (`slackUserEmail`, needs `users:read.email`;
   `linkSlackByEmail`), never an admin's seat: that stays the admin-confirmed "That's me" flow, which now links
-  the admin who taps it. Approving from Slack asks the same rights (`cardRights.decideViews`); the overseer
+  the admin who taps it. Only a full member of tethr's own workspace links (`fullMemberEmail`: no guests, bots or
+  Slack Connect; audit A8), and a read-only sign-in can't act from Slack. Approving from Slack asks the same
+  rights (`cardRights.decideViews`, capped by `whoIsMember`), by the card's code (A5); the overseer
   roster and `TETHR_SLACK_APPROVER_IDS` still name approvers an admin vouched for. "pause" / "resume" in Slack
   need an admin (a linked admin, or someone on those lists).
 - **The app** (`ui/src/lib/tethr-rights.ts`, `components/tethr/useMe.ts`, `IfRight.tsx`): `GET /tethr/:c/me`
@@ -2547,8 +2552,8 @@ notifications, the same connections.** Nothing was run against a real Claude acc
   COMPANY_SERVER_RULES`: looking up reads, a change follows Spending). **Company work is denied a person's
   connector of that label** (a deny rule and the gate). With the key unset nothing changes.
 - **Slack** (`slack-chat.ts`): a DM is the sender's own main chat; a channel thread is a side chat owned by
-  whoever mentioned tethr, and someone else in the same thread gets their own. "approve" / "reject" decide
-  the newest card of the sender's own chat that they may decide.
+  whoever mentioned tethr, and someone else in the same thread gets their own. "approve 4821" / "reject 4821"
+  decide the card with that code if the sender may; a bare word lists the codes of their own chat's cards.
 - **The live map** (`activity/feed.ts seenBy`): an admin sees the whole team; anyone else their own agents and
   what happened in chats they may open (`GET /activity` passes the caller; `GET /team` adds `chatOpen`).
 - **UI:** the drawer lists your chats (`chat/side-chat-row.tsx`: whose it is, a share toggle, remove) and only
@@ -2576,6 +2581,35 @@ notifications, the same connections.** Nothing was run against a real Claude acc
   (4), `memory/note-about.test.ts` (1). Older suites changed with it: `tethr-identity` (members now write in
   their own chats; a waiting message is its sender's alone; Needs you is the caller's own), `tethr-brains`
   (one chat made its owner's), `tethr-activity` (the viewer filter, and the loan in the feed).
+
+## Security audit fixes (2026-11-13): rights on every path, invariants to keep
+
+Findings A1-A8, C6, Q2, Q8, SF.10 (DECISIONS "Security audit fixes, 2026-11-13 (rights and routes)"). A
+single-user install behaves as before. Tests: `tethr-security-rights.test.ts` (13), `tethr-route-guards.test.ts`.
+- **A decision is applied only for someone who may decide it, whatever the door.** The boot repair
+  (`boot.ts healInboxApprovedOutputs`) applies a core-approved card in the name of the person behind the core
+  row, by `cardRights.decideViews(..., { deciding: true })`; anyone else's row goes back to pending. A new path
+  that applies a card must ask the same.
+- **Money its agent's person approves is re-checked** (`spend/approved.ts`): `checkSpend` counts approved,
+  unused cards (`grants.ts committedByApprovals`); approving checks the budget again; using the approval checks
+  it again (`approvalPastBudget`) and sends a card past the budget back to an admin (`reopenForAdmin`).
+- **tethr's tools act for whoever is speaking** (`identity.ts speakerOfTurn`: the person whose own message
+  started the turn; nobody for a turn tethr started; a team of admins speaks as an admin). A change a route
+  keeps for an admin applies at once only with an admin speaking, else it is an admin's card: who an agent
+  answers to, which connections it owns (`meta.owns` on a `team_change`, applied by `approveTeamCard`), new
+  tools, a new agent's named person under Automatic. Someone who may not change an agent gets nothing done at
+  once for them. A new tethr tool that applies something at once must check the speaker the same way.
+- **Slack replies name their card** (`slack-codes.ts`): every approval prompt shows a 4-digit code; a bare word
+  decides nothing in the chat path and never a team or money card in a classic thread. Rights are capped by
+  `whoIsMember` (core's read-only membership), and no rights answer is a no.
+- **Never send a sign-in id or someone else's contact to the app.** `/setup` and `/people` give emails, Slack IDs
+  and the Slack claim to admins only; runs drop `requestedByUserId`; cards and approvals show reviewers only as
+  `shownReviewer` allows; `/audit` is people-only and names people (`auditView`).
+- **The feed never guesses a name** (`facts/who.ts personName`): pass the caller's name when the caller has one.
+- **An agent's held tasks** change one at a time on the list as it is then (`team.holdTask`, `releaseHeld`).
+- **Not changed:** an agent's own mode may still go past the company's mode for the connector (decision 69);
+  the review's cap was not applied. Left to the memory/feed builder: `set_budget` lowering a budget at once for
+  any speaker (fact-tools.ts).
 
 ## Six UI notes: cards that fold, agents that say when they run, level-ups, a lighter sidebar (2026-11-10)
 
