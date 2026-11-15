@@ -714,7 +714,7 @@ function MemoryCard({ companyId }: { companyId: string }) {
 }
 
 // The usage throttle: one switch that pauses every agent, so nothing scheduled
-// runs and no message is answered until it's resumed. Paused gets the active
+// runs and no message is worked on until it's resumed. Paused gets the active
 // panel and a warn dot so it can't be missed (calm, not alarming).
 function ThrottleCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
