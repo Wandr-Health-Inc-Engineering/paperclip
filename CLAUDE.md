@@ -2037,10 +2037,15 @@ built in a separate lane). Migration **0100** (`tethr_changes`). DECISIONS 30.1-
   to a connection whose budget the feed has **never** recorded (set or cleared): the lowest one, once, with a
   feed row; a budget an admin cleared stays cleared across restarts (Q1).
   - **`set_budget {connection, monthly_usd, why}`** (`assistant/fact-tools.ts`): tethr's chats and leads, a
-    lead only for a connection it has. It's in `TEAM_TOOL_NAMES`, so sub-agents and solo agents are refused by
-    the deny rules, the gate and the tools endpoint; private turns and Sage's rooms never get it. A raise or a
-    first budget is a `budget_change` card (sensitivity `spend`, so never automatic;
-    `gating.approveBudgetChange` checks it again and writes the cap); lowering applies at once.
+    lead only for a connection it has, and **the agent that owns the connection** (`facts/owners.ts
+    connectionOwner`; a solo agent that runs it may ask for its budget). It's in `TEAM_TOOL_NAMES`: the deny
+    rules, the gate and the tools endpoint refuse it to sub-agents and to solo agents that own no connection
+    that spends (`ownsSpendingConnection` → `setsBudgets`), and the tool checks the one connection; private
+    turns and Sage's rooms never get it. A raise or a first budget is a `budget_change` card (sensitivity
+    `spend`, so never automatic; `gating.approveBudgetChange` checks it again and writes the cap). **Lowering
+    applies at once only when an admin is speaking, when no person is (`speakerOfTurn` null: tethr's or an
+    agent's own work), or when the owner lowers its own connection**; a member's message otherwise makes it the
+    same card, for an admin (phase 31 rights).
 - **`record_decision {what, value}`** (every agent has it: `AGENT_ALWAYS_TOOLS`): only in a turn a person
   started by **typing** in that chat (run row with no `sourceKey`; a card they answered doesn't count), and only
   when every figure and meaning-carrying word of what/value is in that message (`facts/said.ts notSaid`;

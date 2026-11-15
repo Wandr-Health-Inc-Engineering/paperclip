@@ -8,6 +8,7 @@ import { approvalPastBudget } from "../spend/approved.js";
 import { checkSpend, type SpendCheck } from "../spend/guard.js";
 import { actionAllowed, actionSettled, approverName } from "../facts/actions.js";
 import { holdFor, teamOf } from "../facts/holds.js";
+import { ownsSpendingConnection } from "../facts/owners.js";
 import type { HookTokenContext } from "./gate.js";
 import { canonicalJson, committedByApprovals, consumeGrant, createPendingAction, findPending, inputHash, MAX_APPROVAL_INPUT_CHARS, recordFailure, recordOutcome, shortId } from "./grants.js";
 import { classify, decide, resolvesToPrivateHost } from "./policy.js";
@@ -93,7 +94,7 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
     cwd: typeof payload.cwd === "string" && payload.cwd ? payload.cwd : undefined,
   });
   if (member) {
-    const refusal = agentToolRefusal(member, toolName, c.connector);
+    const refusal = agentToolRefusal({ ...member, setsBudgets: ownsSpendingConnection(cfg, roster, member) }, toolName, c.connector);
     if (refusal) return preDecision("deny", refusal);
   }
   // Phase 33: a connector that comes from a person's Claude login is theirs. Only their

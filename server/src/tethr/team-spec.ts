@@ -702,7 +702,8 @@ export function reportBody(text: string): string {
 // ---- what an agent may not touch -------------------------------------------------
 
 /** The team tools: tethr's (main and side chats), and a lead's for its own sub-team.
- * set_budget is a lead's too: the approved budget of a connection it runs (phase 30). */
+ * set_budget is a lead's too, and the owner's of a connection that spends (facts/owners.ts
+ * ownsSpendingConnection): the approved budget of a connection it runs (phase 30). */
 export const TEAM_TOOL_NAMES = ["team_list", "create_agent", "assign_task", "update_agent", "set_budget"] as const;
 
 /** Phase 27: tethr tools every agent on the team has, whatever its connectors:
@@ -719,7 +720,7 @@ const isAlwaysTool = (name: string) => (AGENT_ALWAYS_TOOLS as readonly string[])
  * so one without "Tethr tools" has the other Tethr tools (`otherTethrTools`)
  * denied one by one. The hook enforces the same.
  */
-export function agentDenyRules(allowed: string[], labels: string[], opts: { lead?: boolean; otherTethrTools?: string[] } = {}): string[] {
+export function agentDenyRules(allowed: string[], labels: string[], opts: { lead?: boolean; setsBudgets?: boolean; otherTethrTools?: string[] } = {}): string[] {
   const hasTethrTools = allowed.includes("Tethr tools");
   // A connector whose tools tethr runs itself (Google Ads) is denied by its tool names, not a server.
   const rules = labels
@@ -734,19 +735,19 @@ export function agentDenyRules(allowed: string[], labels: string[], opts: { lead
     if (opts.otherTethrTools) rules.push(...opts.otherTethrTools.filter((name) => !isAlwaysTool(name) && !ownConnector(name)).map((name) => `mcp__tethr__${name}`));
     else rules.push("mcp__tethr");
   }
-  if (!opts.lead) rules.push(...TEAM_TOOL_NAMES.map((name) => `mcp__tethr__${name}`));
+  if (!opts.lead) rules.push(...TEAM_TOOL_NAMES.filter((name) => !(name === "set_budget" && opts.setsBudgets)).map((name) => `mcp__tethr__${name}`));
   rules.push("Bash");
   return rules;
 }
 
-/** Why the gate refuses an agent this call, or null. Mirrors agentDenyRules. */
-export function agentToolRefusal(agent: { tag: string; connectors: string[]; lead?: boolean }, toolName: string, connector: string | null): string | null {
+/** Why the gate refuses an agent this call, or null. Mirrors agentDenyRules. `setsBudgets`: it owns a connection that spends. */
+export function agentToolRefusal(agent: { tag: string; connectors: string[]; lead?: boolean; setsBudgets?: boolean }, toolName: string, connector: string | null): string | null {
   if (toolName === "Bash") return `Tethr approval gate: blocked. ${agent.tag} can't use the shell.`;
   const teamTool = TEAM_TOOL_NAMES.find((name) => toolName === `mcp__tethr__${name}`);
   if (teamTool) {
-    if (agent.lead) return null;
+    if (agent.lead || (teamTool === "set_budget" && agent.setsBudgets)) return null;
     return teamTool === "set_budget"
-      ? `Tethr approval gate: blocked. Only tethr and team leads set a connection's budget; ${agent.tag} can't use set_budget.`
+      ? `Tethr approval gate: blocked. Only tethr, team leads and the agent that owns a connection set its budget; ${agent.tag} can't use set_budget.`
       : `Tethr approval gate: blocked. Only tethr and team leads create agents or hand out work; ${agent.tag} can't use ${teamTool}.`;
   }
   if (AGENT_ALWAYS_TOOLS.some((name) => toolName === `mcp__tethr__${name}`)) return null;

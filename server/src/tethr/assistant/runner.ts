@@ -57,6 +57,7 @@ import { brainKey } from "./logins.js";
 import { fromLine, memberById, memberForUserId, speakerName, type MemberRow } from "../identity.js";
 import { changesForContext, recentChangesContextText } from "../facts/changes.js";
 import { personTurnSql } from "../person-turns.js";
+import { ownsSpendingConnection } from "../facts/owners.js";
 import { rightNowContextText } from "../facts/live.js";
 
 // The chat assistant runner (phase 18). Each Chat thread drives ONE Claude Code
@@ -582,7 +583,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       const shadowed = companyWorkOf(job, member) ? companyEntries().map((entry) => `mcp__${claudeAiServer(entry.label)}`) : [];
       const deny = [
         ...denyRulesFor(cfg),
-        ...(member ? agentDenyRules(member.connectors, teamConnectorLabels(companyId), { lead: member.lead, otherTethrTools: NON_TEAM_TETHR_TOOLS }) : []),
+        ...(member
+          ? agentDenyRules(member.connectors, teamConnectorLabels(companyId), { lead: member.lead, setsBudgets: ownsSpendingConnection(cfg, roster, member), otherTethrTools: NON_TEAM_TETHR_TOOLS })
+          : []),
         ...(room ? roomDenyRules(room, TETHR_TOOL_DEFS.map((d) => d.name)) : []),
         ...shadowed,
       ];
