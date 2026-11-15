@@ -147,4 +147,20 @@ describe("the Integrations page", () => {
     expect(setThrottle).toHaveBeenCalled();
     expect(host.textContent).toContain("That didn't switch: Request failed: 502");
   });
+
+  it("words the pause switch plainly, with the same switch as the other cards", async () => {
+    await render();
+    const card = [...host.querySelectorAll("section")].find((s) => s.textContent?.startsWith("Agents active"))!;
+    expect(card.textContent).toContain("Switching this off pauses every agent at once: nothing scheduled runs and no message is worked on until they're back on.");
+    expect(card.textContent).toContain("An admin can also tell tethr in Slack to pause agents or resume agents.");
+    // No plus sign, no quoted commands, no line in capitals.
+    expect(card.textContent).not.toMatch(/[+“”"]/);
+    expect(card.querySelector(".tethr-eyebrow")).toBeNull();
+    const toggle = card.querySelector('[role="switch"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(toggle.getAttribute("data-slot")).toBe("toggle");
+    // Off pauses.
+    await act(async () => (toggle as HTMLButtonElement).click());
+    expect(setThrottle).toHaveBeenLastCalledWith("c1", true);
+  });
 });

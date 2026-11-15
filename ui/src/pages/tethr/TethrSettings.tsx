@@ -15,6 +15,7 @@ import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { cn } from "@/lib/utils";
 import { ConnectorAutonomy } from "./settings/ConnectorAutonomy";
+import { Toggle } from "./setup/controls";
 import { ConnectionsCard } from "./settings/ConnectionsCard";
 import { groupConnectors } from "@/lib/tethr-own-chats";
 import { CostCard } from "./settings/CostCard";
@@ -631,10 +632,6 @@ function AddressesField({ value, onSave }: { value: string[]; onSave: (list: str
   );
 }
 
-// The usage throttle: one switch that pauses EVERY agent — heartbeats and
-// requests both stop doing LLM work until resumed. The kill switch for
-// subscription usage. Paused gets the active-panel treatment + a warn dot so
-// it can't be missed (calm, not alarming).
 // Phase 25: where tethr's memory lives. With Hermes on, tethr's notes, every
 // past conversation (searchable with recall) and the skills it learns are kept
 // in Hermes, in tethr's own profile. Hermes only stores and searches there; the
@@ -716,6 +713,9 @@ function MemoryCard({ companyId }: { companyId: string }) {
   );
 }
 
+// The usage throttle: one switch that pauses every agent, so nothing scheduled
+// runs and no message is answered until it's resumed. Paused gets the active
+// panel and a warn dot so it can't be missed (calm, not alarming).
 function ThrottleCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
   const { data, isError } = useQuery({
@@ -731,8 +731,8 @@ function ThrottleCard({ companyId }: { companyId: string }) {
   const paused = data?.paused === true;
 
   return (
-    <div className={cn("tethr-panel p-4", paused && "tethr-panel-active")}>
-      <div className="flex items-center justify-between gap-3">
+    <section className={cn("tethr-panel space-y-3 p-4", paused && "tethr-panel-active")}>
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="flex items-center gap-2 text-[15px] font-medium tracking-[-0.01em]">
             <StatusDot tone={paused ? "warn" : "ok"} />
@@ -740,28 +740,16 @@ function ThrottleCard({ companyId }: { companyId: string }) {
           </p>
           <p className="mt-1.5 text-sm text-muted-foreground">
             {paused
-              ? "Every agent is paused — no heartbeats, no requests, no LLM usage. Resume when you're ready."
-              : "Pause every agent instantly (usage throttle) when you're near your Claude limits. Heartbeats + requests both stop."}
+              ? "Every agent is paused: nothing scheduled runs and no message is worked on, so no Claude usage is spent. Switch them back on when you're ready."
+              : "Switching this off pauses every agent at once: nothing scheduled runs and no message is worked on until they're back on. Use it when you're near your Claude limits."}
           </p>
+          <p className="mt-1 text-[12.5px] tethr-text-3">An admin can also tell tethr in Slack to pause agents or resume agents.</p>
         </div>
-        <div className="flex shrink-0 flex-col items-center gap-1.5">
-          <Switch
-            on={!paused}
-            disabled={mutation.isPending}
-            onToggle={() => mutation.mutate(!paused)}
-            label={paused ? "Paused" : "Active"}
-          />
-          <span className="tethr-eyebrow text-[10px]">
-            {paused ? "paused" : "active"}
-          </span>
-        </div>
+        <Toggle on={!paused} disabled={mutation.isPending} onChange={(on) => mutation.mutate(!on)} label={paused ? "Agents paused" : "Agents active"} />
       </div>
-      <p className="tethr-eyebrow mt-3 text-[10px]">
-        also toggle from Slack — say “pause agents” / “resume agents”
-      </p>
-      {isError && !data ? <FailedLine className="mt-2">Couldn't read whether the agents are paused.</FailedLine> : null}
-      {mutation.isError ? <FailedLine className="mt-2">That didn't switch: {mutation.error.message}</FailedLine> : null}
-    </div>
+      {isError && !data ? <FailedLine>Couldn't read whether the agents are paused.</FailedLine> : null}
+      {mutation.isError ? <FailedLine>That didn't switch: {mutation.error.message}</FailedLine> : null}
+    </section>
   );
 }
 
