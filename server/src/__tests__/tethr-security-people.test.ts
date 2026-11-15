@@ -97,10 +97,10 @@ describePg("people and connections stay apart", () => {
   const mainOf = (person: typeof tethrMembers.$inferSelect) => ownChatsService(db).mainThreadOfMember(companyId, person.id);
 
   /** A turn in a chat: a person's own message, or (no person) one tethr started. */
-  const turnIn = async (threadId: string, person: typeof tethrMembers.$inferSelect | null) => {
+  const turnIn = async (threadId: string, person: typeof tethrMembers.$inferSelect | null, said = "x") => {
     const [run] = await db
       .insert(tethrRouteRuns)
-      .values({ companyId, requestText: "x", invocationSource: "chat", threadId, status: "running", hops: [], sourceKey: person ? null : "chat-system", requestedByMemberId: person?.id ?? null })
+      .values({ companyId, requestText: said, invocationSource: "chat", threadId, status: "running", hops: [], sourceKey: person ? null : "chat-system", requestedByMemberId: person?.id ?? null })
       .returning();
     return run!.id;
   };
@@ -144,6 +144,7 @@ describePg("people and connections stay apart", () => {
       process.env[env] = path.join(dir, name);
     }
     process.env.TETHR_LOGINS_DIR = path.join(dir, "logins");
+    process.env.TETHR_MEMORY_DIR = path.join(dir, "memory");
     process.env.TETHR_ASSISTANT_HOME = path.join(dir, "home");
     process.env.TETHR_WORKSPACE_DIR = path.join(dir, "workspace");
     delete process.env.SLACK_BOT_TOKEN;
@@ -184,7 +185,7 @@ describePg("people and connections stay apart", () => {
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
-    for (const k of ["TETHR_LOGINS_FILE", "TETHR_CONNECTION_OWNERS_FILE", "TETHR_CONNECTOR_CHANGES_FILE", "TETHR_LOGINS_DIR", "TETHR_QUESTIONS_FILE", "TETHR_CHECKLISTS_FILE", "TETHR_PAUSED_FILE", "TETHR_OVERSEERS_FILE"]) delete process.env[k];
+    for (const k of ["TETHR_MEMORY_DIR", "TETHR_LOGINS_FILE", "TETHR_CONNECTION_OWNERS_FILE", "TETHR_CONNECTOR_CHANGES_FILE", "TETHR_LOGINS_DIR", "TETHR_QUESTIONS_FILE", "TETHR_CHECKLISTS_FILE", "TETHR_PAUSED_FILE", "TETHR_OVERSEERS_FILE"]) delete process.env[k];
   });
 
   beforeEach(() => {
@@ -376,6 +377,42 @@ describePg("people and connections stay apart", () => {
       await db.update(tethrMembers).set({ role: "admin" }).where(eq(tethrMembers.id, mark.id));
       await db.update(tethrMembers).set({ status: "removed" }).where(eq(tethrMembers.id, noor!.id));
     }
+  });
+
+  // ---- R7: memory changes a person's call only for an admin or its saver ----------------------------
+
+  it("R7: a person's note, a pinned note or a rule changes at once only for an admin or its saver; anyone else's ask is an admin's card", async () => {
+    const notes = (await import("../tethr/memory/notes.ts")).notesService(db);
+    const rule = (await notes.add(companyId, { target: "company", text: "Rule: we never run ads on weekends.", by: "Mark Karam" })).note;
+    await notes.pin(companyId, rule.id, true);
+    const pref = (await notes.add(companyId, { target: "company", text: "Mark wants the weekly ads summary on Mondays.", by: "Mark Karam" })).note;
+    /** The memory tool in a turn the person's typed message started in their own main chat. */
+    const memory = async (person: typeof tethrMembers.$inferSelect, said: string, operations: Array<Record<string, unknown>>) => {
+      const threadId = await mainOf(person);
+      return callTool(threadId, await turnIn(threadId, person, said), "memory", { target: "company", operations });
+    };
+    // Bea asks tethr to drop the rule and change Mark's note: both wait for an admin.
+    const asked = await memory(bea, "Drop the weekend ads rule and move Mark's summary to Fridays.", [
+      { action: "remove", old_text: "never run ads on weekends" },
+      { action: "patch", old_text: "Mondays", content: "Fridays" },
+    ]);
+    expect(asked.content[0]!.text).toContain("needs an admin's yes: the card is under your reply");
+    expect(await notes.get(companyId, rule.id)).toMatchObject({ status: "active", pinned: true });
+    expect((await notes.get(companyId, pref.id))!.text).toBe("Mark wants the weekly ads summary on Mondays.");
+    const cards = await pendingCards("memory_change");
+    expect(cards.map((c) => (c.meta as { change: { action: string } }).change.action).sort()).toEqual(["retire", "rewrite"]);
+    for (const card of cards) expect((await api("bea").post(url(`/outputs/${card.id}/decide`)).send({ decision: "approve" })).status).toBe(403);
+    // Her typed words name the rule, but they are hers, not an admin's: replacing it waits for an admin too.
+    await memory(bea, "We run ads on weekends now, the weekend ads rule is gone.", [{ action: "add", content: "Rule: we run ads on weekends too.", replaces: "never run ads on weekends", why: "Bea said so" }]);
+    expect(await notes.get(companyId, rule.id)).toMatchObject({ status: "active", pinned: true });
+    // An admin approves the rewrite: it applies.
+    const rewrite = cards.find((c) => (c.meta as { change: { action: string } }).change.action === "rewrite")!;
+    await api("mark").post(url(`/outputs/${rewrite.id}/decide`)).send({ decision: "approve" }).expect(200);
+    expect((await notes.get(companyId, pref.id))!.text).toBe("Mark wants the weekly ads summary on Fridays.");
+    // Mark, an admin (and the rule's saver), changes it at once.
+    await memory(mark, "Weekend ads are fine from now on.", [{ action: "add", content: "Rule: we run ads on weekends too.", replaces: "never run ads on weekends", why: "Mark said so" }]);
+    expect((await notes.get(companyId, rule.id))!.status).toBe("retired");
+    await clearCards();
   });
 
   // ---- R3: a loan is to an agent for a person ------------------------------------------------

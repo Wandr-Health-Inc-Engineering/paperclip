@@ -24,8 +24,8 @@ import {
 import { AREA_IDS, isAreaId } from "../growth-map/areas.js";
 import { setSkillArea } from "../growth-map/store.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
-import { isPersonNote, NoteError, noteLine, notesService, type Note, type ReplaceChange, type SaveResult } from "../memory/notes.js";
-import { NO_EVIDENCE, turnEvidence, type TurnEvidence } from "../memory/evidence.js";
+import { isPersonNote, mayChangeAtOnce, NoteError, NoteNeedsAdmin, noteLine, notesService, patchedText, type Note, type ReplaceChange, type SaveResult } from "../memory/notes.js";
+import { NO_EVIDENCE, noteSpeakerOf, turnEvidence, type NoteSpeaker, type TurnEvidence } from "../memory/evidence.js";
 import { recordSkillUse } from "../learn/skill-use.js";
 import { orgService } from "../org.js";
 import { getSetup } from "../setup.js";
@@ -274,6 +274,41 @@ function replacementCap(ctx: TethrToolContext & { db: Db; companyId: string }, b
   };
 }
 
+/**
+ * A change to a person's call (their note, a pinned note, a rule) asked for by someone who
+ * may not make it at once (security re-review R7): a `memory_change` card an admin decides.
+ * Approving rewrites the note, or retires it (removing becomes retiring: kept and searchable).
+ */
+async function stageNoteChangeCard(ctx: MemoryCtx, by: NoteSpeaker | null, note: Note, change: { action: "rewrite" | "retire"; text: string | null }): Promise<string> {
+  const what = `${ownerOf(note)} note "${clip(note.text)}"`;
+  const waiting = await ctx.db
+    .select({ meta: tethrOutputs.meta })
+    .from(tethrOutputs)
+    .where(and(eq(tethrOutputs.companyId, ctx.companyId), eq(tethrOutputs.kind, "memory_change"), eq(tethrOutputs.status, "gated")));
+  const same = (meta: unknown) => {
+    const c = (meta as { change?: { action?: string; ids?: string[]; text?: string | null } } | null)?.change;
+    return c?.action === change.action && c.ids?.[0] === note.id && (c.text ?? null) === change.text;
+  };
+  if (waiting.some((o) => same(o.meta))) return `changing ${what} still needs an admin's yes: the card for it is already waiting`;
+  const router = await orgService(ctx.db).getRouterProfile(ctx.companyId);
+  if (!router) return `${what} was NOT changed: that needs an admin's yes, and a card couldn't be made here`;
+  const asker = by?.name ?? "tethr, in a turn nobody wrote,";
+  const zone = getSetup(ctx.companyId).timezone;
+  const { gatingService } = await import("../gating.js");
+  await gatingService(ctx.db).createOutput({
+    companyId: ctx.companyId,
+    agentId: router.agent.id,
+    agentTag: router.profile.tag,
+    routeRunId: ctx.runId ?? null,
+    kind: "memory_change",
+    title: `Memory: ${change.action === "retire" ? "remove" : "change"} "${clip(note.text, 60)}"`,
+    body: [`${asker} asked to ${change.action === "retire" ? "remove" : "change"} this note.`, "", "Now:", `- ${noteLine(note, zone)}`, "", change.action === "retire" ? "After: retired (kept and searchable)." : `After: ${change.text}`].join("\n"),
+    sensitivity: "destructive",
+    meta: { change: { action: change.action, ids: [note.id], text: change.text, by: "@tethr" }, ...(ctx.threadId ? { threadId: ctx.threadId } : {}) },
+  });
+  return `${change.action === "retire" ? "removing" : "changing"} ${what} needs an admin's yes: the card is under your reply; until then it stays as it is`;
+}
+
 /** An error that means "that change wasn't made" (anything else is a fault and is thrown). */
 const isRefusal = (err: unknown): err is Error =>
   err instanceof MemoryOpError || err instanceof MemoryChangeError || err instanceof NoteError || err instanceof HermesError;
@@ -284,20 +319,27 @@ type MemoryCtx = TethrToolContext & { db: Db; companyId: string };
 async function changeNote(
   ctx: MemoryCtx,
   member: TeamAgent | null,
-  input: { target: MemoryTarget; area: string | undefined; op: MemoryOp; evidence: TurnEvidence; speaker: string | null; personal: boolean },
+  input: { target: MemoryTarget; area: string | undefined; op: MemoryOp; evidence: TurnEvidence; speaker: string | null; changer: NoteSpeaker | null; personal: boolean },
 ): Promise<string> {
   const notes = notesService(ctx.db);
   const by = member?.tag ?? "@tethr";
   const { target, area, op } = input;
   // The speaker's own notes can be changed in their own turn; nobody else's are ever found.
   const view = { memberId: input.speaker };
-  if (op.action === "patch") {
-    const n = await notes.patch(ctx.companyId, { target, oldText: op.old_text, text: op.content!, by, area, agentTag: member?.tag, view });
-    return n.memberId ? "changed (theirs: it comes with their own turns)" : n.inCore ? "changed (in every turn)" : "changed (kept)";
-  }
-  if (op.action === "remove") {
-    await notes.remove(ctx.companyId, { target, oldText: op.old_text, agentTag: member?.tag, view });
-    return "removed";
+  // In tethr's chats a person's call changes at once only for an admin, its saver or its person (R7); an agent keeps to its own notes.
+  const atOnce = member ? undefined : (note: Note) => mayChangeAtOnce(note, input.changer);
+  try {
+    if (op.action === "patch") {
+      const n = await notes.patch(ctx.companyId, { target, oldText: op.old_text, text: op.content!, by, area, agentTag: member?.tag, view, atOnce });
+      return n.memberId ? "changed (theirs: it comes with their own turns)" : n.inCore ? "changed (in every turn)" : "changed (kept)";
+    }
+    if (op.action === "remove") {
+      await notes.remove(ctx.companyId, { target, oldText: op.old_text, agentTag: member?.tag, view, atOnce });
+      return "removed";
+    }
+  } catch (err) {
+    if (!(err instanceof NoteNeedsAdmin)) throw err;
+    return stageNoteChangeCard(ctx, input.changer, err.note, op.action === "patch" ? { action: "rewrite", text: patchedText(err.note, op.old_text, op.content!) } : { action: "retire", text: null });
   }
   if (input.personal && !input.speaker) throw new NoteError("a personal note needs a person's own turn in tethr's chat: there is nobody here it could be about");
   if (input.personal && target !== "people") throw new NoteError('a personal note goes in target "people"');
@@ -335,6 +377,8 @@ async function speakerOf(ctx: { db?: Db; companyId?: string; threadId?: string; 
  */
 async function changeNotes(ctx: MemoryCtx, member: TeamAgent | null, target: MemoryTarget, area: string | undefined, ops: MemoryOp[], personal: boolean): Promise<TethrToolResult> {
   const speaker = await speakerOf(ctx, member);
+  // Who is speaking, as memory's rights see it (a turn tethr started has nobody).
+  const changer = member || ctx.privateTurn ? null : await noteSpeakerOf(ctx.db, ctx.companyId, ctx.runId);
   // What this turn holds decides whether a newer note may take an older one's place at once.
   const evidence = ops.some((op) => op.action === "add")
     ? await turnEvidence(ctx.db, { companyId: ctx.companyId, threadId: ctx.threadId, runId: ctx.runId, privateTurn: ctx.privateTurn, sealed: member?.sandbox === true })
@@ -343,7 +387,7 @@ async function changeNotes(ctx: MemoryCtx, member: TeamAgent | null, target: Mem
   let refused = 0;
   for (const op of ops) {
     try {
-      said.push(await changeNote(ctx, member, { target, area, op, evidence, speaker, personal }));
+      said.push(await changeNote(ctx, member, { target, area, op, evidence, speaker, changer, personal }));
     } catch (err) {
       if (!isRefusal(err)) throw err;
       refused += 1;
