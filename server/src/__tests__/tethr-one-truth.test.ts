@@ -35,6 +35,7 @@ import { setAdsBackendForTests, type AdsBackend } from "../tethr/tools/google-ad
 import { workspaceDir } from "../tethr/assistant/workspace.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
 
 // Phase 30, "one truth". One agent changed an ad budget in its own chat (with an
 // approval) and the main chat kept reasoning with the old figure: the live
@@ -406,6 +407,7 @@ describePg("one truth: the budget incident, end to end", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleHeartbeatRuns(db);
     await settle();
     setAdsBackendForTests(null);
     setAssistantRunnerForTests(null);

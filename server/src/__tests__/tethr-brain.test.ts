@@ -27,6 +27,7 @@ import {
 } from "../tethr/team-spec.ts";
 import { teamService } from "../tethr/team.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
 
 // Phase 24: tethr is the brain. Agents can own goals, leads run sub-teams
 // (sub-tasks are core child issues, rolled up by the lead), tethr checks in on
@@ -199,6 +200,7 @@ describePg("tethr brain — sub-teams, goals, check-ins and buzzing", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleHeartbeatRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();

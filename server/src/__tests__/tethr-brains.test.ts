@@ -87,6 +87,7 @@ import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { updateIntegrations } from "../tethr/integrations.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
 
 // Phase 32: brains for a team. Which brain a turn runs on (a Claude login or the
 // company's own API key), what its Claude process may see of the server's
@@ -637,6 +638,7 @@ describePg("brains on real turns", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleHeartbeatRuns(db);
     setLimitSlackPosterForTests(null);
     setSlackChatPosterForTests(null);
     setUsageReaderForTests(null);

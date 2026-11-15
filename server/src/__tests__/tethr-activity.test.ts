@@ -29,6 +29,7 @@ import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { teamConnectorLabels, teamService, type TeamAgent } from "../tethr/team.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
 
 // Phase 30b, the live team map: the classifier that sorts a tool step into a
 // station (names only), and the activity feed the map draws (one event per
@@ -354,6 +355,7 @@ describePg("live map: the team's activity", () => {
   }, 90_000);
 
   afterAll(async () => {
+    await settleHeartbeatRuns(db);
     setAssistantRunnerForTests(null);
     clearLiveCache();
     await tempDb?.cleanup();

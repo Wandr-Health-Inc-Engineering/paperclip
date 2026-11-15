@@ -27,6 +27,7 @@ import { handlePreToolUse } from "../tethr/assistant/hook-handler.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
 
 // Mark, 2026-11-10: "nesting settings for the agent within the agent panes
 // themselves is better… if there's a paid ad agent that's the head that's where
@@ -157,6 +158,7 @@ describePg("an agent's own settings: in its pane and at the gate", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleHeartbeatRuns(db);
     setAssistantRunnerForTests(null);
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });

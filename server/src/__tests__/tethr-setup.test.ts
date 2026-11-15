@@ -18,6 +18,7 @@ import { foldInterviewIntoMainChat } from "../tethr/main-chat.ts";
 import { initTethrAdapter } from "../tethr/adapter.ts";
 import { planReset, runReset, transcriptDirFor } from "../tethr/reset.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleHeartbeatRuns } from "./helpers/settle-heartbeats.js";
 
 // Phase 20: tethr's setup (onboarding), the working rhythm on the chat engine,
 // and the fresh-start wipe.
@@ -96,6 +97,7 @@ describePg("tethr setup — routes, rhythm, operations chat, wipe", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleHeartbeatRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
