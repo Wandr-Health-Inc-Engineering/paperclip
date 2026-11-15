@@ -17,6 +17,7 @@ import { getIntegrations, updateIntegrations } from "../tethr/integrations.ts";
 import { ownChatsService } from "../tethr/own-chats.ts";
 import { setSlackChatPosterForTests, setSlackEmailLookupForTests } from "../tethr/slack-chat.ts";
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
+import { effectiveSettings } from "../tethr/agent-settings.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -361,5 +362,39 @@ describePg("rights hold on every path", () => {
     await api("admin").post(url(`/outputs/${card!.id}/decide`)).send({ decision: "approve" }).expect(200);
     expect(getIntegrations(companyId).connectors["Meta Ads"]?.owner ?? null).toBeNull();
     await clearCards();
+  });
+
+  // ---- A3: an agent's person works inside what an admin set ---------------------------------
+
+  it("A3: an agent's person can narrow its settings but not widen them; only an admin lets it do more", async () => {
+    const team = teamService(db);
+    await team.update(companyId, adsTag, { connectors: ["Gmail"], settings: { Gmail: { mode: "ask", autonomy: { spend: { mode: "ask", monthlyCapUsd: null }, outside: "ask", deletes: "ask" } } } }, { userId: "u-mark" });
+    const before = (await team.get(companyId, adsTag))!;
+    const put = (body: Record<string, unknown>) => api("alec").put(url(`/team/${adsTag}/settings`)).send(body);
+    for (const body of [
+      { connectors: ["Gmail", "Meta Ads"] },
+      { tools: { Gmail: "auto" } },
+      { tools: { Gmail: { mode: "ask", autonomy: { outside: "auto" } } } },
+      { budgetMonthlyUsd: before.budgetMonthlyCents / 100 + 10 },
+      { maxRunsPerDay: before.maxRunsPerDay + 1 },
+    ]) {
+      const refused = await put(body);
+      expect(refused.status, JSON.stringify(body)).toBe(403);
+      expect(refused.body.error).toMatch(/^Only an admin can let @ads do more than an admin set/);
+    }
+    const after = (await team.get(companyId, adsTag))!;
+    expect({ connectors: after.connectors, settings: after.settings, budget: after.budgetMonthlyCents, runs: after.maxRunsPerDay }).toEqual({
+      connectors: before.connectors,
+      settings: before.settings,
+      budget: before.budgetMonthlyCents,
+      runs: before.maxRunsPerDay,
+    });
+    // Narrowing is theirs: read only, a smaller budget.
+    await put({ tools: { Gmail: "read" }, budgetMonthlyUsd: 5 }).expect(200);
+    expect((await team.get(companyId, adsTag))!.settings.Gmail?.mode).toBe("read");
+    // An admin may widen it (an agent's own mode may go past tethr's own, decision 69: that is an admin's choice).
+    await api("admin").put(url(`/team/${adsTag}/settings`)).send({ tools: { Gmail: "auto" } }).expect(200);
+    await updateIntegrations(companyId, { connectors: { Gmail: { mode: "ask" } } });
+    expect(effectiveSettings(getIntegrations(companyId), (await team.get(companyId, adsTag))!, "Gmail").mode).toBe("auto");
   });
 });

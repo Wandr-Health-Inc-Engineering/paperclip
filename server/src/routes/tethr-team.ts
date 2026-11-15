@@ -10,7 +10,7 @@ import * as chats from "../tethr/chats.js";
 import { ownChatsService } from "../tethr/own-chats.js";
 import { adminFirstName, companyProfileService } from "../tethr/company.js";
 import { autonomyFor, getIntegrations, modeFor } from "../tethr/integrations.js";
-import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, type AgentSettings } from "../tethr/agent-settings.js";
+import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, widensSettings, type AgentSettings } from "../tethr/agent-settings.js";
 import { kindsForConnector } from "../tethr/assistant/policy.js";
 import { choiceForTurn, ModelChoiceError, parseChoicePatch } from "../tethr/assistant/model-choice.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
@@ -45,6 +45,13 @@ function capsGiven(tools: unknown): string[] {
     })
     .map(([tool]) => tool);
 }
+
+/**
+ * What an agent's person asked for goes past what an admin set (security audit
+ * 2026-11-13, A3): new tools, a wider mode, kinds that run on their own, a bigger
+ * budget, more runs. Only an admin lets an agent do more.
+ */
+class WiderThanAdminSet extends Error {}
 
 export function tethrTeamRoutes(db: Db): Router {
   const router = Router();
@@ -256,6 +263,8 @@ export function tethrTeamRoutes(db: Db): Router {
         if (off.length) throw new TeamInputError(`${off.join(", ")} ${off.length === 1 ? "is" : "are"} off in Integrations; switch it on there first.`);
         const beyondLead = lead ? wanted.filter((c) => !lead.connectors.includes(c)) : [];
         if (beyondLead.length) throw new TeamInputError(`A sub-agent can only use tools its lead has; ${lead!.tag} doesn't have ${beyondLead.join(", ")}.`);
+        const added = wanted.filter((c) => !agent.connectors.includes(c));
+        if (caller.role !== "admin" && added.length) throw new WiderThanAdminSet(`new tools (${added.join(", ")})`);
         patch.connectors = wanted;
       }
       if (body.tools !== undefined) {
@@ -277,6 +286,7 @@ export function tethrTeamRoutes(db: Db): Router {
                 }),
             );
         patch.settings = { ...before, ...parseAgentSettings(body.tools, tools, { byPerson: true, before }) };
+        if (caller.role !== "admin" && widensSettings(before, patch.settings)) throw new WiderThanAdminSet("a wider mode, or something running on its own");
         // There is one budget per connection (phase 30): a cap typed in an agent's sheet is the
         // connection's approved budget, for tethr and every agent that uses it.
         const who = { by: caller.name ? { kind: "person" as const, name: caller.name } : await personBy(db, companyId, actor.actorId), how: "by_hand" as const };
@@ -289,11 +299,13 @@ export function tethrTeamRoutes(db: Db): Router {
         const n = Number(body.budgetMonthlyUsd);
         if (!Number.isFinite(n) || n < 1 || n > TEAM_LIMITS.budgetMaxUsd) throw new TeamInputError(`The monthly budget is 1 to ${TEAM_LIMITS.budgetMaxUsd} dollars.`);
         patch.budgetMonthlyUsd = Math.round(n * 100) / 100;
+        if (caller.role !== "admin" && Math.round(patch.budgetMonthlyUsd * 100) > agent.budgetMonthlyCents) throw new WiderThanAdminSet("a bigger monthly budget");
       }
       if (body.maxRunsPerDay !== undefined) {
         const n = Number(body.maxRunsPerDay);
         if (!Number.isInteger(n) || n < 1 || n > TEAM_LIMITS.runsMax) throw new TeamInputError(`Runs a day is a whole number from 1 to ${TEAM_LIMITS.runsMax}.`);
         patch.maxRunsPerDay = n;
+        if (caller.role !== "admin" && n > agent.maxRunsPerDay) throw new WiderThanAdminSet("more runs a day");
       }
       // Its icon is its own, a sub-agent's too (it's not one of the settings that live on a lead).
       if (body.icon !== undefined) patch.icon = validateIcon(body.icon);
@@ -327,6 +339,10 @@ export function tethrTeamRoutes(db: Db): Router {
       }
       res.json({ tag: updated.tag, icon: updated.icon, settings: updated.settings, connectors: updated.connectors, owner: updated.owner, model: updated.model, effort: updated.effort });
     } catch (err) {
+      if (err instanceof WiderThanAdminSet) {
+        refuse(res, `Only an admin can let ${agent.tag} do more than an admin set: ${err.message}. Nothing was changed. Ask an admin, or ask tethr to send them a card.`);
+        return;
+      }
       if (err instanceof TeamInputError || err instanceof AgentSettingsError || err instanceof ModelChoiceError) {
         res.status(400).json({ error: err.message });
         return;

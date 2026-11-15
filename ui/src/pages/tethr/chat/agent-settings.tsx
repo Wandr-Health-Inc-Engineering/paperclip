@@ -287,7 +287,7 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                   <span>Only an admin or {data.owner?.name ?? "the person it answers to"} can change {data.tag}'s settings. You can read them here.</span>
                 </p>
               ) : data.adminOnly?.length ? (
-                <p className="text-[12px] leading-snug tethr-text-3">Who it answers to and a connection's approved budget are an admin's to change.</p>
+                <p className="text-[12px] leading-snug tethr-text-3">Who it answers to, a connection's approved budget, and letting it do more (new tools, a wider mode, a bigger budget, more runs) are an admin's to change.</p>
               ) : null}
               <IconPicker current={data.icon} saving={save.isPending} onPick={(icon) => save.mutate({ icon })} />
 
