@@ -690,7 +690,7 @@ export function gatingService(db: Db) {
       const { from } = await setApprovedBudget(db, companyId, connection, monthlyUsd, {
         by: byTag(typeof meta.agentTag === "string" ? meta.agentTag : null),
         how: "approved",
-        approvedBy: await personName(db, companyId, reviewer),
+        approvedBy: await personName(db, companyId, reviewer, (meta.decidedBy as { name?: string } | undefined)?.name),
         threadId,
         why: typeof budget.why === "string" ? budget.why : null,
       });

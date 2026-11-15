@@ -137,11 +137,11 @@ export async function lendOnGrant(db: Db, companyId: string, agent: { tag: strin
 }
 
 /** A loan, or taking one back, goes into the change feed: tethr and the agent hear of it. */
-export async function recordLoanChange(db: Db, companyId: string, input: { loginId: string; label: string; agentTag: string; lent: boolean; byUserId: string | null | undefined }): Promise<void> {
+export async function recordLoanChange(db: Db, companyId: string, input: { loginId: string; label: string; agentTag: string; lent: boolean; byUserId: string | null | undefined; byName?: string | null }): Promise<void> {
   const [{ recordChangeSafely }, { personBy }] = await Promise.all([import("../facts/changes.js"), import("../facts/who.js")]);
   const from = getLogin(companyId, input.loginId)?.label ?? "a login";
   await recordChangeSafely(db, companyId, {
-    by: await personBy(db, companyId, input.byUserId),
+    by: await personBy(db, companyId, input.byUserId, input.byName),
     kind: "setting",
     subject: input.agentTag,
     summary: input.lent ? `lent ${input.label} (from ${from}) to ${input.agentTag}` : `took ${input.label} (from ${from}) back from ${input.agentTag}`,

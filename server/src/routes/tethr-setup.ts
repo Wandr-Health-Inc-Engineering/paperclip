@@ -358,7 +358,7 @@ export function tethrSetupRoutes(db: Db): Router {
     const after = await updateIntegrations(companyId, patch);
     const actor = getActorInfo(req);
     const { recordIntegrationsChanges } = await import("../tethr/facts/settings-feed.js");
-    await recordIntegrationsChanges(db, companyId, before, after, actor.actorId).catch(() => {});
+    await recordIntegrationsChanges(db, companyId, before, after, actor.actorId, caller.name).catch(() => {});
     if (typeof body.learner === "boolean") {
       const { enableLearner, disableLearner, LearnerError } = await import("../tethr/learn/learner.js");
       const who = { userId: actor.actorType === "user" ? actor.actorId : null };

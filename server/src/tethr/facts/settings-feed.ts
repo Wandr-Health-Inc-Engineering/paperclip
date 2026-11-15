@@ -27,6 +27,8 @@ export interface FeedWho {
 /** Who changes a team agent (team.ts Actor): a person by hand, a card a person approved, or tethr or a lead on its own. */
 export interface FeedActor {
   userId?: string | null;
+  /** The person's name, when the caller knows it (a route's caller): used as it is. */
+  name?: string | null;
   /** The agent (or @tethr) that asked for or made the change. */
   tag?: string | null;
   /** The change was approved on a card: `userId` is who approved it, `tag` who asked. */
@@ -37,8 +39,8 @@ export interface FeedActor {
 
 export async function whoFromActor(db: Db, companyId: string, actor: FeedActor): Promise<FeedWho> {
   const where = { threadId: actor.threadId ?? null, runId: actor.runId ?? null };
-  if (actor.viaCard && actor.userId) return { by: byTag(actor.tag), how: "approved", approvedBy: await personName(db, companyId, actor.userId), ...where };
-  if (actor.userId) return { by: { kind: "person", name: await personName(db, companyId, actor.userId) }, how: "by_hand", ...where };
+  if (actor.viaCard && actor.userId) return { by: byTag(actor.tag), how: "approved", approvedBy: await personName(db, companyId, actor.userId, actor.name), ...where };
+  if (actor.userId) return { by: { kind: "person", name: await personName(db, companyId, actor.userId, actor.name) }, how: "by_hand", ...where };
   return { by: actor.tag ? byTag(actor.tag) : TETHR, how: "auto", ...where };
 }
 
@@ -105,10 +107,10 @@ export function integrationsChanges(before: IntegrationsConfig, after: Integrati
 }
 
 /** Put what a person changed on Integrations into the feed. Best effort. */
-export async function recordIntegrationsChanges(db: Db, companyId: string, before: IntegrationsConfig, after: IntegrationsConfig, userId: string | null): Promise<void> {
+export async function recordIntegrationsChanges(db: Db, companyId: string, before: IntegrationsConfig, after: IntegrationsConfig, userId: string | null, name?: string | null): Promise<void> {
   const changes = integrationsChanges(before, after);
   if (!changes.length) return;
-  const by: ChangeBy = { kind: "person", name: await personName(db, companyId, userId) };
+  const by: ChangeBy = { kind: "person", name: await personName(db, companyId, userId, name) };
   for (const change of changes) await recordChangeSafely(db, companyId, { ...change, by, how: "by_hand" });
 }
 

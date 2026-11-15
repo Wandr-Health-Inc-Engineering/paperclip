@@ -1505,7 +1505,7 @@ export function tethrRoutes(db: Db) {
       }
     }
     const cfg = await updateIntegrations(companyId, patch);
-    await recordIntegrationsChanges(db, companyId, current, cfg, actor.actorId).catch(logFailure("recording Integrations changes"));
+    await recordIntegrationsChanges(db, companyId, current, cfg, actor.actorId, caller.name).catch(logFailure("recording Integrations changes"));
     await logActivity(db, {
       companyId,
       actorType: "user",

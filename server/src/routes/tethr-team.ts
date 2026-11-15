@@ -357,7 +357,7 @@ export function tethrTeamRoutes(db: Db): Router {
         res.status(400).json({ error: "Nothing to change." });
         return;
       }
-      const updated = await team.update(companyId, agent.tag, patch, { userId: actor.actorId });
+      const updated = await team.update(companyId, agent.tag, patch, { userId: actor.actorId, name: caller.name });
       // Its tools, settings, limits, schedule and person reach tethr through the change feed
       // (team.update). Its job's wording isn't in the feed, so tethr gets a note for that.
       const { title, mission, instructions, needs, skills } = patch;
@@ -435,7 +435,7 @@ export function tethrTeamRoutes(db: Db): Router {
     }
     try {
       // tethr hears through the change feed (team.setPaused).
-      const agent = await teamService(db).setPaused(companyId, String(req.params.tag), req.body?.paused !== false, { userId: actor.actorId });
+      const agent = await teamService(db).setPaused(companyId, String(req.params.tag), req.body?.paused !== false, { userId: actor.actorId, name: caller.name });
       res.json({ tag: agent.tag, paused: agent.paused });
     } catch (err) {
       if (err instanceof TeamInputError) {

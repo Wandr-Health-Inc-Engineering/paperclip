@@ -5,7 +5,7 @@ import path from "node:path";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { approvals, createDb, tethrAgentProfiles, tethrMembers, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
@@ -20,6 +20,7 @@ import { updateSetup } from "../tethr/setup.ts";
 import { setSlackChatPosterForTests, setSlackEmailLookupForTests } from "../tethr/slack-chat.ts";
 import { fullMemberEmail, routeInboundKickoff } from "../tethr/slack.ts";
 import { slackCardCode } from "../tethr/slack-codes.ts";
+import { personName, UNNAMED_PERSON } from "../tethr/facts/who.ts";
 import { setRoster } from "../tethr/overseers.ts";
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { effectiveSettings } from "../tethr/agent-settings.ts";
@@ -591,5 +592,21 @@ describePg("rights hold on every path", () => {
     await team.holdTask(books, a);
     expect(await team.releaseHeld(companyId, books.tag)).toBe(0);
     expect(await heldOf()).toEqual([]);
+  });
+
+  // ---- Q8: the feed never guesses who someone is ----------------------------------------------
+
+  it("Q8: a sign-in tied to nobody is never named as the only admin; a caller's own name is used as it is", async () => {
+    expect(await personName(db, companyId, "u-nobody")).toBe(UNNAMED_PERSON);
+    expect(await personName(db, companyId, "u-mark")).toBe("Mark Karam");
+    expect(await personName(db, companyId, "local-board")).toBe("Mark Karam");
+    expect(await personName(db, companyId, "Sam (Slack)")).toBe("Sam");
+    // Someone who runs the instance and has no row on the team saves Integrations: the feed names them as they signed in.
+    const { tethrChanges } = await import("@paperclipai/db");
+    const root = await appFor(session("u-root", "owner", { isInstanceAdmin: true, userName: "Robin Root" }));
+    await request(root).put(url("/integrations")).send({ connectors: { Gmail: { mode: "read" } } }).expect(200);
+    const [latest] = await db.select().from(tethrChanges).where(eq(tethrChanges.companyId, companyId)).orderBy(desc(tethrChanges.at)).limit(1);
+    expect(latest).toMatchObject({ actor: "Robin Root" });
+    await updateIntegrations(companyId, { connectors: { Gmail: { mode: "auto" } } });
   });
 });

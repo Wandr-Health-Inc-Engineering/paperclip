@@ -4,9 +4,10 @@ import { tethrMembers } from "@paperclipai/db";
 import { LOCAL_USER_ID } from "../identity.js";
 
 // Who made a change, for the change feed: an agent by its tag, tethr itself, or
-// a person by name. A person is named from the sign-in tied to them (phase 31,
-// identity.ts); the single user of a local install is the first admin; a
-// sign-in tied to nobody is the only admin, else "a person on the team".
+// a person by name. A person is named by the caller's own name when the caller
+// knows it, else from the sign-in tied to them (phase 31, identity.ts); the
+// single user of a local install is the first admin. A sign-in tied to nobody
+// is "a person on the team": never a guess at who it might be (Q8, 2026-11-13).
 
 export type ChangeActorKind = "agent" | "person" | "tethr";
 
@@ -24,26 +25,31 @@ export function byTag(tag: string | null | undefined): ChangeBy {
   return !tag || tag === "@tethr" ? TETHR : { kind: "agent", name: tag };
 }
 
-/** The person behind a login or a reviewer string ("local-board", "Sam (Slack)"). */
-export async function personBy(db: Db, companyId: string, userId: string | null | undefined): Promise<ChangeBy> {
-  return { kind: "person", name: await personName(db, companyId, userId) };
+/** The person behind a login or a reviewer string ("local-board", "Sam (Slack)"); `name` when the caller already knows it. */
+export async function personBy(db: Db, companyId: string, userId: string | null | undefined, name?: string | null): Promise<ChangeBy> {
+  return { kind: "person", name: await personName(db, companyId, userId, name) };
 }
 
-export async function personName(db: Db, companyId: string, userId: string | null | undefined): Promise<string> {
+export async function personName(db: Db, companyId: string, userId: string | null | undefined, name?: string | null): Promise<string> {
+  if (name?.trim()) return name.trim();
   // A Slack approval is logged as "<name> (Slack)": the name is already there.
   const fromSlack = /^(.{1,80}) \(Slack\)$/.exec(userId ?? "");
   if (fromSlack) return fromSlack[1]!;
-  const people = await db
-    .select({ name: tethrMembers.name, role: tethrMembers.role, userId: tethrMembers.userId })
+  if (!userId) return UNNAMED_PERSON;
+  const [linked] = await db
+    .select({ name: tethrMembers.name })
     .from(tethrMembers)
-    .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.status, "active")))
-    .orderBy(asc(tethrMembers.createdAt));
-  const linked = userId ? people.find((p) => p.userId === userId) : undefined;
+    .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.userId, userId), eq(tethrMembers.status, "active")))
+    .limit(1);
   if (linked) return linked.name;
-  if (people.length === 1) return people[0]!.name;
-  const admins = people.filter((p) => p.role === "admin");
-  if (userId === LOCAL_USER_ID && admins.length) return admins[0]!.name;
-  return admins.length === 1 ? admins[0]!.name : UNNAMED_PERSON;
+  if (userId !== LOCAL_USER_ID) return UNNAMED_PERSON;
+  const [admin] = await db
+    .select({ name: tethrMembers.name })
+    .from(tethrMembers)
+    .where(and(eq(tethrMembers.companyId, companyId), eq(tethrMembers.role, "admin"), eq(tethrMembers.status, "active")))
+    .orderBy(asc(tethrMembers.createdAt))
+    .limit(1);
+  return admin?.name ?? UNNAMED_PERSON;
 }
 
 /** Who decided a card: "auto:@tag" is the agent's own automatic approval, anything else a person. */
