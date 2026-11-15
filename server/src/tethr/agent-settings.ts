@@ -52,12 +52,14 @@ export function effectiveSettings(
 
 /**
  * One budget per connection (phase 30): whoever acts, spending is held to the
- * connection's approved monthly budget in Integrations, never to a figure of
- * the agent's own. tethr and an agent used to be held to different caps on the
- * same ad account.
+ * connection's approved monthly budget in Integrations. A lower cap a person
+ * gave the agent itself still binds (security audit C4, 2026-11-13): the lower
+ * of the two holds, and with no approved budget nothing spends on its own.
  */
 export function underBudget(autonomy: ConnectorAutonomy, approvedMonthlyUsd: number | null): ConnectorAutonomy {
-  return { spend: { mode: autonomy.spend.mode, monthlyCapUsd: approvedMonthlyUsd }, outside: autonomy.outside, deletes: autonomy.deletes };
+  const own = autonomy.spend.monthlyCapUsd;
+  const cap = approvedMonthlyUsd === null ? null : own === null ? approvedMonthlyUsd : Math.min(own, approvedMonthlyUsd);
+  return { spend: { mode: autonomy.spend.mode, monthlyCapUsd: cap }, outside: autonomy.outside, deletes: autonomy.deletes };
 }
 
 /** An agent's settings as they apply: each tool's cap is its connection's approved budget. */
