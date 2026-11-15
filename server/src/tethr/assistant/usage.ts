@@ -11,7 +11,7 @@ import { getSetup } from "../setup.js";
 import { teamService } from "../team.js";
 import { MINUTE } from "../time.js";
 import { companyBrain, keyBudgetHold, keyMonth, keySpendUsd, type BrainWorld } from "./brains.js";
-import { activeHolds, monthStart, nextMonthStart, parseResetTime } from "./limits.js";
+import { activeHolds, cliTimeZone, monthStart, nextMonthStart, parseResetTime } from "./limits.js";
 import {
   brainKey,
   brainLabel,
@@ -34,7 +34,7 @@ import {
 } from "./logins.js";
 import { usageCost, type CostBucket } from "./usage-cost.js";
 
-// Accounts and usage (phase 32): each Claude login with how much of its session
+// Logins and usage (phase 32): each Claude login with how much of its session
 // and weekly limits is used, the company key's month against its limit, where
 // each kind of work runs, and "this week by job". A member sees their own login
 // and the company key's totals; admins see everything.
@@ -102,7 +102,7 @@ const WINDOW_LABELS: Record<string, string> = {
   "Current week (Opus only)": "Week (Opus)",
 };
 
-/** The CLI's usage panel as windows, with each reset time read in the setup time zone. */
+/** The CLI's usage panel as windows, with each reset time that names no zone read in `timeZone` (callers pass `cliTimeZone(...)`, like a limit's). */
 export function usageWindows(panel: string, timeZone: string, now: Date = new Date()): UsageWindow[] {
   return parseClaudeCliUsageText(panel).map((window) => ({
     label: WINDOW_LABELS[window.label] ?? window.label,
@@ -119,7 +119,7 @@ const NOT_READ: LoginUsage = { windows: null, error: null, readAt: null };
 async function readNow(companyId: string, login: Login, reader: UsageReader, now: Date): Promise<LoginUsage> {
   let usage: LoginUsage;
   try {
-    usage = { windows: usageWindows(await reader(login), getSetup(companyId).timezone, now), error: null, readAt: now.toISOString() };
+    usage = { windows: usageWindows(await reader(login), cliTimeZone(getSetup(companyId).timezone), now), error: null, readAt: now.toISOString() };
   } catch (err) {
     usage = { windows: null, error: err instanceof Error ? err.message.slice(0, 200) : "The limits couldn't be read.", readAt: now.toISOString() };
   }
@@ -231,7 +231,7 @@ export async function brainsOut(db: Db, companyId: string, now: Date = new Date(
   return allBrainsOut(companyId, { keyOut: keyBudgetHold(await keyMonth(db, companyId, now), now), now });
 }
 
-/** The accounts and usage a caller may see. */
+/** The logins and usage a caller may see. */
 export async function usageView(db: Db, companyId: string, caller: Pick<Caller, "role" | "memberId">, opts: { now?: Date; wait?: boolean } = {}): Promise<UsageView> {
   const now = opts.now ?? new Date();
   const admin = caller.role === "admin";

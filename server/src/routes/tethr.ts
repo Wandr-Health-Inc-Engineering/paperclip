@@ -78,7 +78,7 @@ import { recentChanges as recentConnectorChanges, spentThisMonth } from "../teth
 import { actionRan, approverName } from "../tethr/facts/actions.js";
 import { holdFor, teamOf } from "../tethr/facts/holds.js";
 import { budgetSetBy } from "../tethr/facts/budget.js";
-import { canOwn, connectionOwner } from "../tethr/facts/owners.js";
+import { canOwn, connectionOwner, ownsSpendingConnection } from "../tethr/facts/owners.js";
 import { recordIntegrationsChanges } from "../tethr/facts/settings-feed.js";
 import { tethrFactsRoutes } from "./tethr-facts.js";
 import { tethrActivityRoutes } from "./tethr-activity.js";
@@ -302,7 +302,7 @@ export function tethrRoutes(db: Db) {
                 (d) =>
                   !STUDY_TOOL_SET.has(d.name) &&
                   (isTeamTool(d.name)
-                    ? member.lead
+                    ? member.lead || (d.name === "set_budget" && ownsSpendingConnection(listCfg, roster, member))
                     : nativeConnectorOf(d.name)
                       ? true
                       : (AGENT_ALWAYS_TOOLS as readonly string[]).includes(d.name) || member.connectors.includes(TETHR_TOOLS_LABEL)),
@@ -360,7 +360,7 @@ export function tethrRoutes(db: Db) {
       notTheirs ??
       (member && room ? sandboxRefusal(member.tag, fullName, room) : null) ??
       (!room && STUDY_TOOL_SET.has(name) ? `Tethr approval gate: blocked. ${name} is only for the learner's study.` : null) ??
-      (member ? agentToolRefusal(member, fullName, connector) : null) ??
+      (member ? agentToolRefusal({ ...member, setsBudgets: ownsSpendingConnection(cfg, roster, member) }, fullName, connector) : null) ??
       (ctx.privateTurn === true && classified.cls !== "read" ? `Tethr approval gate: blocked. ${name} isn't available in this one-off check.` : null);
     if ((decision.action !== "allow" && !approved) || refusal) {
       const text = refusal ?? (decision.action === "deny" ? decision.reason : `Tethr approval gate: ${name} can't run from here.`);

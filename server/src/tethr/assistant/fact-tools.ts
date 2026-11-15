@@ -7,9 +7,10 @@ import { connections, findConnection } from "../connections.js";
 import { approvedBudget, BudgetInputError, canSpend, parseMonthlyBudget, setApprovedBudget } from "../facts/budget.js";
 import { recordChange } from "../facts/changes.js";
 import { plannedMonthlyFor } from "../facts/live.js";
+import { connectionOwner } from "../facts/owners.js";
 import { notSaid } from "../facts/said.js";
 import { byTag, personName } from "../facts/who.js";
-import { memberById } from "../identity.js";
+import { memberById, speakerOfTurn } from "../identity.js";
 import { getIntegrations } from "../integrations.js";
 import { orgService } from "../org.js";
 import { chatTurnOf, isTyped } from "../person-turns.js";
@@ -20,9 +21,10 @@ import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tool
 
 // Phase 30, "one truth": two tools that put a fact where everyone reads it.
 // - set_budget: the approved monthly budget for a connection that spends money.
-//   One per connection, the same number the approval gate enforces. tethr and
-//   team leads only. Raising it (or setting the first one) is an approval card
-//   on the money gate; lowering it applies at once.
+//   One per connection, the same number the approval gate enforces. tethr, team
+//   leads, and the agent that owns the connection. Raising it (or setting the first
+//   one) is an approval card on the money gate; lowering it applies at once only
+//   when an admin is speaking, nobody is, or the owner lowers its own (else a card).
 // - record_decision: what a person just decided in this chat, so the other
 //   chats hear it. Only in a turn the person started with a message they typed,
 //   and only in their own words and figures (security audit C2, 2026-11-13): it
@@ -40,7 +42,7 @@ export const FACT_TOOL_DEFS: McpToolDef[] = [
   {
     name: "set_budget",
     description:
-      "Set the approved monthly budget for a connection that spends money (an ad account, a payments tool): the one figure tethr and every agent that uses it are held to, shown in Right now. Use it whenever the team agrees a budget, instead of keeping the figure in memory or in a chat. Raising it, or setting the first one, shows the person an approval card under your reply; lowering it applies at once. It doesn't change a campaign's own daily budget (that's the ads tools).",
+      "Set the approved monthly budget for a connection that spends money (an ad account, a payments tool): the one figure tethr and every agent that uses it are held to, shown in Right now. Use it whenever the team agrees a budget, instead of keeping the figure in memory or in a chat. Raising it, or setting the first one, shows the person an approval card under your reply; lowering it usually applies at once (a lowering a member asks for in a chat waits on an admin's card). It doesn't change a campaign's own daily budget (that's the ads tools).",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,7 +56,7 @@ export const FACT_TOOL_DEFS: McpToolDef[] = [
   {
     name: "record_decision",
     description:
-      'Record a decision the person just made in this chat, in the message they typed, so tethr and the other agents know it on their next turn: what was decided ("Daily budget for the malaria test") and the value ("$30 a day"). Use their own words and figures: a word or figure that isn\'t in what they wrote is refused, and nothing is recorded. It only works in a turn the person started by typing a message here (not an answer to a card). It records what was said and changes nothing by itself: if the decision moves a budget, a goal or an agent\'s settings, make that change too. Never a customer\'s details.',
+      'Record a decision the person just made in this chat, in the message they typed, so tethr and the other agents know it on their next turn: what was decided ("Daily budget for the search test") and the value ("$30 a day"). Use their own words and figures: a word or figure that isn\'t in what they wrote is refused, and nothing is recorded. It only works in a turn the person started by typing a message here (not an answer to a card). It records what was said and changes nothing by itself: if the decision moves a budget, a goal or an agent\'s settings, make that change too. Never a customer\'s details.',
     inputSchema: {
       type: "object",
       properties: {
@@ -101,16 +103,34 @@ export function budgetCardBody(card: { connection: string; monthlyUsd: number; f
   ].join("\n");
 }
 
+/** Is this agent the one that owns the connection (facts/owners.ts)? A solo agent that runs it asks for its budget like a lead. */
+async function ownsConnection(ctx: Scoped, member: TeamAgent, connection: string): Promise<boolean> {
+  const roster = await teamService(ctx.db).list(ctx.companyId);
+  return connectionOwner(getIntegrations(ctx.companyId), roster, connection)?.tag === member.tag;
+}
+
+/**
+ * Does lowering a budget apply at once (phase 31 rights)? When an admin is speaking,
+ * when no person is (tethr's or an agent's own work), or when the agent lowers the
+ * connection it owns. A member's message otherwise makes it a card for an admin.
+ */
+async function lowersAtOnce(ctx: Scoped, ownsIt: boolean): Promise<boolean> {
+  if (ownsIt) return true;
+  const speaker = await speakerOfTurn(ctx.db, ctx.companyId, ctx.runId);
+  return speaker === null || speaker.role === "admin";
+}
+
 async function setBudget(args: Record<string, unknown>, ctx: Scoped, member: TeamAgent | null): Promise<TethrToolResult> {
-  if (member && !member.lead) {
-    return { text: `set_budget: only tethr and team leads set a budget. Tell ${member.leadTag ?? "tethr"} what you'd set and why in your report, or ask the person with the ask tool.`, isError: true };
-  }
   const connection = findConnection(ctx.companyId, oneLine(args.connection, 80));
   const spending = connections(ctx.companyId).map((c) => c.key).filter(canSpend);
   if (!connection || !canSpend(connection.key)) {
     return { text: `set_budget: "${oneLine(args.connection, 80)}" isn't a connection that spends money. The ones that do: ${spending.join(", ")}.`, isError: true };
   }
   const key = connection.key;
+  const ownsIt = member ? await ownsConnection(ctx, member, key) : false;
+  if (member && !member.lead && !ownsIt) {
+    return { text: `set_budget: only tethr, team leads and the agent that owns ${key} set its budget. Tell ${member.leadTag ?? "tethr"} what you'd set and why in your report, or ask the person with the ask tool.`, isError: true };
+  }
   if (member && !member.connectors.includes(key)) return { text: `set_budget: ${key} isn't one of your tools, so its budget isn't yours to set.`, isError: true };
   const monthly = parseMonthlyBudget(args.monthly_usd);
   const why = oneLine(args.why, LIMITS.why);
@@ -121,7 +141,7 @@ async function setBudget(args: Record<string, unknown>, ctx: Scoped, member: Tea
   if (current === monthly) return { text: `The approved ${key} budget is already ${perMonth(monthly)}. Nothing changed.` };
 
   const asker = byTag(member?.tag);
-  if (current !== null && monthly < current) {
+  if (current !== null && monthly < current && (await lowersAtOnce(ctx, ownsIt))) {
     await setApprovedBudget(ctx.db, ctx.companyId, key, monthly, { by: asker, how: "auto", threadId: ctx.threadId, runId: ctx.runId ?? null, why });
     return {
       text: `Lowered the approved ${key} budget from ${formatMoney(current)} to ${perMonth(monthly)}. It applies now, for tethr and every agent that uses ${key}, and the rest of the team is told. Say in a line that you lowered it and why.`,

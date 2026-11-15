@@ -26,3 +26,9 @@ export function clockWords(at: Date, timeZone?: string): string {
 export function shortDay(at: Date, timeZone?: string): string {
   return format(at, { month: "short", day: "numeric" }, timeZone);
 }
+
+/** "Nov 10", or "Nov 10, 2025" when it isn't this year: a day in text the model and the team read (notes, targets, audits). */
+export function dayWords(at: Date, timeZone?: string, now: Date = new Date()): string {
+  const year = (d: Date) => format(d, { year: "numeric" }, timeZone);
+  return year(at) === year(now) ? shortDay(at, timeZone) : format(at, { month: "short", day: "numeric", year: "numeric" }, timeZone);
+}

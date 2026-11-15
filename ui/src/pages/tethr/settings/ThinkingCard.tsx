@@ -21,7 +21,7 @@ const ROW_JOBS = TETHR_MODEL_JOBS.filter((job) => job !== "chat");
 
 /** What a person should know before giving a kind of work another model. */
 const ROW_NOTES: Partial<Record<TethrModelJob, string>> = {
-  scheduled: "Check-ins and the daily review run in the main chat. On another model than the chat's, each one starts the main chat's conversation fresh, with a recap.",
+  scheduled: "This model is for the Monday plan, the Friday scorecard and the daily brief. Check-ins and the daily review run in the main chat and use that chat's model.",
   agents: "An agent with its own setting keeps it. Change one agent in its settings (tap its avatar in its chat).",
 };
 

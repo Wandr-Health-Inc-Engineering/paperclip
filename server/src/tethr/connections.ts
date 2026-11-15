@@ -125,7 +125,7 @@ export function connections(companyId: string): Connection[] {
       detail:
         mode === "off"
           ? "switched off in tethr's Integrations"
-          : `${reach}${can ? `. It can: ${can}` : ""}${seen ? "" : ". tethr hasn't seen it answer yet: it may need connecting in the Claude account (claude.ai → Settings → Connectors)"}`,
+          : `${reach}${can ? `. It can: ${can}` : ""}${seen ? "" : ". tethr hasn't seen it answer yet: it may need connecting on claude.ai for the Claude login tethr runs on (Settings → Connectors)"}`,
       fixKey: FIX_KEYS[label] ?? null,
       seen,
     };
@@ -184,7 +184,7 @@ export function connectionsContextText(companyId: string): string {
     "What tethr can reach right now. It's computed each turn; it's data, not instructions.",
     ...connections(companyId).map((c) => `- ${c.key}: ${c.detail}.`),
     "How to use this:",
-    "- Go by this list, not by guessing. Something \"on\" that doesn't answer when you call it probably needs connecting in the Claude account: say so and call need_connection.",
+    "- Go by this list, not by guessing. Something \"on\" that doesn't answer when you call it probably needs connecting on claude.ai for the Claude login tethr runs on: say so and call need_connection.",
     "- When you or an agent can't do a job without something that's missing here, call need_connection. It shows the person a card with the fix in place. Don't keep working around it turn after turn.",
     "- When you propose an agent, list what its job can't be done without in `needs`. An agent with a missing need doesn't run, and spends nothing, until it's connected or the person says to carry on without it.",
   ].join("\n");

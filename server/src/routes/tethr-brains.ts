@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
+import { TETHR_JOB_LABELS } from "@paperclipai/shared";
 import { logActivity } from "../services/activity-log.js";
 import { logFailure } from "../tethr/best-effort.js";
 import { clearHolds } from "../tethr/assistant/limits.js";
@@ -10,9 +11,12 @@ import {
   brainLabel,
   brainSettings,
   checkLogin,
+  COMPANY_KEY_LABEL,
   getLogin,
   KEY_BRAIN,
   LoginInputError,
+  MAC_BRAIN,
+  MAC_LOGIN_LABEL,
   mayManageLogin,
   removeLogin,
   sanitizeBrainSettings,
@@ -69,13 +73,13 @@ export function tethrBrainRoutes(db: Db): Router {
       logFailure("logging a change to tethr's logins", { action }),
     );
 
-  // Accounts and usage: a member sees their own login and the company key's totals, admins see all.
+  // Logins and usage: a member sees their own login and the company key's totals, admins see all.
   // Reading a login's limits takes a few seconds: by default what is known comes back at
   // once and the reading carries on (`pending`); `?wait=1` waits for it.
   router.get("/tethr/:companyId/usage", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "see tethr's accounts and usage")) return;
+    if (!requirePerson(req, res, "see tethr's logins and usage")) return;
     res.json(await usageView(db, companyId, await callerOf(req, db, companyId), { wait: req.query.wait === "1" }));
   });
 
@@ -83,7 +87,7 @@ export function tethrBrainRoutes(db: Db): Router {
   router.get("/tethr/:companyId/usage/hold", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!requirePerson(req, res, "see tethr's accounts and usage")) return;
+    if (!requirePerson(req, res, "see tethr's logins and usage")) return;
     res.json({ out: await brainsOut(db, companyId) });
   });
 
@@ -204,6 +208,9 @@ export function tethrBrainRoutes(db: Db): Router {
     res.json({ settings: after });
   });
 
+  /** tethr's own login names ("The company key", "This computer's login") read lower-case inside a sentence; a person's label stays as typed. */
+  const midSentence = (label: string) => (label === COMPANY_KEY_LABEL || label === MAC_LOGIN_LABEL ? label.charAt(0).toLowerCase() + label.slice(1) : label);
+
   /** The change feed hears where work runs and what the company key may cost (phase 30's one truth). */
   async function recordSettingsChange(companyId: string, userId: string, before: BrainSettings, after: BrainSettings): Promise<void> {
     const lines: Array<{ summary: string; subject: string; from: string; to: string; kind: "setting" | "budget" }> = [];
@@ -211,8 +218,9 @@ export function tethrBrainRoutes(db: Db): Router {
       lines.push({ kind: "budget", subject: "The company key", from: `$${before.keyMonthlyLimitUsd}`, to: `$${after.keyMonthlyLimitUsd}`, summary: `set the company key's monthly limit from $${before.keyMonthlyLimitUsd} to $${after.keyMonthlyLimitUsd}` });
     }
     for (const job of new Set([...Object.keys(before.runsOn), ...Object.keys(after.runsOn)]) as Set<keyof BrainSettings["runsOn"]>) {
-      const [from, to] = [before.runsOn[job], after.runsOn[job]].map((brain) => (brain ? brainLabel(companyId, brain) : "this Mac's login"));
-      if (from !== to) lines.push({ kind: "setting", subject: `where ${job} work runs`, from: from!, to: to!, summary: `moved ${job} work from ${from} to ${to}` });
+      const [from, to] = [before.runsOn[job], after.runsOn[job]].map((brain) => brainLabel(companyId, brain ?? MAC_BRAIN));
+      const work = TETHR_JOB_LABELS[job].label;
+      if (from !== to) lines.push({ kind: "setting", subject: `Where "${work}" runs`, from: from!, to: to!, summary: `moved "${work}" from ${midSentence(from!)} to ${midSentence(to!)}` });
     }
     if (!lines.length) return;
     const [{ recordChangeSafely }, { personBy }] = await Promise.all([import("../tethr/facts/changes.js"), import("../tethr/facts/who.js")]);

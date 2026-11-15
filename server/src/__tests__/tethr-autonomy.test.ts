@@ -26,6 +26,7 @@ import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTes
 import { gatingService } from "../tethr/gating.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Mark, 2026-11-10: "any connector needs to have ability to be autonomous or
 // manual with approval", budgets "approved by admin or set to auto in
@@ -58,7 +59,7 @@ describe("autonomy: the gate, per connector", () => {
     expect(call(pay, false).action).toBe("ask");
     // Automatic spending needs a cap, even if the setting says auto.
     expect(decide(pay, { mode: "auto", shell: "off", autonomy: { ...AUTO, spend: { mode: "auto", monthlyCapUsd: null } }, withinCap: true }).action).toBe("ask");
-    const held = decide(pay, { mode: "auto", shell: "off", autonomy: DEFAULT_CONNECTOR_AUTONOMY, spendNote: "$900 a month planned after this; the cap is $500 a month" });
+    const held = decide(pay, { mode: "auto", shell: "off", autonomy: DEFAULT_CONNECTOR_AUTONOMY, spendNote: "$900 a month planned after this; the approved budget is $500 a month" });
     expect(held).toMatchObject({ action: "ask" });
     expect((held as { reason: string }).reason).toContain("spends money; $900 a month planned after this");
   });
@@ -276,7 +277,7 @@ describe("spending: the cap check", () => {
     const autonomy = { ...DEFAULT_CONNECTOR_AUTONOMY, spend: { mode: "auto" as const, monthlyCapUsd: 500 } };
     expect((await checkSpend(C, c, {}, autonomy)).classified.cls).toBe("write");
     assessment = { monthlyDelta: 60, personEdit: null };
-    expect(await checkSpend(C, c, {}, autonomy)).toMatchObject({ withinCap: true, amount: 60, spendNote: "$460 a month planned after this; the cap is $500 a month" });
+    expect(await checkSpend(C, c, {}, autonomy)).toMatchObject({ withinCap: true, amount: 60, spendNote: "$460 a month planned after this; the approved budget is $500 a month" });
     assessment = { monthlyDelta: 200, personEdit: null };
     expect((await checkSpend(C, c, {}, autonomy)).withinCap).toBe(false);
     assessment = { monthlyDelta: 10, personEdit: "a person changed this budget in Google Ads on 2026-11-09" };
@@ -296,6 +297,11 @@ describe("spending: the cap check", () => {
     await recordChange(C, { connector: "Shop", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 80, hash: "h1", ok: true });
     await recordChange(C, { connector: "Shop", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 500, hash: "h2", ok: false });
     expect(spentThisMonth(C, "Shop")).toBe(80);
+    // The month is the setup time zone's (New York here), like the company key's: 10 pm on Oct 31 there is October.
+    await recordChange(C, { connector: "Kiosk", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 7, hash: "k1", ok: true, at: "2026-11-01T02:00:00.000Z" });
+    await recordChange(C, { connector: "Kiosk", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 9, hash: "k2", ok: true, at: "2026-11-01T05:00:00.000Z" });
+    expect(spentThisMonth(C, "Kiosk", new Date("2026-11-15T12:00:00.000Z"))).toBe(9);
+    expect(spentThisMonth(C, "Kiosk", new Date("2026-10-20T12:00:00.000Z"))).toBe(7);
     expect((await checkSpend(C, c, { amount: 40 }, autonomy)).withinCap).toBe(false);
     expect((await checkSpend(C, c, { note: "no amount" }, autonomy)).spendNote).toMatch(/can't tell how much/);
     expect(recentChanges(C, "Shop").map((r) => r.hash)).toEqual(["h2", "h1"]);
@@ -420,6 +426,7 @@ describePg("Google Ads on its own, through the gate", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAdsBackendForTests(null);
     setAssistantRunnerForTests(null);
     await tempDb?.cleanup();
@@ -490,7 +497,7 @@ describePg("Google Ads on its own, through the gate", () => {
     const [card] = await db.select().from(tethrOutputs).where(and(eq(tethrOutputs.companyId, companyId), eq(tethrOutputs.kind, "external_action"), eq(tethrOutputs.status, "gated")));
     expect(card).toMatchObject({ sensitivity: "spend" });
     // Planned now: Brand $10/day; after: + Malaria test $15/day = $760 a month.
-    expect(card!.body).toContain("Spending: $760 a month planned after this; no monthly cap is set.");
+    expect(card!.body).toContain("Spending: $760 a month planned after this; no approved budget is set.");
     // In words, spending first, then exactly what runs.
     expect(card!.body.indexOf("Spending:")).toBeLessThan(card!.body.indexOf("- Turn on campaign 222"));
     // Not before it's approved.

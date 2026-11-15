@@ -97,7 +97,7 @@ const CEO_SUBAGENT = {
     "Keep it short and decisive",
   ],
   doneWhen: "A dated priorities brief exists in the Drive.",
-  escalation: "Escalate cross-cutting or budget decisions to Mark via @tethr.",
+  escalation: "Escalate cross-cutting or budget decisions to a person via @tethr.",
   sensitivity: "internal" as const,
 };
 

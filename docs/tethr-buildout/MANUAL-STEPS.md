@@ -350,7 +350,7 @@ the first time through is the real check, so do step 1 with a small limit and wa
    Console's limit is the backstop; tethr's own limit (step 3) stops turns before it.
 2. **Give tethr the key.** Environment page → add `TETHR_COMPANY_API_KEY` with the key. It works at
    once, no restart. (`ANTHROPIC_API_KEY` is the old engine's and is never used by the chat.)
-3. **Put work on it.** Integrations → Accounts and usage: the company key now shows this month
+3. **Put work on it.** Integrations → Logins and usage: the company key now shows this month
    against its limit; set the Monthly limit. Then, under "Where tethr thinks", open a row (Agents,
    Scheduled work, Quick checks, Sage's three) → Runs on → The company key. Move one kind first.
    - An agent that uses a personal connector (Stripe, Gmail, Calendar from someone's Claude account)
@@ -359,7 +359,7 @@ the first time through is the real check, so do step 1 with a small limit and wa
    - On the key, the claude.ai connectors don't load at all. Scheduled work that reads Stripe or
      PostHog through them (the Friday scorecard) should stay on a login until then.
 4. **Each teammate's own login** (~5 min each, at the Mac tethr runs on). The teammate (or you, for
-   them) opens Integrations → Accounts and usage → Add a login (a member sees "Link your Claude
+   them) opens Integrations → Logins and usage → Add a login (a member sees "Link your Claude
    login") → gives it a name (an admin also picks whose it is) → tethr shows one command:
    `CLAUDE_CONFIG_DIR="<a folder tethr made>" claude auth login`. Run it in a terminal on that Mac
    (the desktop app's terminal works), sign in as that person in the browser that opens, then press
@@ -368,7 +368,7 @@ the first time through is the real check, so do step 1 with a small limit and wa
    login: claude.ai, signed in as that account → Settings → Connectors → connect the ones that
    person's chats should reach. Until then the Connections list in tethr shows "hasn't seen it
    answer yet" for them on that login's turns.
-6. **Decide what happens when one runs out.** Accounts and usage → "When one runs out": Ask me (a
+6. **Decide what happens when one runs out.** Logins and usage → "When one runs out": Ask me (a
    card with what ran out and a Switch button; the default) or Switch to the next. To let people's
    chats fall back to the company key, tick "People's chats may fall back to it" and set each
    person's monthly share.
@@ -415,7 +415,7 @@ has the details; the parts that need you:
 2. **Move tethr over**: copy the instance folder (`~/.paperclip/instances/default`, which holds the
    database, `.env`, the stores and the backups) with the server stopped on both sides, then check
    out the branch to run. Sign the Claude CLI in on the new Mac (`claude auth login`), and each
-   added login again (Integrations → Accounts and usage shows the command).
+   added login again (Integrations → Logins and usage shows the command).
 3. **A production build, run as a service** (the commands are in RUNBOOK.md). Not tried by the
    build: run it by hand first, then make the launchd agent.
 4. **Keep it awake**: System Settings → Energy → prevent sleeping when the display is off, start up
@@ -500,7 +500,7 @@ until a second person joins the team.
    turn is told "Gmail here is <name>'s; only <name>'s own chats can use it."
 3. To let an agent use one: Integrations → "whose connections" → Yours → **Lend to: @agent**. The agent's
    work then runs on that person's login. Take it back the same way.
-4. Agents you already had keep the connectors of this Mac's login (recorded once when the server first
+4. Agents you already had keep the connectors of this computer's login (recorded once when the server first
    starts with this build). Agents made later get yours only when you approve them or lend it.
 
 ### C7 · Deferred (no action needed now)

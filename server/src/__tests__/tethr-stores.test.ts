@@ -34,6 +34,7 @@ import { setSlackChatPosterForTests } from "../tethr/slack-chat.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { tethrStoresRoutes } from "../routes/tethr-stores.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 34: stores that survive. One shared reader (a file that can't be read is
 // kept aside and never read as empty), fail-safe values for the stores whose loss
@@ -398,6 +399,7 @@ describePg("tethr stores: the mirror in Postgres", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     await tempDb?.cleanup();
   });
 
@@ -673,6 +675,7 @@ describePg("tethr: work that survives a restart", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setSlackChatPosterForTests(null);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();

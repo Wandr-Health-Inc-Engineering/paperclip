@@ -3,7 +3,7 @@ import type { Db } from "@paperclipai/db";
 import { tethrMembers, tethrRouteRuns } from "@paperclipai/db";
 import { isTethrPersonTurn } from "@paperclipai/shared";
 import * as chats from "./chats.js";
-import { stableThreadId } from "./ids.js";
+import { stableThreadId, systemThreads } from "./ids.js";
 import { personTurnSql } from "./person-turns.js";
 import type { Who } from "./rights.js";
 import { teamService } from "./team.js";
@@ -121,10 +121,7 @@ export function chatAccess(world: ChatWorld, who: Who, threadId: string): ChatAc
   return ownersChat("unlisted", world.starters?.get(threadId) ?? world.firstAdminId, seat);
 }
 
-/** tethr's own chats: its scheduled work (Operations) and the watcher's idea checks (Ideas). */
-export function systemThreads(companyId: string): string[] {
-  return [stableThreadId("operations", companyId), stableThreadId("ideas", companyId)];
-}
+export { systemThreads };
 
 export interface ListedChat {
   threadId: string;

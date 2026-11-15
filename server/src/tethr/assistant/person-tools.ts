@@ -73,7 +73,7 @@ export const PERSON_TOOL_DEFS: McpToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        title: { type: "string", description: "What it gets done, in a few words (\"Launch the malaria search campaign\")." },
+        title: { type: "string", description: "What it gets done, in a few words (\"Launch the spring search campaign\")." },
         why: { type: "string", description: "Optional: one line on why it matters." },
         steps: {
           type: "array",

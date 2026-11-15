@@ -26,6 +26,7 @@ import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { effectiveSettings } from "../tethr/agent-settings.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Security audit, 2026-11-13 (review A, and C6): what a person may do holds on
 // every path, not only on the route a person would normally use. A boot repair,
@@ -200,6 +201,7 @@ describePg("rights hold on every path", () => {
   const openTurns = new Set<string>();
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     await settleTurns();
     setSlackChatPosterForTests(null);
     setSlackEmailLookupForTests(null);

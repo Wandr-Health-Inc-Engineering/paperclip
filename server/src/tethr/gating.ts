@@ -62,6 +62,32 @@ export function isGatedSensitivity(sensitivity: TethrSensitivity): boolean {
   return (TETHR_GATED_SENSITIVITIES as readonly string[]).includes(sensitivity);
 }
 
+/**
+ * The bell's line for a card that waits on a person: what it asks, in plain words
+ * (the bell shows who asked beside it, and the card's own title under it). The
+ * classic engine's outputs keep their older line.
+ */
+export function cardBellTitle(card: Pick<CreateOutputInput, "kind" | "sensitivity" | "agentTag" | "meta">): string {
+  switch (card.kind) {
+    case "external_action":
+      return "Run an action through a connection";
+    case "team_agent":
+      return "Add an agent to the team";
+    case "team_change":
+      return "Change an agent";
+    case "skill_change":
+      return "Save a skill";
+    case "budget_change":
+      return "Set an approved budget";
+    case "memory_change":
+      return (card.meta?.change as { action?: string } | undefined)?.action === "replace" ? "Replace a memory note" : "Change a memory note";
+    case "drive_change":
+      return card.meta?.cleanup ? "Delete files from tethr's folder" : "Archive a file";
+    default:
+      return `${card.agentTag} staged ${labelForSensitivity(card.sensitivity)} output for review`;
+  }
+}
+
 function slugify(text: string): string {
   return (
     text
@@ -126,7 +152,7 @@ export function gatingService(db: Db) {
       await notify.send({
         companyId: input.companyId,
         kind: "approval",
-        title: `${input.agentTag} staged ${labelForSensitivity(input.sensitivity)} output for review`,
+        title: cardBellTitle(input),
         body: input.title,
         href: `/queue/${output.id}`,
         agentTag: input.agentTag,
@@ -1228,8 +1254,6 @@ function labelForSensitivity(s: TethrSensitivity): string {
       return "spend-sensitive";
     case "pr":
       return "PR-sensitive";
-    case "destructive":
-      return "destructive (file archive)";
     default:
       return s;
   }

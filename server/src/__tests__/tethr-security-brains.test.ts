@@ -26,6 +26,7 @@ import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { DAY, HOUR } from "../tethr/time.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Security audit fixes, 2026-11-13 (brains, stores and health): one regression
 // test per finding (B1 to B8, L1, L2, Q4 to Q6, Q10). No real Claude runs here:
@@ -286,6 +287,7 @@ describePg("security fixes on real turns", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setLimitSlackPosterForTests(null);
     setAuthStatusRunnerForTests(null);
     setAssistantRunnerForTests(null);
@@ -348,8 +350,8 @@ describePg("security fixes on real turns", () => {
       // The CLI's own sentence, as the error result's text, after the model had written something else.
       plan = () => ({ say: "Looking at the numbers now.", cliError: SESSION_LIMIT });
       const hit = await say(mark, thread("real-limit"), "Plan the week");
-      expect(hit.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^This Mac's login is out until .+ \(its session limit\)\.$/) });
-      expect(hit.meta!.limit).toMatchObject({ kind: "session", brain: "This Mac's login" });
+      expect(hit.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^This computer's login is out of usage until .+ \(its session limit\)\.$/) });
+      expect(hit.meta!.limit).toMatchObject({ kind: "session", brain: "This computer's login" });
       expect(holdOn(companyId, MAC_BRAIN)).toMatchObject({ kind: "session" });
       // A date that already passed would roll to next year: the hold rests the short default instead.
       fs.rmSync(process.env.TETHR_LOGINS_FILE!, { force: true });
@@ -536,7 +538,7 @@ describePg("security fixes on real turns", () => {
       expect(await liftHolds(db, new Date(Date.now() + 2 * HOUR))).toBe(1);
       const again = await waitFor(async () => (await runsOf(chat, "Approved: send the weekly report")).find((r) => r.id !== held.row.id && r.status === "done"));
       const prompt = String(calls.find((c) => c.runId === again.id)!.context.tethrPrompt);
-      expect(prompt).not.toMatch(/is out until|This didn't run/);
+      expect(prompt).not.toMatch(/is out of usage until|This didn't run/);
       await startWaitingWork(db, companyId);
       expect(await runsOf(chat, "Approved: send the weekly report")).toHaveLength(2);
     });
@@ -561,7 +563,7 @@ describePg("security fixes on real turns", () => {
       await recordHold(companyId, MAC_BRAIN, { kind: "session", resetsAt: new Date(Date.now() - HOUR).toISOString() }, new Date(Date.now() - 2 * HOUR));
       await recordHold(companyId, { kind: "login", loginId: alecLogin.id }, { kind: "session", resetsAt: new Date(Date.now() + HOUR).toISOString() });
       expect(await liftHolds(db)).toBe(1);
-      expect(await bells()).toContain("This Mac's login has room again");
+      expect(await bells()).toContain("This computer's login has room again");
     });
 
     it("starts a held task at boot after its hold ended while the server was off, and when a new month began across a restart", async () => {
@@ -597,8 +599,11 @@ describePg("security fixes on real turns", () => {
       expect(timedOut.row.status).toBe("failed");
       expect(onKey(timedOut.ctx!)).toBe(true);
       expect(timedOut.meta!.billedUsd).toBeGreaterThan(0);
-      const costs = await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.billingType, "api")));
-      expect(costs.find((c) => c.inputTokens === 40_000 && c.outputTokens === 3_000)?.costCents).toBeGreaterThan(0);
+      // The runner records the cost just after it marks the run: wait for it.
+      const keyCost = async () =>
+        (await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.billingType, "api")))).find((c) => c.inputTokens === 40_000 && c.outputTokens === 3_000);
+      for (let i = 0; i < 100 && !(await keyCost()); i++) await new Promise((r) => setTimeout(r, 20));
+      expect((await keyCost())?.costCents).toBeGreaterThan(0);
     });
 
     it("never marks a turn started after boot as cut off", async () => {

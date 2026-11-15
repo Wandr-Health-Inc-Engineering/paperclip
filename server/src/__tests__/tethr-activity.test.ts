@@ -29,6 +29,7 @@ import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { teamConnectorLabels, teamService, type TeamAgent } from "../tethr/team.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 30b, the live team map: the classifier that sorts a tool step into a
 // station (names only), and the activity feed the map draws (one event per
@@ -354,6 +355,7 @@ describePg("live map: the team's activity", () => {
   }, 90_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     clearLiveCache();
     await tempDb?.cleanup();
@@ -368,7 +370,7 @@ describePg("live map: the team's activity", () => {
     expect(texts(a.events)).toEqual([
       "tethr asked Sam Rivera to approve a message to someone outside in Gmail",
       // Phase 33: the person who approved @mailer lent it their own Gmail, which is news on a team of more than one.
-      "Sam Rivera lent Gmail (from This Mac's login) to @mailer",
+      "Sam Rivera lent Gmail (from This computer's login) to @mailer",
       "tethr gave Sam Rivera a checklist",
       "@mailer asked Dana Lee a question",
       "@keyword-scout told @paid-ads it couldn't finish WD-8",

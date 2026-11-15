@@ -5,6 +5,8 @@
 // model (its date, who saved it, and what's known about how current it is).
 // Nothing here edits a note: a wrong mark is cheap, a wrong edit is not.
 
+import { dayWords } from "../facts/when.js";
+
 /** A money rate: $30/day, $1,200 a month, $30 daily. (Also one of the "about a moment" signals.) */
 export const RATE_SIGNAL =
   /\$\s?\d[\d,.]*\s?k?\s?(?:(?:\/\s?|per |a |an |each )(?:day|wk|week|mo|month|yr|year)\b|\s(?:daily|weekly|monthly|yearly|annual(?:ly)?)\b)/i;
@@ -32,27 +34,11 @@ export function hasLiveSource(text: string): boolean {
   return AD_THING.test(text) && (STATE_SIGNAL.test(text) || SWITCHED.test(text));
 }
 
-function monthDayYear(d: Date, timeZone: string | undefined): { month: string; day: string; year: string } {
-  const found = new Intl.DateTimeFormat("en-US", { timeZone, year: "2-digit", month: "numeric", day: "numeric" }).formatToParts(d);
-  const part = (type: string) => found.find((p) => p.type === type)?.value ?? "";
-  return { month: part("month"), day: part("day"), year: part("year") };
-}
-
-/** "11/10", or "11/10/25" when it isn't this year, in the company's time zone. */
+/** "Nov 10", or "Nov 10, 2025" when it isn't this year, in the company's time zone (the change feed's style). */
 export function shortDate(when: Date | string, timeZone?: string | null, now: Date = new Date()): string {
   const date = typeof when === "string" ? new Date(when) : when;
   if (Number.isNaN(date.getTime())) return "?";
-  let then: ReturnType<typeof monthDayYear>;
-  let today: ReturnType<typeof monthDayYear>;
-  try {
-    then = monthDayYear(date, timeZone || undefined);
-    today = monthDayYear(now, timeZone || undefined);
-  } catch {
-    // A time zone the runtime doesn't know: the server's own.
-    then = monthDayYear(date, undefined);
-    today = monthDayYear(now, undefined);
-  }
-  return then.year === today.year ? `${then.month}/${then.day}` : `${then.month}/${then.day}/${then.year}`;
+  return dayWords(date, timeZone || undefined, now);
 }
 
 // ---- figures ---------------------------------------------------------------------

@@ -19,7 +19,7 @@ import { outsideSummary } from "../tethr/facts/actions.ts";
 import { budgetSummary, healBudgets } from "../tethr/facts/budget.ts";
 import { byImportance, changeLine, changeNote, DESCRIPTION_LEFT_OUT, isMaterial, recentChanges, recentChangesContextText, recordChange, type Change } from "../tethr/facts/changes.ts";
 import { clearLiveCache, rightNowContextText } from "../tethr/facts/live.ts";
-import { connectionOwner, ownerHold, type OwnerCandidate } from "../tethr/facts/owners.ts";
+import { connectionOwner, ownerHold, ownsSpendingConnection, type OwnerCandidate } from "../tethr/facts/owners.ts";
 import { agentChanges, integrationsChanges, type AgentFacts } from "../tethr/facts/settings-feed.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { goalsService } from "../tethr/goals.ts";
@@ -28,13 +28,14 @@ import { changeStore } from "../tethr/spend/log.ts";
 import { brainService, checkInBrief, dailyReviewBrief, localClock } from "../tethr/team-brain.ts";
 import { AGENT_REPORT_SOURCE } from "../tethr/team-report.ts";
 import { deliverAgentReport } from "../tethr/team-report.ts";
-import { AGENT_ALWAYS_TOOLS, agentToolRefusal, TEAM_TOOL_NAMES, validateTeamSpec } from "../tethr/team-spec.ts";
+import { AGENT_ALWAYS_TOOLS, agentDenyRules, agentToolRefusal, TEAM_TOOL_NAMES, validateTeamSpec } from "../tethr/team-spec.ts";
 import { teamConnectorLabels, teamService, type TeamAgent } from "../tethr/team.ts";
 import { adsSubjects, type MutateOperation } from "../tethr/tools/google-ads-ops.ts";
 import { setAdsBackendForTests, type AdsBackend } from "../tethr/tools/google-ads-write.ts";
 import { workspaceDir } from "../tethr/assistant/workspace.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 30, "one truth". One agent changed an ad budget in its own chat (with an
 // approval) and the main chat kept reasoning with the old figure: the live
@@ -221,14 +222,28 @@ describe("one truth: who owns what", () => {
     expect(held).toEqual({ action: "ask", reason: "Tethr approval gate: waiting for approval in tethr (@paid-ads owns Google Ads and this change is by tethr, so it asks first) — Changing Google Ads: pause campaign 222." });
   });
 
-  it("gives every agent record_decision, and set_budget to tethr and leads only", () => {
+  it("gives every agent record_decision, and set_budget to tethr, leads and the agent that owns a connection that spends", () => {
     expect(AGENT_ALWAYS_TOOLS).toContain("record_decision");
     expect(TEAM_TOOL_NAMES).toContain("set_budget");
     expect(TETHR_TOOL_DEFS.map((d) => d.name)).toEqual(expect.arrayContaining(["set_budget", "record_decision"]));
     const solo = { tag: "@scout", connectors: [] as string[] };
     expect(agentToolRefusal(solo, "mcp__tethr__record_decision", "Tethr tools")).toBeNull();
-    expect(agentToolRefusal(solo, "mcp__tethr__set_budget", "Tethr tools")).toBe("Tethr approval gate: blocked. Only tethr and team leads set a connection's budget; @scout can't use set_budget.");
+    expect(agentToolRefusal(solo, "mcp__tethr__set_budget", "Tethr tools")).toBe("Tethr approval gate: blocked. Only tethr, team leads and the agent that owns a connection set its budget; @scout can't use set_budget.");
     expect(agentToolRefusal({ ...solo, lead: true }, "mcp__tethr__set_budget", "Tethr tools")).toBeNull();
+    // A solo agent that owns a connection that spends: set_budget only, never the other team tools.
+    expect(agentToolRefusal({ ...solo, setsBudgets: true }, "mcp__tethr__set_budget", "Tethr tools")).toBeNull();
+    expect(agentToolRefusal({ ...solo, setsBudgets: true }, "mcp__tethr__create_agent", "Tethr tools")).toMatch(/can't use create_agent/);
+    const rules = agentDenyRules(["Stripe"], ["Stripe", "Gmail"], { setsBudgets: true });
+    expect(rules).not.toContain("mcp__tethr__set_budget");
+    expect(rules).toContain("mcp__tethr__create_agent");
+    expect(agentDenyRules(["Stripe"], ["Stripe", "Gmail"], {})).toContain("mcp__tethr__set_budget");
+    const stripe = (tag: string, over: Partial<OwnerCandidate> = {}): OwnerCandidate => ({ tag, name: tag, threadId: `t-${tag}`, connectors: ["Stripe"], leadTag: null, sandbox: false, settings: { Stripe: { mode: "ask", autonomy: DEFAULT_CONNECTOR_AUTONOMY } }, ...over });
+    const cfg = DEFAULT_INTEGRATIONS;
+    expect(ownsSpendingConnection(cfg, [stripe("@billing")], stripe("@billing"))).toBe(true);
+    // Two could run it and nobody named one: neither owns it. A connection that can't spend doesn't count.
+    expect(ownsSpendingConnection(cfg, [stripe("@billing"), stripe("@ledger")], stripe("@billing"))).toBe(false);
+    const mailer = stripe("@mailer", { connectors: ["Gmail"], settings: { Gmail: { mode: "ask", autonomy: DEFAULT_CONNECTOR_AUTONOMY } } });
+    expect(ownsSpendingConnection(cfg, [mailer], mailer)).toBe(false);
   });
 });
 
@@ -406,6 +421,7 @@ describePg("one truth: the budget incident, end to end", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     await settle();
     setAdsBackendForTests(null);
     setAssistantRunnerForTests(null);
@@ -499,13 +515,17 @@ describePg("one truth: the budget incident, end to end", () => {
 
   it("ranks its sources: Right now, Recent changes, settings, and memory only as history", async () => {
     const md = (await runnerTurn(mainThread(), "What should we do next?")).claudeMd;
-    expect(md).toMatch(/^<!-- tethr:generated v11\./);
+    expect(md).toMatch(/^<!-- tethr:generated v12\./);
     expect(md).toContain("go by these in order: 1. Right now (live, read this turn). 2. Recent changes (what changed, who changed it, when). 3. The settings in this file (Connections, Goals, Your team). 4. Memory, and anything said earlier in a chat, as history only");
     expect(md).toContain("Never quote a budget, a spend figure or a campaign's state from memory, or from your own earlier messages, when Right now has it.");
     expect(md).toContain("Every figure in a reply or a report names its source and its time");
     expect(md).toContain("When none is set, say none is set and propose one with set_budget");
     expect(md).not.toContain("take it from memory");
     expect(md).not.toContain("in memory\")");
+    // tethr's own words are the same for every company: no one's name, no one company's figures, no dated decisions.
+    const fixedText = md.slice(md.indexOf("## Talking with the team"), md.indexOf("## Integration rules"));
+    expect(fixedText).toContain("[From <name>, <title>]");
+    expect(fixedText).not.toMatch(/Alec|Mark\b|\$912|\b169\b|20\d\d-\d\d-\d\d/);
     const sections = ["## Deciding what to do", "## Goals", "## Right now", "## Recent changes"].map((h) => md.indexOf(h));
     expect(sections.every((at, i) => at > 0 && (i === 0 || at > sections[i - 1]!))).toBe(true);
   });
@@ -583,7 +603,7 @@ describePg("one truth: the budget incident, end to end", () => {
     const over = await gate(lead.threadId, "mcp__tethr__ads_set_budget", up);
     expect(over.decision.permissionDecision).toBe("deny");
     const [held] = await pendingCards("external_action");
-    expect(held!.body).toContain("Spending: $1,368 a month planned after this; the cap is $1,200 a month.");
+    expect(held!.body).toContain("Spending: $1,368 a month planned after this; the approved budget is $1,200 a month.");
     await gatingService(db).decide({ companyId, outputId: held!.id, decision: "reject", reviewer: "local-board" });
   });
 
@@ -601,11 +621,11 @@ describePg("one truth: the budget incident, end to end", () => {
     expect((await callTool(lead.threadId, leadTurn.id, "set_budget", { connection: "Stripe", monthly_usd: 100, why: "x" })).content[0]!.text).toMatch(/Stripe isn't one of your tools/);
     // A sub-agent is refused by the gate, by the endpoint and by the tool itself.
     const refused = await gate(sub.threadId, "mcp__tethr__set_budget", { connection: "Google Ads", monthly_usd: 5000, why: "x" });
-    expect(refused.decision).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Only tethr and team leads set a connection's budget") });
+    expect(refused.decision).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Only tethr, team leads and the agent that owns a connection set its budget") });
     const subTurn = await turnIn(sub.threadId);
     expect((await callTool(sub.threadId, subTurn.id, "set_budget", { connection: "Google Ads", monthly_usd: 5000, why: "x" })).isError).toBe(true);
     const direct = await runTethrTool("set_budget", { connection: "Google Ads", monthly_usd: 5000, why: "x" }, { workspaceDir: workspaceDir().dir, db, companyId, threadId: sub.threadId });
-    expect(direct.text).toMatch(/only tethr and team leads set a budget/);
+    expect(direct.text).toMatch(/only tethr, team leads and the agent that owns Google Ads set its budget/);
     // A one-off private turn gets neither tool.
     const privateTurn = await turnIn(mainThread(), { system: true });
     expect((await callTool(mainThread(), privateTurn.id, "set_budget", { connection: "Google Ads", monthly_usd: 5000, why: "x" }, { privateTurn: true })).isError).toBe(true);
@@ -880,5 +900,48 @@ describePg("one truth: the budget incident, end to end", () => {
     const growth = (await teamService(db).get(companyId, "@growth-ops"))!;
     expect(growth.settings.Stripe!.autonomy.spend.monthlyCapUsd).toBe(250);
     expect(await healBudgets(db)).toBe(0);
+  });
+
+  it("lets the agent that owns a connection ask for its budget, and holds a member's lowering for an admin", async () => {
+    for (const card of await pendingCards("budget_change")) await gatingService(db).decide({ companyId, outputId: card.id, decision: "reject", reviewer: "local-board" });
+    const cap = (connection: string) => autonomyFor(getIntegrations(companyId), connection).spend.monthlyCapUsd;
+    // A solo agent a person named as Stripe's owner: it may ask, like a lead.
+    const billing = await makeAgent({ name: "Billing", title: "Billing", mission: "Runs billing.", connectors: ["Stripe"] });
+    await request(app).put(`/api/tethr/${companyId}/integrations`).send({ connectors: { Stripe: { owner: billing.tag } } }).expect(200);
+    expect(await toolNames(billing.threadId)).toContain("set_budget");
+    expect((await gate(billing.threadId, "mcp__tethr__set_budget", { connection: "Stripe", monthly_usd: 400, why: "More renewals." })).decision.permissionDecision).toBe("allow");
+    const ownTurn = await turnIn(billing.threadId, { system: true });
+    const before = cap("Stripe")!;
+    // A raise is still an admin's card.
+    const raise = await callTool(billing.threadId, ownTurn.id, "set_budget", { connection: "Stripe", monthly_usd: before + 150, why: "More renewals this month." });
+    expect(raise.content[0]!.text).toMatch(/^Sent for approval/);
+    const [raiseCard] = await pendingCards("budget_change");
+    expect(raiseCard).toMatchObject({ sensitivity: "spend", meta: expect.objectContaining({ agentTag: billing.tag }) });
+    await gatingService(db).decide({ companyId, outputId: raiseCard!.id, decision: "reject", reviewer: "local-board" });
+    // An agent on the team that doesn't own it is refused, by the gate and by the tool.
+    const ledger = await makeAgent({ name: "Ledger", title: "Ledger", mission: "Keeps the books.", connectors: ["Stripe"] });
+    expect((await gate(ledger.threadId, "mcp__tethr__set_budget", { connection: "Stripe", monthly_usd: 10, why: "x" })).decision.permissionDecision).toBe("deny");
+    const direct = await runTethrTool("set_budget", { connection: "Stripe", monthly_usd: 10, why: "x" }, { workspaceDir: workspaceDir().dir, db, companyId, threadId: ledger.threadId });
+    expect(direct).toMatchObject({ isError: true, text: expect.stringMatching(/only tethr, team leads and the agent that owns Stripe set its budget/) });
+
+    // Someone on the team who isn't an admin.
+    const [noor] = await db.insert(tethrMembers).values({ companyId, name: "Noor Haddad", position: "growth", title: "Growth", role: "member", status: "active", userId: "u-noor" }).returning();
+    const noorSays = async (threadId: string) =>
+      (await db.insert(tethrRouteRuns).values({ companyId, requestText: "Lower it.", invocationSource: "chat", threadId, status: "done", hops: [], requestedByUserId: "u-noor", requestedByMemberId: noor!.id }).returning())[0]!;
+    // The owner lowering its own connection applies at once, whoever is speaking.
+    const ownLower = await callTool(billing.threadId, (await noorSays(billing.threadId)).id, "set_budget", { connection: "Stripe", monthly_usd: before - 50, why: "Fewer renewals." });
+    expect(ownLower.content[0]!.text).toMatch(/^Lowered the approved Stripe budget/);
+    expect(cap("Stripe")).toBe(before - 50);
+    // tethr lowering a budget because a member asked: an admin's card.
+    const ads = cap("Google Ads")!;
+    const asked = await callTool(mainThread(), (await noorSays(mainThread())).id, "set_budget", { connection: "Google Ads", monthly_usd: ads - 100, why: "Noor wants it lower." });
+    expect(asked.content[0]!.text).toMatch(/^Sent for approval/);
+    expect(cap("Google Ads")).toBe(ads);
+    const [lowerCard] = await pendingCards("budget_change");
+    await gatingService(db).decide({ companyId, outputId: lowerCard!.id, decision: "reject", reviewer: "local-board" });
+    // An admin speaking, or nobody (tethr's own work): it applies at once.
+    expect((await callTool(mainThread(), (await turnIn(mainThread())).id, "set_budget", { connection: "Google Ads", monthly_usd: ads - 100, why: "Agreed." })).content[0]!.text).toMatch(/^Lowered/);
+    expect((await callTool(mainThread(), (await turnIn(mainThread(), { system: true })).id, "set_budget", { connection: "Google Ads", monthly_usd: ads - 200, why: "Daily review." })).content[0]!.text).toMatch(/^Lowered/);
+    expect(cap("Google Ads")).toBe(ads - 200);
   });
 });

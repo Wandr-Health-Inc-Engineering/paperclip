@@ -16,6 +16,7 @@ import {
 } from "@paperclipai/shared";
 import * as chats from "../chats.js";
 import { getIntegrations, type AssistantSettings } from "../integrations.js";
+import { systemThreads } from "../ids.js";
 
 // Phase 29.1: the ONE place that decides what a turn runs on. Every chat turn
 // (a person's message, an agent's task, a scheduled run, a private one-off, a
@@ -46,19 +47,34 @@ export interface ChoiceInput {
   agent?: AgentChoice | null;
   /** That agent's lead (a sub-agent follows its lead before the rows). */
   lead?: AgentChoice | null;
+  /** The turn runs inside a person's chat: not an agent's, not one of tethr's own (Operations, Ideas). */
+  inPersonsChat?: boolean;
 }
 
 type Layer = { source: TethrChoiceSource; model?: string | null; effort?: TethrEffort | null };
 
+/**
+ * The kind of work whose row a turn's model and effort come from. Scheduled work
+ * tethr starts inside a person's chat (a check-in, the daily review) thinks like
+ * that chat, as the person's own messages there do: a model other than the chat's
+ * would start the chat's session fresh every time. The "scheduled" row is for the
+ * routines that run in a chat of their own (the Operations chat). Only the model
+ * and effort follow the chat; the login it runs on is still the scheduled row's.
+ */
+export function rowJob(job: TethrModelJob, inPersonsChat: boolean): TethrModelJob {
+  return job === "scheduled" && inPersonsChat ? "chat" : job;
+}
+
 /** What a turn runs on, and which setting won for each part. Pure. */
 export function resolveModelChoice(input: ChoiceInput): TethrModelChoice {
+  const job = rowJob(input.job, input.inPersonsChat === true);
   // The chat default is the "chat" row: that kind of work has no row of its own.
-  const row = input.job === "chat" ? undefined : input.assistant.jobs[input.job];
+  const row = job === "chat" ? undefined : input.assistant.jobs[job];
   const layers: Layer[] = [
     ...(input.chat ? [{ source: { from: "chat" } as const, ...input.chat }] : []),
     ...(input.agent ? [{ source: { from: "agent", tag: input.agent.tag } as const, model: input.agent.model, effort: input.agent.effort }] : []),
     ...(input.lead ? [{ source: { from: "lead", tag: input.lead.tag } as const, model: input.lead.model, effort: input.lead.effort }] : []),
-    ...(row ? [{ source: { from: "job", job: input.job } as const, ...row }] : []),
+    ...(row ? [{ source: { from: "job", job } as const, ...row }] : []),
   ];
   const model = layers.find((l) => l.model);
   const effort = layers.find((l) => l.effort);
@@ -78,6 +94,11 @@ export function turnJob(turn: { asked?: TethrModelJob | null; studyRoom?: "plan"
   return turn.agentThread ? "agents" : "chat";
 }
 
+/** Is this thread a person's chat (main, own or side), not an agent's or one of tethr's own? */
+export function isPersonsChat(companyId: string, threadId: string, agentThread: boolean): boolean {
+  return !agentThread && !systemThreads(companyId).includes(threadId);
+}
+
 /** What a turn in this chat runs on, from the saved settings. */
 export function choiceForTurn(input: { companyId: string; threadId: string; job: TethrModelJob; agent?: AgentChoice | null; lead?: AgentChoice | null }): TethrModelChoice {
   return resolveModelChoice({
@@ -86,6 +107,7 @@ export function choiceForTurn(input: { companyId: string; threadId: string; job:
     chat: input.agent ? null : chats.getChoice(input.companyId, input.threadId),
     agent: input.agent ?? null,
     lead: input.lead ?? null,
+    inPersonsChat: isPersonsChat(input.companyId, input.threadId, !!input.agent),
   });
 }
 

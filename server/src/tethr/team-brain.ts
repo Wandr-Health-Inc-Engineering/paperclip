@@ -145,7 +145,8 @@ type SendFn = (input: { companyId: string; threadId: string; text: string; kind:
 export function brainService(db: Db, deps: { send?: SendFn } = {}) {
   async function send(companyId: string, text: string): Promise<void> {
     const fn: SendFn = deps.send ?? (async (input) => (await import("./assistant/runner.js")).getAssistantRunner(db).send(input));
-    // Check-ins and the daily review are scheduled work (their own model and effort row).
+    // Check-ins and the daily review are scheduled work (the scheduled row's login), in the main
+    // chat: they think on the main chat's model and effort, so its session carries on (model-choice.ts rowJob).
     await fn({ companyId, threadId: chats.mainThreadId(companyId), text, kind: "system", job: "scheduled" });
   }
 
@@ -165,8 +166,9 @@ export function brainService(db: Db, deps: { send?: SendFn } = {}) {
     if (isAgentsPaused(companyId)) return null;
     // Phase 32: skipped while the brain scheduled work runs on is out of usage. Reports
     // keep waiting, so the check-in runs once it has room again.
-    const { workHold } = await import("./assistant/brains.js");
-    if (await workHold(db, companyId, { job: "scheduled", now })) return null;
+    const [{ workHold }, { choiceForTurn }] = await Promise.all([import("./assistant/brains.js"), import("./assistant/model-choice.js")]);
+    const model = choiceForTurn({ companyId, threadId: chats.mainThreadId(companyId), job: "scheduled" }).model;
+    if (await workHold(db, companyId, { job: "scheduled", model, now })) return null;
     const clock = localClock(now, getSetup(companyId).timezone);
     const brain = getBrain(companyId);
     const used = brain.day === clock.day ? brain.selfTurns : 0;

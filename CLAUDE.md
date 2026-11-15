@@ -778,8 +778,12 @@ what it used. Claude only: no other engines, no logins, no limit handling (phase
 - **Sessions:** a saved session records its `model`. A turn on another model doesn't resume it
   (`sessionFitsChoice`): it starts a fresh session with the recap, the same path as a changed instructions
   fingerprint. **Effort never resets a session.** A session saved before this counts as made with the chat
-  default. Known cost: check-ins and the daily review run in the main chat, so a `scheduled` row on another
-  model than the chat's starts the main chat's session fresh each time (the row says so on Integrations).
+  default. **Scheduled work in a person's chat thinks like that chat** (`model-choice.ts rowJob`, `isPersonsChat`):
+  check-ins and the daily review run in the main chat as job `scheduled`, but take the main chat's model and
+  effort (its own pick, else the default), so they never start its session fresh; the `scheduled` row's model and
+  effort are for the routines in tethr's own Operations chat. The row's **Runs on** still decides their login (a
+  different login than the chat's session does start it fresh: whose usage pays is the admin's call), and the
+  run is still recorded as `scheduled` work. `team-brain.ts` asks `workHold` with the chat's model.
 - **Agents:** `model` / `effort` on a team agent (`adapterConfig`, null = follow; a sub-agent may have its
   own), in `TeamAgent`, `TeamPatch`, `TeamAgentSpec`, `PUT /team/:tag/settings` (a person: any id) and
   `create_agent` / `update_agent` (listed names). **tethr's tier rule** (`aboveChatLimits`, `splitByLimits`):
@@ -829,29 +833,29 @@ runs exactly as before.** Nothing here was run against a real Claude account (a 
 MANUAL-STEPS C6i is the first real check.
 - **Which brain** (`server/src/tethr/assistant/brains.ts`): `Brain = { kind: "login", loginId } | { kind:
   "company_key" }`. `resolveBrain(turn, world)` (pure) decides, next to the model choice:
-  - **A person's own chat** (job `chat`, a person's message): their own login → this Mac's login when it is
+  - **A person's own chat** (job `chat`, a person's message): their own login → this computer's login when it is
     theirs (`loginOwner`: the person named on it, else the first admin) → the company key when it is set and
     `keyForChats` is on → refused with `NO_BRAIN_MESSAGE`. A brain that is out (on hold) is passed over for the
     next (`passedOver` → the "Switched to …" line); all out → the limit card, no turn.
-  - **Until brains are set up** (`brainsSetUp`: a key, an added login, or this Mac's login named as someone's),
-    everyone's chat runs on this Mac's login, as phase 31 left it. **"Set up" is remembered** (`setUpAt` in the
-    logins store: written when a login is added, this Mac's login is named, or a turn first finds the key) and
+  - **Until brains are set up** (`brainsSetUp`: a key, an added login, or this computer's login named as someone's),
+    everyone's chat runs on this computer's login, as phase 31 left it. **"Set up" is remembered** (`setUpAt` in the
+    logins store: written when a login is added, this computer's login is named, or a turn first finds the key) and
     never cleared, so a member unlinking their own login or the key being removed never puts other people's
-    chats back on this Mac's login (the first admin's). **While the logins store is lost, a person's message is
+    chats back on this computer's login (the first admin's). **While the logins store is lost, a person's message is
     refused plainly** (`LOGINS_LOST_MESSAGE`) until an admin clears it.
   - **Company work** (every other job: `agents`, `scheduled`, `quick`, `study_*`): `settings.runsOn[job]`, with
-    no entry this Mac's login. A person's message in an agent's chat is the agent's work, **but when that lands on
+    no entry this computer's login. A person's message in an agent's chat is the agent's work, **but when that lands on
     the company key it follows the chat rules**: refused unless chats may use the key (`KEY_NOT_FOR_PEOPLE_MESSAGE`),
     and counted toward the sender's own share (`keySpendUsd` by member, every chat). A turn tethr starts
     in a person's chat stays on the brain that chat's session is on. **Its brain out = it waits; it never
     moves to another brain by itself.**
   - **An agent with a personal connector** (anything but "Tethr tools" and "Google Ads": the claude.ai
-    connectors load only under a sign-in) can't run on the key: it stays on this Mac's login
+    connectors load only under a sign-in) can't run on the key: it stays on this computer's login
     (`companyBrain(...).staysOn`, shown in `team_list` "Runs on: stays on …", the agent's settings sheet
     (`GET /team/:tag/settings` `runsOn`) and the Agents row).
 - **The runner** (`runner.ts`, three touch points): `pickTurnBrain` after the model choice (a refusal or a hold
   ends the run there), `...picked.env` in the adapter's `env`, `turnEnded` after `execute`. A session records
-  its `brain` (`chats.ts ChatSession.brain`, missing = this Mac's login) and **is resumed only on the same
+  its `brain` (`chats.ts ChatSession.brain`, missing = this computer's login) and **is resumed only on the same
   brain** (`sessionOnBrain`); otherwise fresh, with the recap. `run_meta` gains `brain` (absent = this Mac's
   login), `billedUsd`, `limit`, `signIn`, `switchedFrom` (`packages/shared/src/tethr-models.ts`).
 - **The Claude process keeps only what it needs** (`assistant/child-env.ts`): core's adapter starts the CLI with the
@@ -860,7 +864,7 @@ MANUAL-STEPS C6i is the first real check.
   certificates, and the CLI's own `CLAUDE_*`, `ANTHROPIC_*`, `MCP_*`, `DISABLE_*`; a secret name (`isSecretName`:
   ends in `_KEY`, `_TOKEN`, `_SECRET`, `_CREDENTIALS`, `PASSWORD`; contains `DATABASE_URL`; tethr's connection
   prefixes) is blanked even when listed). What a turn keeps: `TETHR_HOOK_TOKEN`, `TETHR_HOOK_URL`,
-  `MCP_CONNECTION_NONBLOCKING`, and its brain's way in: this Mac's login as before (`ANTHROPIC_API_KEY: ""` unless
+  `MCP_CONNECTION_NONBLOCKING`, and its brain's way in: this computer's login as before (`ANTHROPIC_API_KEY: ""` unless
   `TETHR_ASSISTANT_BILLING=api`; `CLAUDE_CODE_OAUTH_TOKEN` untouched), a login with a folder `CLAUDE_CONFIG_DIR`,
   the key as `ANTHROPIC_API_KEY` (never under its own name). `TETHR_CHILD_ENV_KEEP` (comma list) passes a name
   through (a cloud provider's own settings, `AWS_*` and the like, need it now).
@@ -873,7 +877,7 @@ MANUAL-STEPS C6i is the first real check.
   **Per person** (`personMonthlyCapUsd`, default $50): one person's chats on the key; past it their message
   is refused (`limit.personal`). `ANTHROPIC_API_KEY` keeps its meaning for the classic engine only.
 - **Logins** (`assistant/logins.ts`, store `tethr-logins.json` through `companyStore`, in the reset list):
-  `{ id, label, configDir | null, memberId | null, status }`. "This Mac's login" (`id: "mac"`, no folder)
+  `{ id, label, configDir | null, memberId | null, status }`. "This computer's login" (`id: "mac"`, no folder)
   always exists. `addLogin` makes `<instance>/logins/claude-<id>/` (mode 700, `TETHR_LOGINS_DIR` in tests) with
   `skills` linked from the default Claude folder, and returns `CLAUDE_CONFIG_DIR="<folder>" claude auth login`.
   **tethr never takes a password or a token and never opens a credentials file.** `checkLogin` runs `claude
@@ -894,7 +898,8 @@ MANUAL-STEPS C6i is the first real check.
   it quotes the model's answer, the crash) and the refused limit event, **never the model's words** (a quoted web
   page, email or report can't hold a brain). A reset time in the past or more than 35 days out isn't taken, and
   **a hold lasts at most eight days** (`MAX_HOLD_MS`). A reset time with no zone is read in this computer's zone
-  (`cliTimeZone`; `TETHR_CLI_TIME_ZONE` overrides). **A busy service ("overloaded", "rate limit", 529) is not a
+  (`cliTimeZone`; `TETHR_CLI_TIME_ZONE` overrides, in `.env.example`); only the words shown to people (`untilWords`)
+  use the setup time zone. **A busy service ("overloaded", "rate limit", 529) is not a
   limit.** `troubleFrom` → `auth` (sign-in expired: the message names the login and its command) or `missing`
   (the CLI isn't installed). A turn that didn't fail counts only when the CLI's limit sentence is all there is.
   Holds (`recordHold`, `holdOn`, `liftExpiredHolds`): one per brain, kind and model; a one-model hold stops only
@@ -922,7 +927,7 @@ MANUAL-STEPS C6i is the first real check.
     itself (`team-run.ts holdTaskForLimit`; a scheduled agent run is skipped), a study isn't started
     (`learn/study.ts`), check-ins and the daily review are skipped (`team-brain.ts`), an idea check gives no
     idea. **One bell and one Slack note to the admins per hold** (`claimHoldNotice`).
-  - **Slack:** a turn that hit a limit answers "Claude's limit is used up until 3:45 pm." in its thread.
+  - **Slack:** a turn that hit a limit answers "Claude is out of usage until 3:45 pm." in its thread.
   - **Lifting:** `startLimitWatch` lifts once at boot (a company with no hold standing also starts its waiting
     work: a hold may have ended while the server was off), then each minute: drops holds whose time has come,
     rings "… has room again" and calls `startWaitingWork` (`team.recheckHolds` + held follow-ups); raising the
@@ -932,7 +937,8 @@ MANUAL-STEPS C6i is the first real check.
     cost event, so an agent's hard stop counts it.
 - **Usage** (`assistant/usage.ts`, `GET /tethr/:c/usage`, people; `?fresh=1`): per login its status, whose it
   is, what runs on it, holds and its session and week (`loginUsage`: the CLI's `/usage` panel asked with that
-  login's folder, parsed with core's `parseClaudeCliUsageText`, kept five minutes, `setUsageReaderForTests`,
+  login's folder, parsed with core's `parseClaudeCliUsageText`, a reset time with no zone read in the CLI's zone like a
+  limit's (`cliTimeZone`), kept five minutes, `setUsageReaderForTests`,
   never under tests otherwise); the key's month against its limit and the caller's share; and for admins where
   each kind of work runs, the brains to pick from and this week by job. **A member sees their own login and
   the key's totals only.** A reading takes a few seconds, so `GET /usage` answers at once with what is known
@@ -940,21 +946,32 @@ MANUAL-STEPS C6i is the first real check.
 - **Routes** (`routes/tethr-brains.ts`): `POST /logins`, `POST /logins/:id/check`, `PATCH|DELETE /logins/:id`
   (the `work` right + `mayManageLogin`; a member's `memberId` is always their own; only an admin says whose a
   login is), `PUT /brains/settings` (`integrations` right; recorded in the change feed), the retry route.
-- **UI:** Integrations opens with **Accounts and usage** (`settings/AccountsCard.tsx`, outside the admin-only
+- **UI:** Integrations opens with **Logins and usage** (`settings/AccountsCard.tsx`, outside the admin-only
   fieldset: a member links, checks and unlinks their own login there, titled "your claude login"): each login
   (dot, email and plan, whose, what runs on it), two meters with reset times (read in the background: the
   page polls while a reading is `pending`), Add a login (a name, and for an admin whose it is → the command
   with Copy → Check), the company key (this month against its limit, the limit, chats on it, each person's
-  share), "When one runs out", this week by job. "Where tethr thinks" rows gain **Runs on**
+  share), "When one runs out", this week by job. A load or save that fails on Integrations shows a plain line
+  where it happened and a dismissable bar at the foot of the page. "Where tethr thinks" rows gain **Runs on**
   (`settings/ThinkingCard.tsx RunsOnPicker`). The chat: `chat/limit-card.tsx` (`LimitCard`, `SignInCard`,
   `SwitchedLine`; buttons only on the newest turn and only for the sender or an admin; "Try now" while it is
-  still out; the buttons go after a tap, and a message already sent again says so). The top bar: "claude
+  still out; the buttons go after a tap, and a message already sent again says so). When the reset time passes
+  the card redraws to say the login should have room again and keeps Try now; a person's own share of the
+  company key gets Send again instead. The top bar: "claude
   limit · back 3:45 pm" beside "agents paused" (`TethrBell.tsx`). Setup → Connections: "Claude is signed in"
   (`connections.ts claudeCheck`, fix `claude`: the command and Check). Wording `lib/tethr-limits.ts`.
 - **Keep true (security audit fixes, 2026-11-13):** a limit or a sign-in is read only from the CLI's own words; a
   hold never runs past eight days; every way of sending a message again goes through `sendAgain`; a new server
   setting the CLI needs goes on `childMayKeep`'s list (everything else is blanked); "set up" is never cleared.
   Tests: `tethr-security-brains.test.ts` (21).
+- **One word per thing** in server text (notes, cards, feed lines, errors): a Claude **login** (never "account" or
+  "sign-in" for it; "sign-in" is tethr's own sign-ins), the **company key**, a connection's **approved budget**
+  (never "cap", "monthly cap" or "spending cap" for that number), "<login> is **out of usage until** <time>" for a
+  limit, **send again** for re-sending. The default login is "This computer's login" (`MAC_LOGIN_LABEL`; it said
+  "Mac" before, wrong on a Linux host). The change feed names a kind of work by its label (`TETHR_JOB_LABELS`).
+- **One "this month":** the company key's month, what tethr committed through a connection (`spend/log.ts
+  spentThisMonth`) and Jev's monthly cap (`decide/decide.ts spentThisMonth`) all start the month in the setup time
+  zone, through `limits.ts monthStart` / `nextMonthStart` / `monthKey`. Never `toISOString().slice(0, 7)` or UTC.
 - **Keep true:** never read a credentials file or take a token; never resume a session on another brain; a
   new kind of background work asks `workHold` before it starts a turn; a new server secret must match
   `isSecretName` (or be added to its prefixes); `brains.ts` must not import `events.ts` or tethr's tools (the
@@ -1204,7 +1221,7 @@ moves unless something is really happening, every pulse is explained in words. P
 - **Components** (`ui/src/pages/tethr/team/`): `LiveMap.tsx` (an SVG for lines, rings and pulses; buttons and
   labels laid over it at the same coordinates), `LiveFeed.tsx` (three figures, a selected node's details, then
   16 rows; a live region; hover or focus lights the row's two nodes and the path between them; a click opens
-  the chat, the card on Needs you, or the agent), `live-card.tsx` (`LiveKey`: three lines in the map's
+  the chat, the card on Needs you, or the agent; its live region stays silent during a Replay), `live-card.tsx` (`LiveKey`: three lines in the map's
   lower-left corner, closable per device, behind a button where it would cover anything; `LiveDetails`: a
   selected node's details and actions), `LiveStrip.tsx` (the last 60 minutes edge to edge with the map's
   panel, a tick per event, Replay), `LiveView.tsx` (`TeamLive`: wide = feed beside the map, narrower = under
@@ -1225,7 +1242,7 @@ moves unless something is really happening, every pulse is explained in words. P
 - **The same map in a chat** (`ui/src/pages/tethr/chat/chat-map.tsx`): a button on the working pill opens it in
   the right-hand panel (the file panel's slot; a file opening covers it). The stations are what a turn can
   touch, with each connection it used along the bottom, built in the browser from that turn's own steps
-  through the same classifier; the ring is that chat's session (`?thread=`). It closes when the turn ends
+  through the same classifier; the ring is that chat's session (`?thread=`). Its stations are not tab stops. It closes when the turn ends
   unless pinned (`tethr.chat.mapPinned`). TethrChat.tsx gained 21 lines; the rest is in the new file.
 - **Keep:** the activity payload stays names only (add a source → add its marker to the no-leak test); the map
   never animates on its own; a new event kind needs a `pulseFor` and an `applyEvent` decision; layout changes
@@ -2023,10 +2040,20 @@ built in a separate lane). Migration **0100** (`tethr_changes`). DECISIONS 30.1-
   to a connection whose budget the feed has **never** recorded (set or cleared): the lowest one, once, with a
   feed row; a budget an admin cleared stays cleared across restarts (Q1).
   - **`set_budget {connection, monthly_usd, why}`** (`assistant/fact-tools.ts`): tethr's chats and leads, a
-    lead only for a connection it has. It's in `TEAM_TOOL_NAMES`, so sub-agents and solo agents are refused by
-    the deny rules, the gate and the tools endpoint; private turns and Sage's rooms never get it. A raise or a
-    first budget is a `budget_change` card (sensitivity `spend`, so never automatic;
-    `gating.approveBudgetChange` checks it again and writes the cap); lowering applies at once.
+    lead only for a connection it has, and **the agent that owns the connection** (`facts/owners.ts
+    connectionOwner`; a solo agent that runs it may ask for its budget). It's in `TEAM_TOOL_NAMES`: the deny
+    rules, the gate and the tools endpoint refuse it to sub-agents and to solo agents that own no connection
+    that spends (`ownsSpendingConnection` → `setsBudgets`), and the tool checks the one connection; private
+    turns and Sage's rooms never get it. A raise or a first budget is a `budget_change` card (sensitivity
+    `spend`, so never automatic; `gating.approveBudgetChange` checks it again and writes the cap). **Lowering
+    applies at once only when an admin is speaking, when no person is (`speakerOfTurn` null: tethr's or an
+    agent's own work), or when the owner lowers its own connection**; a member's message otherwise makes it the
+    same card, for an admin (phase 31 rights).
+- **The bell's line for a card** (`gating.ts cardBellTitle`) says what it asks in plain words: "Replace a memory
+  note" / "Change a memory note", "Set an approved budget", "Add an agent to the team", "Change an agent", "Save a
+  skill", "Run an action through a connection", "Delete files from tethr's folder", "Archive a file" (the bell
+  shows who asked beside it). Only the classic engine's outputs keep "@x staged … output for review". A new card
+  kind gets its own line there.
 - **`record_decision {what, value}`** (every agent has it: `AGENT_ALWAYS_TOOLS`): only in a turn a person
   started by **typing** in that chat (run row with no `sourceKey`; a card they answered doesn't count), and only
   when every figure and meaning-carrying word of what/value is in that message (`facts/said.ts notSaid`;
@@ -2333,9 +2360,10 @@ of Phase 30 (Right now, the change feed, `set_budget`) is built separately and p
   - A note has a **live source** (`hasLiveSource`) when it states a money rate, a budget/spend/cap with an
     amount, a campaign's or ad's state, or a schedule. The rate and state signs are the ones curation uses
     (`RATE_SIGNAL`, `STATE_SIGNAL`, shared with `statusScore`).
-- **Every note the model reads carries its date and who saved it** (`noteMarks`): "(11/10, @tethr)", then
-  "(figure as of 11/10; the live numbers win)" when it has a live source, then "(may be out of date since
-  11/11: why)" when marked. Dates are in the setup time zone. Used by the Memory block
+- **Every note the model reads carries its date and who saved it** (`noteMarks`): "(Nov 10, @tethr)", then
+  "(figure as of Nov 10; the live numbers win)" when it has a live source, then "(may be out of date since
+  Nov 11: why)" when marked. Dates are in the setup time zone, in the change feed's style through one helper
+  (`facts/when.ts dayWords`: "Nov 10", "Nov 10, 2025" in another year; `memory/truth.ts shortDate` uses it). Used by the Memory block
   (`renderMemoryBlock`, fed by `notesService.annotate`, which adds what the notes table knows to the
   snapshot), the "From long-term memory" notes of a turn and `recall` (`noteLine`), and Sage's tidy listing.
   **The live-source stamp is worked out when the note is shown, never written into its text**, so it also
@@ -2490,8 +2518,12 @@ before: the implicit user is the admin.**
   `fromLine` ("[From Alec Rivera, COO / Operations] …"): the team list's name, one line, letters and plain
   punctuation only, dropped if it reads as an instruction. System turns keep "[From Tethr, not the user]". The
   finished run's `run_meta.from` keeps `{ memberId, name }`. The explanation is a bullet in "Talking with the
-  team" (CLAUDE.md v11): only the first bracket line counts. The company text no longer says "You're talking
-  with <admin>". **`persona.ts` was not touched** (changing it resets every session).
+  team" (CLAUDE.md v12, whose example is "[From <name>, <title>]": tethr's own text names no real person, carries
+  no one company's figures and no dated decisions): only the first bracket line counts. The company text no
+  longer says "You're talking with <admin>". **`persona.ts` was not touched** (changing it resets every session).
+  A fresh session's recap (`runner.ts legacyContext`) labels each earlier message by its sender (`speakerName`:
+  the team list's name, screened like `fromLine`, else "someone on the team"), tethr's own system turns as
+  "tethr's own note", and the answers as "tethr" (in an agent's chat, the agent's tag), never "Them"/"You".
 - **Slack** (`slack-chat.ts`, `slack.ts`): any active person whose Slack account is linked drives the chat, and
   the turn runs as them (`chatBrainAsker` → `slackMember`). A Slack account nobody has is linked by itself only
   when Slack says its email is exactly one person's (`slackUserEmail`, needs `users:read.email`;
@@ -2507,7 +2539,9 @@ before: the implicit user is the admin.**
   (`WaitingOn` in `chat/decision-cards.tsx`; checklists too); decided cards and the Queue record name the
   decider (`decidedLine(output, viewerMemberId)`, `deciderWords`). Needs you lists what waits on someone else
   in its own last group (`splitNeedsYou`); its count is yours. Integrations and an agent's settings sheet
-  are a disabled `fieldset` with a line saying who can change them; "Add someone" and Edit show to admins; the
+  are a disabled `fieldset` with a line saying who can change them (for a member, the agent settings sheet shows
+  the widening controls as admin-only, and its budget and runs a day can be lowered, not raised; the route
+  refuses the same: `WiderThanAdminSet` in `routes/tethr-team.ts`); "Add someone" and Edit show to admins; the
   person sheet has the role toggle, whether a sign-in is linked, and Unlink; admins see "Signed in, not on the
   team yet" on the Team page (`team/unplaced-sign-ins.tsx`: link to someone, or add them). Setup points only
   admins at itself.
@@ -2591,7 +2625,7 @@ notifications, the same connections.** Nothing was run against a real Claude acc
     `providerOfServer`: `tethr` | `company` | `login`); `policy.ts parseMcpTool`, `denyRulesFor`,
     `agentDenyRules` and discovery all use it.
   - tethr's own tools and company entries are the company's. Every other connector comes from the login the
-    turn runs on, so it is that login's person's (`logins.ts loginOwner`; this Mac's login is the first
+    turn runs on, so it is that login's person's (`logins.ts loginOwner`; this computer's login is the first
     admin's). Seen per login (`loans.ts noteSeenOnLogin`, store `tethr-connection-owners.json`, in the reset
     list).
   - **The gate checks the person** (`owners.ts connectionRefusal`, called by the hook handler and the tools

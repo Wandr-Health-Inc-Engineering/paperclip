@@ -383,9 +383,14 @@ function plainLabel(raw: string | null | undefined, max: number): string {
   return text && !injectionReason(typed) && !injectionReason(text) ? text : "";
 }
 
-/** "[From Alec Rivera, COO]": the line tethr puts before a person's words. */
+/** A person's name as tethr puts it beside their words (screened like fromLine): "someone on the team" when there is none to show. */
+export function speakerName(person: { name: string } | null | undefined): string {
+  return plainLabel(person?.name, 60) || UNNAMED;
+}
+
+/** "[From <name>, <title>]": the line tethr puts before a person's words. */
 export function fromLine(person: { name: string; title?: string | null }): string {
-  const name = plainLabel(person.name, 60) || UNNAMED;
+  const name = speakerName(person);
   const title = plainLabel(person.title, 40);
   return `[From ${name}${title ? `, ${title}` : ""}]`;
 }

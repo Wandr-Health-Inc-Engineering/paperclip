@@ -24,6 +24,7 @@ import { taskService } from "../tethr/tasks.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 27: questions asked as cards with buttons (the `ask` tool), instead of in prose.
 
@@ -167,6 +168,7 @@ describePg("questions as cards: asked, answered, and held on", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
@@ -360,6 +362,7 @@ describePg("an agent waits on a missing connection, and spends nothing until it'
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();

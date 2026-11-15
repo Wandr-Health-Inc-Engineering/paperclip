@@ -124,7 +124,7 @@ export function notificationService(db: Db) {
   const sms: Notifier = {
     channel: "sms",
     async send(n) {
-      logger.info({ title: n.title, channel: "sms" }, "tethr notifier (mock): would text Mark");
+      logger.info({ title: n.title, channel: "sms" }, "tethr notifier (mock): would send a text");
     },
   };
   const email: Notifier = {

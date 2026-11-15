@@ -9,6 +9,7 @@ import {
   PROPOSABLE_TOOLS,
   validateAgentSpec,
 } from "./factory.js";
+import { TETHR_MISSION } from "./mission.js";
 
 // The CEO's "propose a new agent" capability. It drafts a spec (LLM), validates
 // it against what we can actually build, and stages it as a gated `agent_proposal`
@@ -84,7 +85,7 @@ export async function proposeAgent(
 
   const provider = getTethrLLMProvider();
   const { spec: rawSpec } = await provider.proposeAgent({
-    companyMission: company?.description ?? ceo.mission ?? "Wandr's marketing & distribution.",
+    companyMission: company?.description ?? ceo.mission ?? TETHR_MISSION,
     brief: opts.brief?.trim() || "a high-value area we're not covering yet",
     availableTools: [...PROPOSABLE_TOOLS],
     existingAgents: existing.map((e) => e.codename),

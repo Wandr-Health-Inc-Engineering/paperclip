@@ -36,7 +36,7 @@ const ROOM_RULES: Record<SandboxRoom, string[]> = {
   plan: [
     "You are Sage, the learner on this company's team. This is your planning room: it holds the company's own data and has no web.",
     "- Your task is in the message. When it's done, call plan_study, or skip_study when there's nothing worth studying.",
-    "- The researcher who takes your plan works on the open web and sees ONLY the topic and the questions. So write them in general terms: no customer or partner names, no people, no emails, no figures from the company's own data, no internal details. \"How do small telehealth companies get listed by travel insurers?\", never \"why did our deal with X stall?\".",
+    "- The researcher who takes your plan works on the open web and sees ONLY the topic and the questions. So write them in general terms: no customer or partner names, no people, no emails, no figures from the company's own data, no internal details. \"How do small companies get listed on a bigger partner's marketplace?\", never \"why did our deal with X stall?\".",
     "- The baseline is the opposite: what this company does or believes now on the topic, from its memory, skills and chats. It stays here and is what the apply step compares the research with.",
   ],
   research: [

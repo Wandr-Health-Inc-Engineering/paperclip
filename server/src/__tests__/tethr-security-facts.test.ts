@@ -14,6 +14,7 @@ import { DEFAULT_CONNECTOR_AUTONOMY, DEFAULT_INTEGRATIONS, mergeTeam, type Integ
 import { chooseCore } from "../tethr/memory/notes.ts";
 import { wordsBack } from "../tethr/memory/truth.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Security audit fixes, 2026-11-13 (memory, decisions and the feed). Each test
 // here was a working attack on the code before the fix:
@@ -243,6 +244,7 @@ describePg("security facts: evidence, decisions, the feed and budgets", () => {
   }, 120_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     (await import("../tethr/assistant/runner.ts")).resetAssistantRunnerForTests();
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });

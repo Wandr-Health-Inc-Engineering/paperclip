@@ -1,5 +1,5 @@
 import { effectiveSettings, type AgentSettings } from "../agent-settings.js";
-import { isAdPlatform } from "../assistant/policy.js";
+import { isAdPlatform, kindsForConnector } from "../assistant/policy.js";
 import type { IntegrationsConfig } from "../integrations.js";
 
 // Who owns what (phase 30). A connection agents can change has at most one
@@ -39,6 +39,11 @@ export function connectionOwner(cfg: IntegrationsConfig, roster: OwnerCandidate[
   if (chosen) return asOwner(chosen, true);
   const writers = roster.filter((a) => canOwn(a, connector) && ["ask", "auto"].includes(effectiveSettings(cfg, a, connector).mode));
   return writers.length === 1 ? asOwner(writers[0]!, false) : null;
+}
+
+/** Does this agent own a connection that spends money? Then it may ask for that connection's budget (set_budget), like a lead. */
+export function ownsSpendingConnection(cfg: IntegrationsConfig, roster: OwnerCandidate[], agent: OwnerCandidate): boolean {
+  return agent.connectors.some((c) => kindsForConnector(c).includes("spend") && connectionOwner(cfg, roster, c)?.tag === agent.tag);
 }
 
 /** Does this actor act for the owner? The owner itself, or an agent on its sub-team. tethr (null) never does. */

@@ -14,6 +14,7 @@ import { maskPrivate } from "../tethr/learn/observe.ts";
 import { crossingRefusal, foreignLinks, settleStudies, startStudy, StudyError, undoSkill } from "../tethr/learn/study.ts";
 import { playbooksContextText } from "../tethr/growth-map/playbooks.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // The learner rebuilt (2026-11-10): a study runs in three sealed rooms (plan:
 // the company's data, no web; research: the web, nothing private; apply: the
@@ -168,6 +169,7 @@ describePg("a study from plan to skills", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     const { resetAssistantRunnerForTests, setAssistantRunnerForTests } = await import("../tethr/assistant/runner.ts");
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();

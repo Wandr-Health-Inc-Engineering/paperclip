@@ -23,7 +23,7 @@ const keywordSchema = {
 export const ADS_TOOL_DEFS: McpToolDef[] = [
   {
     name: "ads_create_campaign",
-    description: `Build a Google Ads Search campaign in one go: its daily budget, the campaign, one ad group with its keywords, negative keywords, and one responsive search ad. It's created PAUSED; turning it on (ads_change, enable the campaign) is spending, which follows Google Ads' Spending setting (an admin's yes unless it's automatic under the cap). Load the paid-ads playbook first. For a small budget or a first test: one campaign, one tight ad group of high-intent exact or phrase keywords. The ad points at the company's own website. ${ADS_LIMITS.minHeadlines}-${ADS_LIMITS.maxHeadlines} headlines of up to ${ADS_LIMITS.headlineChars} characters, ${ADS_LIMITS.minDescriptions}-${ADS_LIMITS.maxDescriptions} descriptions of up to ${ADS_LIMITS.descriptionChars}. No claims that a medicine cures or prevents something: those wait for a person.`,
+    description: `Build a Google Ads Search campaign in one go: its daily budget, the campaign, one ad group with its keywords, negative keywords, and one responsive search ad. It's created PAUSED; turning it on (ads_change, enable the campaign) is spending, which follows Google Ads' Spending setting (an admin's yes unless it's automatic within the approved budget). Load the paid-ads playbook first. For a small budget or a first test: one campaign, one tight ad group of high-intent exact or phrase keywords. The ad points at the company's own website. ${ADS_LIMITS.minHeadlines}-${ADS_LIMITS.maxHeadlines} headlines of up to ${ADS_LIMITS.headlineChars} characters, ${ADS_LIMITS.minDescriptions}-${ADS_LIMITS.maxDescriptions} descriptions of up to ${ADS_LIMITS.descriptionChars}. No claims that a medicine cures or prevents something: those wait for a person.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -85,7 +85,7 @@ export const ADS_TOOL_DEFS: McpToolDef[] = [
   {
     name: "ads_set_budget",
     description:
-      "Set a Google Ads campaign's daily budget. Lowering it is a plain change; raising a live campaign's budget is spending, which follows the Spending setting (an admin's yes unless it's automatic under the cap). Say why in your reply.",
+      "Set a Google Ads campaign's daily budget. Lowering it is a plain change; raising a live campaign's budget is spending, which follows the Spending setting (an admin's yes unless it's automatic within the approved budget). Say why in your reply.",
     inputSchema: {
       type: "object",
       properties: { campaign_id: { type: "string" }, daily_budget: { type: "number", description: "New daily budget, in the account's currency." } },

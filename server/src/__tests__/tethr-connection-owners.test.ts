@@ -20,6 +20,7 @@ import { denyRulesFor, getIntegrations, updateIntegrations } from "../tethr/inte
 import { agentDenyRules, validateTeamSpec } from "../tethr/team-spec.ts";
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 33: connections have an owner. tethr's own tools and what it reaches
 // with a company key are the company's; every other connector belongs to the
@@ -182,6 +183,7 @@ describePg("connections with an owner, at the gate", () => {
   }, 120_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -222,7 +224,7 @@ describePg("connections with an owner, at the gate", () => {
     const [marks, alecs, beas] = [companyId, await mainOf("alec"), await mainOf("bea")];
     const onAlecs = `login:${alecLogin}`;
 
-    // Its owner, on their own login: allowed. This Mac's login is the first admin's.
+    // Its owner, on their own login: allowed. This computer's login is the first admin's.
     expect((await gate({ threadId: alecs, runId: await turnIn(alecs, alec), brain: onAlecs })).permissionDecision).toBe("allow");
     expect((await gate({ threadId: marks, runId: await turnIn(marks, mark), brain: "login:mac" })).permissionDecision).toBe("allow");
     // A turn tethr started in a person's own chat is theirs too (an approval's follow-up has to run).
@@ -277,12 +279,12 @@ describePg("connections with an owner, at the gate", () => {
     expect((await agentTurn(scout)).permissionDecision).toBe("allow");
     // The loan shows on the agent's settings, on Integrations and in the change feed.
     const settings = (await request(apps.mark).get(url(`/team/${scout.tag}/settings`)).expect(200)).body;
-    expect(settings.loans).toEqual([{ label: "Gmail", login: "This Mac's login", owner: "Mark Karam" }]);
+    expect(settings.loans).toEqual([{ label: "Gmail", login: "This computer's login", owner: "Mark Karam" }]);
     const gmail = ((await request(apps.mark).get(url("/integrations")).expect(200)).body.connectors as Array<{ label: string; provider: string; logins: Array<{ loginId: string; mine: boolean; lentTo: string[]; owner: { name: string } | null }> }>).find((c) => c.label === "Gmail")!;
     expect(gmail.provider).toBe("personal");
     expect(gmail.logins.find((l) => l.loginId === MAC_LOGIN_ID)).toMatchObject({ mine: true, owner: { name: "Mark Karam" }, lentTo: [ads.tag, scout.tag].sort() });
     const feed = (await request(apps.mark).get(url("/changes")).expect(200)).body as { changes?: Array<{ summary: string }> } | Array<{ summary: string }>;
-    expect(JSON.stringify(feed)).toContain(`lent Gmail (from This Mac's login) to ${scout.tag}`);
+    expect(JSON.stringify(feed)).toContain(`lent Gmail (from This computer's login) to ${scout.tag}`);
 
     // Taken back: refused again.
     await request(apps.mark).put(url("/connections/Gmail/loans")).send({ agentTag: scout.tag, lent: false }).expect(200);

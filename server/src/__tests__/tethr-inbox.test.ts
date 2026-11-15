@@ -270,6 +270,16 @@ describePg("decisions and the Inbox", () => {
     expect(r).toMatchObject({ ok: false, reason: "over_cap" });
     await decisionStore.update(companyId, (s) => ({ ...s, monthlyCapUsd: 5 }));
     expect(await spentThisMonth(db, companyId)).toBeGreaterThan(0);
+    // The month is the setup time zone's (New York here): 10 pm on Oct 31 there is October's spending.
+    const nov = new Date("2026-11-15T12:00:00.000Z");
+    const before = await spentThisMonth(db, companyId, nov);
+    const zoneRow = { companyId, kind: "lesson.score", label: "month edge", pick: "a", confidence: 0.9, mode: "suggest", outcome: "dropped" };
+    await db.insert(tethrDecisions).values([
+      { ...zoneRow, costUsd: 0.5, createdAt: new Date("2026-11-01T02:00:00.000Z") },
+      { ...zoneRow, costUsd: 0.25, createdAt: new Date("2026-11-01T05:00:00.000Z") },
+    ]);
+    expect(await spentThisMonth(db, companyId, nov)).toBeCloseTo(before + 0.25);
+    await db.delete(tethrDecisions).where(eq(tethrDecisions.label, "month edge"));
     const down = await decideWithJev(db, companyId, { label: "x", state: {}, asks: [{ kind: "inbox.type", instructions: "?", options: [{ key: "a", label: "A", description: null }, { key: "b", label: "B", description: null }] }] }, {
       ask: (async () => {
         throw new Error("down");

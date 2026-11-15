@@ -54,9 +54,10 @@ import { choiceForTurn, sessionFitsChoice, turnJob } from "./model-choice.js";
 import { buildRunMeta } from "./run-meta.js";
 import { HOLD_PROVIDER, keyTurnRecorded, pickTurnBrain, sessionOnBrain, turnEnded, type PickedBrain } from "./brains.js";
 import { brainKey } from "./logins.js";
-import { fromLine, memberById, memberForUserId, type MemberRow } from "../identity.js";
+import { fromLine, memberById, memberForUserId, speakerName, type MemberRow } from "../identity.js";
 import { changesForContext, recentChangesContextText } from "../facts/changes.js";
 import { personTurnSql } from "../person-turns.js";
+import { ownsSpendingConnection } from "../facts/owners.js";
 import { rightNowContextText } from "../facts/live.js";
 
 // The chat assistant runner (phase 18). Each Chat thread drives ONE Claude Code
@@ -117,7 +118,8 @@ export interface SendInput {
    * its answer is posted back to that Slack conversation. */
   slack?: SlackReplyTarget;
   /** Phase 29.1: which kind of work a system turn is ("scheduled" for a rhythm run or a
-   * check-in), for its model and effort. Left out, it follows from where the turn runs. */
+   * check-in), for its model, effort and login. Left out, it follows from where the turn runs.
+   * Scheduled work in a person's chat takes that chat's model and effort (model-choice.ts rowJob). */
   job?: TethrModelJob;
 }
 
@@ -347,7 +349,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       .where(eq(tethrRouteRuns.id, runId));
   }
 
-  async function legacyContext(companyId: string, threadId: string, excludeRunId: string): Promise<string> {
+  /** The last few turns of a chat, for a session that starts fresh. `answeredBy` labels the answers: tethr, or the agent whose chat it is. */
+  async function legacyContext(companyId: string, threadId: string, excludeRunId: string, answeredBy: string): Promise<string> {
     // After "Start over", only what came since: older turns can quote connector
     // data, and starting over cleared the taint.
     const since = chats.restartedAt(companyId, threadId);
@@ -379,9 +382,15 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       .limit(RECAP_TURNS);
     const turns = previous.reverse();
     if (!turns.length) return "";
+    // Several people can write in one chat: each message is labelled with its sender's
+    // name from the team list (screened like the "[From …]" line), tethr's own with tethr's.
+    const ids = [...new Set(turns.map((p) => (isTethrPersonTurn(p.sourceKey) ? p.requestedByMemberId : null)).filter((id): id is string => !!id))];
+    const people = new Map((await Promise.all(ids.map((id) => memberById(db, companyId, id)))).flatMap((m) => (m ? [[m.id, m] as const] : [])));
+    const asker = (p: (typeof turns)[number]) =>
+      isTethrPersonTurn(p.sourceKey) ? speakerName(p.requestedByMemberId ? people.get(p.requestedByMemberId) : null) : "tethr's own note";
     return [
       "Earlier in this conversation (for context):",
-      ...turns.map((p) => `Them: ${p.requestText.slice(0, RECAP_ASK_CHARS)}\nYou: ${(p.resultText ?? "").slice(0, RECAP_ANSWER_CHARS)}`),
+      ...turns.map((p) => `${asker(p)}: ${p.requestText.slice(0, RECAP_ASK_CHARS)}\n${answeredBy}: ${(p.resultText ?? "").slice(0, RECAP_ANSWER_CHARS)}`),
     ].join("\n\n");
   }
 
@@ -574,7 +583,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       const shadowed = companyWorkOf(job, member) ? companyEntries().map((entry) => `mcp__${claudeAiServer(entry.label)}`) : [];
       const deny = [
         ...denyRulesFor(cfg),
-        ...(member ? agentDenyRules(member.connectors, teamConnectorLabels(companyId), { lead: member.lead, otherTethrTools: NON_TEAM_TETHR_TOOLS }) : []),
+        ...(member
+          ? agentDenyRules(member.connectors, teamConnectorLabels(companyId), { lead: member.lead, setsBudgets: ownsSpendingConnection(cfg, roster, member), otherTethrTools: NON_TEAM_TETHR_TOOLS })
+          : []),
         ...(room ? roomDenyRules(room, TETHR_TOOL_DEFS.map((d) => d.name)) : []),
         ...shadowed,
       ];
@@ -661,7 +672,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     if (!retry && style.carriesContext && hasMemoryTool && personTurn && (await personTurns(threadId)) % MEMORY_NUDGE_EVERY === 0) {
       notes.push(MEMORY_NUDGE);
     }
-    const context = maybeFresh && style.carriesContext ? await legacyContext(companyId, threadId, runId) : "";
+    const context = maybeFresh && style.carriesContext ? await legacyContext(companyId, threadId, runId, member?.tag ?? "tethr") : "";
     if (!retry && context && memoryEmpty && hasMemoryTool && personTurn && (await personTurns(threadId)) >= CATCHUP_MIN_TURNS) {
       notes.push(canRecall ? MEMORY_CATCHUP : MEMORY_CATCHUP_NO_RECALL);
     }
@@ -1062,4 +1073,11 @@ export function resetAssistantRunnerForTests() {
   state.preparing.clear();
   queuedEdits.clear();
   turnJobs.clear();
+}
+
+/** Tests only: chat turns this process is running or still has queued (a suite's teardown waits until none are left). */
+export function turnsInFlightForTests(): number {
+  let queued = 0;
+  for (const waiting of state.threads.values()) queued += waiting.length;
+  return Math.max(0, state.running) + queued;
 }

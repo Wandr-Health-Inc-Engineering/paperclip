@@ -2,6 +2,8 @@ import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrDecisions } from "@paperclipai/db";
 import { companyStore } from "../company-store.js";
+import { getSetup } from "../setup.js";
+import { monthStart } from "../assistant/limits.js";
 import { jevAsk, jevConfigured, jevCostUsd, JevError, type JevAnswer, type JevQuestion } from "../jev.js";
 import { DAY } from "../time.js";
 import {
@@ -82,15 +84,11 @@ export interface DecideDeps {
 
 const questionId = (kind: string) => kind.replace(/[^a-z0-9]+/gi, "_");
 
-function monthStart(now: Date): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-}
-
 export async function spentThisMonth(db: Db, companyId: string, now = new Date()): Promise<number> {
   const [row] = await db
     .select({ total: sql<number>`coalesce(sum(${tethrDecisions.costUsd}), 0)` })
     .from(tethrDecisions)
-    .where(and(eq(tethrDecisions.companyId, companyId), gte(tethrDecisions.createdAt, monthStart(now))));
+    .where(and(eq(tethrDecisions.companyId, companyId), gte(tethrDecisions.createdAt, monthStart(now, getSetup(companyId).timezone))));
   return Number(row?.total ?? 0);
 }
 

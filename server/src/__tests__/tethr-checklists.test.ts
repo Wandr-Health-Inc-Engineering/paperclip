@@ -20,6 +20,7 @@ import { GROWTH_AREAS } from "../tethr/growth-map/areas.ts";
 import { takeNotes } from "../tethr/chats.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Mark, 2026-11-10: when something has to be done by him outside tethr (set up a
 // Google Ads campaign), tethr should hand him a checklist, not prose; and it
@@ -162,6 +163,7 @@ describePg("checklists: handed over, ticked off, put away", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     delete process.env.TETHR_SKILLS_DIR;

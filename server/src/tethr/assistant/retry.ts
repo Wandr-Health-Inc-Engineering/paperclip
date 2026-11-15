@@ -34,7 +34,7 @@ export type SendAgainHow = "cut_off" | "retry" | "try_now";
 
 export const ALREADY_SENT_AGAIN = "This message was already sent again.";
 const NOT_CUT_OFF = "Only a message a restart cut off can be sent again, and only once.";
-const NOT_STOPPED = "That message didn't stop on a usage limit or a sign-in, so there is nothing to run again.";
+const NOT_STOPPED = "That message didn't stop on a usage limit or an expired login, so there is nothing to send again.";
 
 type RunRow = typeof tethrRouteRuns.$inferSelect;
 

@@ -23,6 +23,7 @@ import { teamService } from "../tethr/team.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { DEFAULT_INTEGRATIONS } from "../tethr/integrations.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 26.9: the growth map. Twelve areas, six unlocks each, worked out only
 // from evidence (audits tethr records, memory, goal numbers, the team,
@@ -468,6 +469,7 @@ describePg("tethr growth map — tools, memory and routes", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     await tempDb?.cleanup();
   });

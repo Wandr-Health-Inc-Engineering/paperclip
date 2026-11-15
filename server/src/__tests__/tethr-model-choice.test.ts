@@ -9,7 +9,7 @@ import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclip
 import { createDb, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { TETHR_MODEL_JOBS, tethrChoiceWords, tethrModelLabel, tethrModelTier, type TethrRunMeta } from "@paperclipai/shared";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
-import { aboveChatLimits, ModelChoiceError, parseChoicePatch, resolveModelChoice, turnJob } from "../tethr/assistant/model-choice.ts";
+import { aboveChatLimits, ModelChoiceError, parseChoicePatch, resolveModelChoice, rowJob, turnJob } from "../tethr/assistant/model-choice.ts";
 import { applyStreamLine, newTurnState, turnTokens } from "../tethr/assistant/events.ts";
 import { summarizeCost } from "../tethr/assistant/usage-cost.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
@@ -24,6 +24,7 @@ import { teamSpecText, validateTeamSpec } from "../tethr/team-spec.ts";
 import { teamConnectorLabels, teamContextText, teamService } from "../tethr/team.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 29.1: one place decides what a turn runs on (model and effort), every
 // run records what it ran on and used, and a cost meter adds it up. No model is
@@ -55,6 +56,16 @@ describe("what a turn runs on: the rules", () => {
     expect(resolveModelChoice({ job: "scheduled", assistant, chat: { model: "fable" } })).toMatchObject({ model: "fable", effort: "medium", why: { model: { from: "chat" } } });
     // The chat default is the "chat" row: a stray row for it is never read.
     expect(resolveModelChoice({ job: "chat", assistant: { ...DEFAULTS, jobs: { chat: { model: "opus" } } } }).model).toBe("sonnet");
+  });
+
+  it("lets scheduled work in a person's chat think like that chat, and keeps the scheduled row for tethr's own chats", () => {
+    const assistant = { model: "sonnet", effort: "auto" as const, jobs: { scheduled: { model: "opus", effort: "high" as const } } };
+    // A check-in or the daily review in the main chat: the chat's model, so its session carries on.
+    expect(resolveModelChoice({ job: "scheduled", assistant, inPersonsChat: true })).toEqual({ model: "sonnet", effort: "auto", why: { model: { from: "default" }, effort: { from: "default" } } });
+    expect(resolveModelChoice({ job: "scheduled", assistant, inPersonsChat: true, chat: { model: "haiku" } }).model).toBe("haiku");
+    // The Monday plan in the Operations chat: the row.
+    expect(resolveModelChoice({ job: "scheduled", assistant, inPersonsChat: false })).toMatchObject({ model: "opus", effort: "high" });
+    expect([rowJob("scheduled", true), rowJob("scheduled", false), rowJob("agents", true), rowJob("quick", true)]).toEqual(["chat", "scheduled", "agents", "quick"]);
   });
 
   it("names the kind of work from where a turn runs", () => {
@@ -347,6 +358,7 @@ describePg("model and effort on real turns", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setAssistantRunnerForTests(null);
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
@@ -431,7 +443,7 @@ describePg("model and effort on real turns", () => {
     expect(moved.config).toMatchObject({ model: "opus", effort: "high" });
     const prompt = String(moved.ctx.context.tethrPrompt);
     expect(prompt).toContain("Earlier in this conversation");
-    expect(prompt).toContain("Them: Our budget is small.");
+    expect(prompt).toContain(": Our budget is small.\ntethr: ");
     expect(prompt).toContain("This conversation continues from an earlier session");
     const fresh = `sess-${calls.length}`;
     expect(await savedSession(chat, fresh)).toMatchObject({ sessionId: fresh, model: "opus" });
@@ -566,6 +578,14 @@ describePg("model and effort on real turns", () => {
     await noteReport(companyId, { tag: "@paid-ads", title: "Plan", outcome: "done" }, t0);
     expect(await brainService(db, { send: async (input) => void sent.push(input) }).tickCompany(companyId, new Date(t0.getTime() + 10 * 60_000))).toBe("check-in");
     expect(sent[0]).toMatchObject({ kind: "system", job: "scheduled" });
+    // In the main chat a check-in thinks on the chat's model (not the scheduled row's Haiku), so the
+    // chat's conversation carries on instead of starting fresh each time.
+    const opened = await say(companyId, "Morning.");
+    const session = (await savedSession(companyId, String(opened.ctx.runtime.sessionId ?? `sess-${calls.length}`)))!.sessionId;
+    const checkIn = await turn(() => runner.send({ companyId, threadId: companyId, kind: "system", text: "Check-in: one report", job: "scheduled" }));
+    expect(checkIn.config).toMatchObject({ model: "sonnet" });
+    expect(checkIn.ctx.runtime.sessionId).toBe(session);
+    expect(checkIn.row.runMeta).toMatchObject({ job: "scheduled", model: "sonnet" });
 
     // A private one-off (the Slack idea check): Haiku at low effort out of the box.
     const quick = await turn(() => runner.sendPrivate({ companyId, threadId: stableThreadId("ideas", companyId), summary: "Idea check", prompt: "Slack excerpt: …" }));

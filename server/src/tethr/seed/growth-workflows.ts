@@ -70,9 +70,9 @@ export const GROWTH_WORKFLOWS: GrowthWorkflow[] = [
     cron: "37 15 * * 5",
     cadence: "Fridays 3:37 PM ET",
     description: [
-      "Summarize the growth week for Mark on one screen:",
-      "what shipped (published outputs), what's waiting on Mark in the Queue, which tasks are blocked and why, and spend against each agent's cap.",
-      "End with the 3 decisions Mark should make next week.",
+      "Summarize the growth week for the team on one screen:",
+      "what shipped (published outputs), what's waiting on a person in the Queue, which tasks are blocked and why, and spend against each agent's cap.",
+      "End with the 3 decisions the team should make next week.",
     ].join("\n"),
   },
 ];

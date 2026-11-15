@@ -10,7 +10,7 @@ import { activityLog, authUsers, companyMemberships, createDb, tethrAgentProfile
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { askQuestion, getQuestion } from "../tethr/assistant/questions.ts";
 import { createChecklist, getChecklist } from "../tethr/assistant/checklists.ts";
-import { addSideChat, setSideChatShared } from "../tethr/chats.ts";
+import { addSideChat, getSession, setSession, setSideChatShared } from "../tethr/chats.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { fromLine } from "../tethr/identity.ts";
 import { slackCardCode } from "../tethr/slack-codes.ts";
@@ -22,6 +22,7 @@ import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
 import { isAgentsPaused } from "../tethr/throttle.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
 // Phase 31: tethr knows who is calling, checks what that person may do on the
 // server, records who did what, and tells the model who is speaking. A
@@ -230,6 +231,7 @@ describePg("identity and rights on the server", () => {
   }, 120_000);
 
   afterAll(async () => {
+    await settleBackgroundRuns(db);
     setSlackChatPosterForTests(null);
     setSlackEmailLookupForTests(null);
     resetAssistantRunnerForTests();
@@ -600,6 +602,22 @@ describePg("identity and rights on the server", () => {
     expect(ids?.threadId).toBe(alecsChat);
     expect(await settle(ids!.routeRunId)).toMatchObject({ invocationSource: "chat", requestedByMemberId: alec.id, requestedByUserId: "u-alec" });
     expect(prompts.at(-1)).toContain("[From Alec Rivera, COO / Operations] What's on for today?");
+  });
+
+  it("names each speaker in a fresh session's recap of a shared chat, and tethr's answers as tethr's", async () => {
+    const say = async (who: "alec" | "bea", text: string) => settle((await api(who).post(url(`/chats/${TEAM_CHAT}/messages`)).send({ text }).expect(200)).body.routeRunId);
+    await say("alec", "Budget is tight this month.");
+    await say("bea", "Then pause the second campaign.");
+    const { getAssistantRunner } = await import("../tethr/assistant/runner.ts");
+    await settle((await getAssistantRunner(db).send({ companyId, threadId: TEAM_CHAT, kind: "system", text: "Check-in: one report" })).routeRunId);
+    // A session made under other instructions isn't resumed: the next turn gets the recap.
+    await setSession(companyId, TEAM_CHAT, { ...getSession(companyId, TEAM_CHAT)!, instructions: "older-persona" });
+    await say("alec", "Where are we?");
+    const recap = prompts.at(-1)!;
+    expect(recap).toContain("Alec Rivera: Budget is tight this month.\ntethr: Done.");
+    expect(recap).toContain("Bea Lind: Then pause the second campaign.\ntethr: Done.");
+    expect(recap).toContain("tethr's own note: Check-in: one report\ntethr: Done.");
+    expect(recap).not.toMatch(/^(Them|You): /m);
   });
 
   it("links a member's Slack account only when Slack says the email is theirs, and never an admin's that way", async () => {
