@@ -296,6 +296,11 @@ describe("spending: the cap check", () => {
     await recordChange(C, { connector: "Shop", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 80, hash: "h1", ok: true });
     await recordChange(C, { connector: "Shop", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 500, hash: "h2", ok: false });
     expect(spentThisMonth(C, "Shop")).toBe(80);
+    // The month is the setup time zone's (New York here), like the company key's: 10 pm on Oct 31 there is October.
+    await recordChange(C, { connector: "Kiosk", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 7, hash: "k1", ok: true, at: "2026-11-01T02:00:00.000Z" });
+    await recordChange(C, { connector: "Kiosk", tool: "purchase", summary: "Buy", cls: "money", how: "auto", by: "@tethr", amount: 9, hash: "k2", ok: true, at: "2026-11-01T05:00:00.000Z" });
+    expect(spentThisMonth(C, "Kiosk", new Date("2026-11-15T12:00:00.000Z"))).toBe(9);
+    expect(spentThisMonth(C, "Kiosk", new Date("2026-10-20T12:00:00.000Z"))).toBe(7);
     expect((await checkSpend(C, c, { amount: 40 }, autonomy)).withinCap).toBe(false);
     expect((await checkSpend(C, c, { note: "no amount" }, autonomy)).spendNote).toMatch(/can't tell how much/);
     expect(recentChanges(C, "Shop").map((r) => r.hash)).toEqual(["h2", "h1"]);

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { companyStore } from "../company-store.js";
+import { getSetup } from "../setup.js";
+import { monthStart, nextMonthStart } from "../assistant/limits.js";
 
 // What tethr did in each connector on its own or with an approval (Mark: "every
 // automatic action is recorded"). Kept per company in the instance dir
@@ -78,10 +80,12 @@ export function spendCountUnknown(companyId: string): boolean {
   return changeStore.lost(companyId) !== null;
 }
 
-/** What tethr committed through a connector this calendar month (UTC), failed calls left out. */
+/** What tethr committed through a connector this month (in the setup time zone, like the company key's month), failed calls left out. */
 export function spentThisMonth(companyId: string, connector: string, now = new Date()): number {
-  const month = now.toISOString().slice(0, 7);
+  const timeZone = getSetup(companyId).timezone;
+  const [from, to] = [monthStart(now, timeZone).getTime(), nextMonthStart(now, timeZone).getTime()];
+  const inMonth = (at: string) => Date.parse(at) >= from && Date.parse(at) < to;
   return (changeStore.get(companyId).changes ?? [])
-    .filter((c) => c.connector === connector && c.cls === "money" && c.ok !== false && c.at.startsWith(month))
+    .filter((c) => c.connector === connector && c.cls === "money" && c.ok !== false && inMonth(c.at))
     .reduce((sum, c) => sum + (c.amount ?? 0), 0);
 }

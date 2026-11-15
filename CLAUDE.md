@@ -955,6 +955,9 @@ MANUAL-STEPS C6i is the first real check.
   hold never runs past eight days; every way of sending a message again goes through `sendAgain`; a new server
   setting the CLI needs goes on `childMayKeep`'s list (everything else is blanked); "set up" is never cleared.
   Tests: `tethr-security-brains.test.ts` (21).
+- **One "this month":** the company key's month, what tethr committed through a connection (`spend/log.ts
+  spentThisMonth`) and Jev's monthly cap (`decide/decide.ts spentThisMonth`) all start the month in the setup time
+  zone, through `limits.ts monthStart` / `nextMonthStart` / `monthKey`. Never `toISOString().slice(0, 7)` or UTC.
 - **Keep true:** never read a credentials file or take a token; never resume a session on another brain; a
   new kind of background work asks `workHold` before it starts a turn; a new server secret must match
   `isSecretName` (or be added to its prefixes); `brains.ts` must not import `events.ts` or tethr's tools (the
