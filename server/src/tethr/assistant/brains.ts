@@ -41,6 +41,7 @@ import {
   loginsStore,
   MAC_BRAIN,
   MAC_LOGIN_ID,
+  MAC_LOGIN_LABEL,
   markBrainsSetUp,
   markSignedOut,
   sameBrain,
@@ -180,8 +181,8 @@ export function companyBrain(world: BrainWorld, job: CompanyJob, agent: BrainTur
   if (!world.keySet) return { brain: MAC_BRAIN, staysOn: null };
   const personal = agent ? personalConnectors(agent.connectors) : [];
   if (!personal.length) return { brain: KEY_BRAIN, staysOn: null };
-  const mac = world.logins.find((l) => l.id === MAC_LOGIN_ID)?.label ?? "this Mac's login";
-  return { brain: MAC_BRAIN, staysOn: `stays on ${mac}: it uses ${wordList(personal)} from a personal account` };
+  const mac = world.logins.find((l) => l.id === MAC_LOGIN_ID)?.label ?? MAC_LOGIN_LABEL;
+  return { brain: MAC_BRAIN, staysOn: `stays on ${mac}: it uses ${wordList(personal)} through a person's own Claude login` };
 }
 
 /**
@@ -695,7 +696,7 @@ async function tellAdminsOnce(db: Db, companyId: string, brain: Brain, hold: Hol
   if (!(await claimHoldNotice(companyId, hold))) return;
   await tellAdmins(db, companyId, {
     kind: "system",
-    title: `${brainLabel(companyId, brain)} is out until ${untilWords(hold.until, getSetup(companyId).timezone)}`,
+    title: `${brainLabel(companyId, brain)} is out of usage until ${untilWords(hold.until, getSetup(companyId).timezone)}`,
     body: `It reached ${limitWords(hold)}. Scheduled work, agents' tasks and studies that run on it wait until then and start by themselves.`,
     slack: true,
   });

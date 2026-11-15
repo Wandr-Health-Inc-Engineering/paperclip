@@ -67,7 +67,7 @@ export interface BrainFacts {
  * shouldn't call tethr down each time a session limit is reached.
  */
 export function brainsCheck(facts: BrainFacts): HealthCheck {
-  const name = "Claude sign-in and usage";
+  const name = "Claude logins and usage";
   if (facts.logins > 0 && facts.signedOut >= facts.logins && !facts.keySet) {
     return check("brains", name, "bad", "Claude is signed out, so no chat turn can run until someone signs in again.");
   }

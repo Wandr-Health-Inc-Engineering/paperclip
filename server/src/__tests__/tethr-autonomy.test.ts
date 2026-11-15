@@ -58,7 +58,7 @@ describe("autonomy: the gate, per connector", () => {
     expect(call(pay, false).action).toBe("ask");
     // Automatic spending needs a cap, even if the setting says auto.
     expect(decide(pay, { mode: "auto", shell: "off", autonomy: { ...AUTO, spend: { mode: "auto", monthlyCapUsd: null } }, withinCap: true }).action).toBe("ask");
-    const held = decide(pay, { mode: "auto", shell: "off", autonomy: DEFAULT_CONNECTOR_AUTONOMY, spendNote: "$900 a month planned after this; the cap is $500 a month" });
+    const held = decide(pay, { mode: "auto", shell: "off", autonomy: DEFAULT_CONNECTOR_AUTONOMY, spendNote: "$900 a month planned after this; the approved budget is $500 a month" });
     expect(held).toMatchObject({ action: "ask" });
     expect((held as { reason: string }).reason).toContain("spends money; $900 a month planned after this");
   });
@@ -276,7 +276,7 @@ describe("spending: the cap check", () => {
     const autonomy = { ...DEFAULT_CONNECTOR_AUTONOMY, spend: { mode: "auto" as const, monthlyCapUsd: 500 } };
     expect((await checkSpend(C, c, {}, autonomy)).classified.cls).toBe("write");
     assessment = { monthlyDelta: 60, personEdit: null };
-    expect(await checkSpend(C, c, {}, autonomy)).toMatchObject({ withinCap: true, amount: 60, spendNote: "$460 a month planned after this; the cap is $500 a month" });
+    expect(await checkSpend(C, c, {}, autonomy)).toMatchObject({ withinCap: true, amount: 60, spendNote: "$460 a month planned after this; the approved budget is $500 a month" });
     assessment = { monthlyDelta: 200, personEdit: null };
     expect((await checkSpend(C, c, {}, autonomy)).withinCap).toBe(false);
     assessment = { monthlyDelta: 10, personEdit: "a person changed this budget in Google Ads on 2026-11-09" };
@@ -495,7 +495,7 @@ describePg("Google Ads on its own, through the gate", () => {
     const [card] = await db.select().from(tethrOutputs).where(and(eq(tethrOutputs.companyId, companyId), eq(tethrOutputs.kind, "external_action"), eq(tethrOutputs.status, "gated")));
     expect(card).toMatchObject({ sensitivity: "spend" });
     // Planned now: Brand $10/day; after: + Malaria test $15/day = $760 a month.
-    expect(card!.body).toContain("Spending: $760 a month planned after this; no monthly cap is set.");
+    expect(card!.body).toContain("Spending: $760 a month planned after this; no approved budget is set.");
     // In words, spending first, then exactly what runs.
     expect(card!.body.indexOf("Spending:")).toBeLessThan(card!.body.indexOf("- Turn on campaign 222"));
     // Not before it's approved.

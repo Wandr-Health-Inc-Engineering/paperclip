@@ -318,12 +318,12 @@ export function limitWords(limit: Pick<Limit, "kind" | "model">): string {
 
 /** "Team is out until 3:45 pm (its session limit)." */
 export function limitMessage(label: string, hold: Pick<Hold, "kind" | "model" | "until">, timeZone: string, now: Date = new Date()): string {
-  return `${label} is out until ${untilWords(hold.until, timeZone, now)} (${limitWords(hold)}).`;
+  return `${label} is out of usage until ${untilWords(hold.until, timeZone, now)} (${limitWords(hold)}).`;
 }
 
 /** What a Slack thread hears when its turn hit a limit. */
 export function slackLimitText(until: string, timeZone: string, now: Date = new Date()): string {
-  return `Claude's limit is used up until ${untilWords(until, timeZone, now)}.`;
+  return `Claude is out of usage until ${untilWords(until, timeZone, now)}.`;
 }
 
 // ---- holds -------------------------------------------------------------------------

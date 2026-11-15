@@ -20,7 +20,7 @@ import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "./child-env.js";
 export type Brain = { kind: "login"; loginId: string } | { kind: "company_key" };
 
 export const MAC_LOGIN_ID = "mac";
-export const MAC_LOGIN_LABEL = "This Mac's login";
+export const MAC_LOGIN_LABEL = "This computer's login";
 export const COMPANY_KEY_LABEL = "The company key";
 export const MAC_BRAIN: Brain = { kind: "login", loginId: MAC_LOGIN_ID };
 export const KEY_BRAIN: Brain = { kind: "company_key" };
@@ -235,7 +235,7 @@ export async function updateLogin(companyId: string, id: string, patch: { label?
  * says how to sign it out. Work that ran on it goes back to this Mac's login.
  */
 export async function removeLogin(companyId: string, id: string): Promise<{ removed: Login; signOut: string; folder: string }> {
-  if (id === MAC_LOGIN_ID) throw new LoginInputError("This Mac's login is Claude's own sign-in on this computer: it can't be removed from tethr.");
+  if (id === MAC_LOGIN_ID) throw new LoginInputError("This computer's login is the Claude login of the computer tethr runs on: it can't be removed from tethr.");
   const login = getLogin(companyId, id);
   if (!login?.configDir) throw new LoginInputError("That login isn't in tethr.");
   const key = brainKey({ kind: "login", loginId: id });

@@ -587,7 +587,7 @@ describePg("one truth: the budget incident, end to end", () => {
     const over = await gate(lead.threadId, "mcp__tethr__ads_set_budget", up);
     expect(over.decision.permissionDecision).toBe("deny");
     const [held] = await pendingCards("external_action");
-    expect(held!.body).toContain("Spending: $1,368 a month planned after this; the cap is $1,200 a month.");
+    expect(held!.body).toContain("Spending: $1,368 a month planned after this; the approved budget is $1,200 a month.");
     await gatingService(db).decide({ companyId, outputId: held!.id, decision: "reject", reviewer: "local-board" });
   });
 

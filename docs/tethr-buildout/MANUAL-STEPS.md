@@ -500,7 +500,7 @@ until a second person joins the team.
    turn is told "Gmail here is <name>'s; only <name>'s own chats can use it."
 3. To let an agent use one: Integrations → "whose connections" → Yours → **Lend to: @agent**. The agent's
    work then runs on that person's login. Take it back the same way.
-4. Agents you already had keep the connectors of this Mac's login (recorded once when the server first
+4. Agents you already had keep the connectors of this computer's login (recorded once when the server first
    starts with this build). Agents made later get yours only when you approve them or lend it.
 
 ### C7 · Deferred (no action needed now)

@@ -829,29 +829,29 @@ runs exactly as before.** Nothing here was run against a real Claude account (a 
 MANUAL-STEPS C6i is the first real check.
 - **Which brain** (`server/src/tethr/assistant/brains.ts`): `Brain = { kind: "login", loginId } | { kind:
   "company_key" }`. `resolveBrain(turn, world)` (pure) decides, next to the model choice:
-  - **A person's own chat** (job `chat`, a person's message): their own login → this Mac's login when it is
+  - **A person's own chat** (job `chat`, a person's message): their own login → this computer's login when it is
     theirs (`loginOwner`: the person named on it, else the first admin) → the company key when it is set and
     `keyForChats` is on → refused with `NO_BRAIN_MESSAGE`. A brain that is out (on hold) is passed over for the
     next (`passedOver` → the "Switched to …" line); all out → the limit card, no turn.
-  - **Until brains are set up** (`brainsSetUp`: a key, an added login, or this Mac's login named as someone's),
-    everyone's chat runs on this Mac's login, as phase 31 left it. **"Set up" is remembered** (`setUpAt` in the
-    logins store: written when a login is added, this Mac's login is named, or a turn first finds the key) and
+  - **Until brains are set up** (`brainsSetUp`: a key, an added login, or this computer's login named as someone's),
+    everyone's chat runs on this computer's login, as phase 31 left it. **"Set up" is remembered** (`setUpAt` in the
+    logins store: written when a login is added, this computer's login is named, or a turn first finds the key) and
     never cleared, so a member unlinking their own login or the key being removed never puts other people's
-    chats back on this Mac's login (the first admin's). **While the logins store is lost, a person's message is
+    chats back on this computer's login (the first admin's). **While the logins store is lost, a person's message is
     refused plainly** (`LOGINS_LOST_MESSAGE`) until an admin clears it.
   - **Company work** (every other job: `agents`, `scheduled`, `quick`, `study_*`): `settings.runsOn[job]`, with
-    no entry this Mac's login. A person's message in an agent's chat is the agent's work, **but when that lands on
+    no entry this computer's login. A person's message in an agent's chat is the agent's work, **but when that lands on
     the company key it follows the chat rules**: refused unless chats may use the key (`KEY_NOT_FOR_PEOPLE_MESSAGE`),
     and counted toward the sender's own share (`keySpendUsd` by member, every chat). A turn tethr starts
     in a person's chat stays on the brain that chat's session is on. **Its brain out = it waits; it never
     moves to another brain by itself.**
   - **An agent with a personal connector** (anything but "Tethr tools" and "Google Ads": the claude.ai
-    connectors load only under a sign-in) can't run on the key: it stays on this Mac's login
+    connectors load only under a sign-in) can't run on the key: it stays on this computer's login
     (`companyBrain(...).staysOn`, shown in `team_list` "Runs on: stays on …", the agent's settings sheet
     (`GET /team/:tag/settings` `runsOn`) and the Agents row).
 - **The runner** (`runner.ts`, three touch points): `pickTurnBrain` after the model choice (a refusal or a hold
   ends the run there), `...picked.env` in the adapter's `env`, `turnEnded` after `execute`. A session records
-  its `brain` (`chats.ts ChatSession.brain`, missing = this Mac's login) and **is resumed only on the same
+  its `brain` (`chats.ts ChatSession.brain`, missing = this computer's login) and **is resumed only on the same
   brain** (`sessionOnBrain`); otherwise fresh, with the recap. `run_meta` gains `brain` (absent = this Mac's
   login), `billedUsd`, `limit`, `signIn`, `switchedFrom` (`packages/shared/src/tethr-models.ts`).
 - **The Claude process keeps only what it needs** (`assistant/child-env.ts`): core's adapter starts the CLI with the
@@ -860,7 +860,7 @@ MANUAL-STEPS C6i is the first real check.
   certificates, and the CLI's own `CLAUDE_*`, `ANTHROPIC_*`, `MCP_*`, `DISABLE_*`; a secret name (`isSecretName`:
   ends in `_KEY`, `_TOKEN`, `_SECRET`, `_CREDENTIALS`, `PASSWORD`; contains `DATABASE_URL`; tethr's connection
   prefixes) is blanked even when listed). What a turn keeps: `TETHR_HOOK_TOKEN`, `TETHR_HOOK_URL`,
-  `MCP_CONNECTION_NONBLOCKING`, and its brain's way in: this Mac's login as before (`ANTHROPIC_API_KEY: ""` unless
+  `MCP_CONNECTION_NONBLOCKING`, and its brain's way in: this computer's login as before (`ANTHROPIC_API_KEY: ""` unless
   `TETHR_ASSISTANT_BILLING=api`; `CLAUDE_CODE_OAUTH_TOKEN` untouched), a login with a folder `CLAUDE_CONFIG_DIR`,
   the key as `ANTHROPIC_API_KEY` (never under its own name). `TETHR_CHILD_ENV_KEEP` (comma list) passes a name
   through (a cloud provider's own settings, `AWS_*` and the like, need it now).
@@ -873,7 +873,7 @@ MANUAL-STEPS C6i is the first real check.
   **Per person** (`personMonthlyCapUsd`, default $50): one person's chats on the key; past it their message
   is refused (`limit.personal`). `ANTHROPIC_API_KEY` keeps its meaning for the classic engine only.
 - **Logins** (`assistant/logins.ts`, store `tethr-logins.json` through `companyStore`, in the reset list):
-  `{ id, label, configDir | null, memberId | null, status }`. "This Mac's login" (`id: "mac"`, no folder)
+  `{ id, label, configDir | null, memberId | null, status }`. "This computer's login" (`id: "mac"`, no folder)
   always exists. `addLogin` makes `<instance>/logins/claude-<id>/` (mode 700, `TETHR_LOGINS_DIR` in tests) with
   `skills` linked from the default Claude folder, and returns `CLAUDE_CONFIG_DIR="<folder>" claude auth login`.
   **tethr never takes a password or a token and never opens a credentials file.** `checkLogin` runs `claude
@@ -894,7 +894,8 @@ MANUAL-STEPS C6i is the first real check.
   it quotes the model's answer, the crash) and the refused limit event, **never the model's words** (a quoted web
   page, email or report can't hold a brain). A reset time in the past or more than 35 days out isn't taken, and
   **a hold lasts at most eight days** (`MAX_HOLD_MS`). A reset time with no zone is read in this computer's zone
-  (`cliTimeZone`; `TETHR_CLI_TIME_ZONE` overrides). **A busy service ("overloaded", "rate limit", 529) is not a
+  (`cliTimeZone`; `TETHR_CLI_TIME_ZONE` overrides, in `.env.example`); only the words shown to people (`untilWords`)
+  use the setup time zone. **A busy service ("overloaded", "rate limit", 529) is not a
   limit.** `troubleFrom` → `auth` (sign-in expired: the message names the login and its command) or `missing`
   (the CLI isn't installed). A turn that didn't fail counts only when the CLI's limit sentence is all there is.
   Holds (`recordHold`, `holdOn`, `liftExpiredHolds`): one per brain, kind and model; a one-model hold stops only
@@ -922,7 +923,7 @@ MANUAL-STEPS C6i is the first real check.
     itself (`team-run.ts holdTaskForLimit`; a scheduled agent run is skipped), a study isn't started
     (`learn/study.ts`), check-ins and the daily review are skipped (`team-brain.ts`), an idea check gives no
     idea. **One bell and one Slack note to the admins per hold** (`claimHoldNotice`).
-  - **Slack:** a turn that hit a limit answers "Claude's limit is used up until 3:45 pm." in its thread.
+  - **Slack:** a turn that hit a limit answers "Claude is out of usage until 3:45 pm." in its thread.
   - **Lifting:** `startLimitWatch` lifts once at boot (a company with no hold standing also starts its waiting
     work: a hold may have ended while the server was off), then each minute: drops holds whose time has come,
     rings "… has room again" and calls `startWaitingWork` (`team.recheckHolds` + held follow-ups); raising the
@@ -932,7 +933,8 @@ MANUAL-STEPS C6i is the first real check.
     cost event, so an agent's hard stop counts it.
 - **Usage** (`assistant/usage.ts`, `GET /tethr/:c/usage`, people; `?fresh=1`): per login its status, whose it
   is, what runs on it, holds and its session and week (`loginUsage`: the CLI's `/usage` panel asked with that
-  login's folder, parsed with core's `parseClaudeCliUsageText`, kept five minutes, `setUsageReaderForTests`,
+  login's folder, parsed with core's `parseClaudeCliUsageText`, a reset time with no zone read in the CLI's zone like a
+  limit's (`cliTimeZone`), kept five minutes, `setUsageReaderForTests`,
   never under tests otherwise); the key's month against its limit and the caller's share; and for admins where
   each kind of work runs, the brains to pick from and this week by job. **A member sees their own login and
   the key's totals only.** A reading takes a few seconds, so `GET /usage` answers at once with what is known
@@ -955,6 +957,11 @@ MANUAL-STEPS C6i is the first real check.
   hold never runs past eight days; every way of sending a message again goes through `sendAgain`; a new server
   setting the CLI needs goes on `childMayKeep`'s list (everything else is blanked); "set up" is never cleared.
   Tests: `tethr-security-brains.test.ts` (21).
+- **One word per thing** in server text (notes, cards, feed lines, errors): a Claude **login** (never "account" or
+  "sign-in" for it; "sign-in" is tethr's own sign-ins), the **company key**, a connection's **approved budget**
+  (never "cap", "monthly cap" or "spending cap" for that number), "<login> is **out of usage until** <time>" for a
+  limit, **send again** for re-sending. The default login is "This computer's login" (`MAC_LOGIN_LABEL`; it said
+  "Mac" before, wrong on a Linux host). The change feed names a kind of work by its label (`TETHR_JOB_LABELS`).
 - **One "this month":** the company key's month, what tethr committed through a connection (`spend/log.ts
   spentThisMonth`) and Jev's monthly cap (`decide/decide.ts spentThisMonth`) all start the month in the setup time
   zone, through `limits.ts monthStart` / `nextMonthStart` / `monthKey`. Never `toISOString().slice(0, 7)` or UTC.
@@ -2598,7 +2605,7 @@ notifications, the same connections.** Nothing was run against a real Claude acc
     `providerOfServer`: `tethr` | `company` | `login`); `policy.ts parseMcpTool`, `denyRulesFor`,
     `agentDenyRules` and discovery all use it.
   - tethr's own tools and company entries are the company's. Every other connector comes from the login the
-    turn runs on, so it is that login's person's (`logins.ts loginOwner`; this Mac's login is the first
+    turn runs on, so it is that login's person's (`logins.ts loginOwner`; this computer's login is the first
     admin's). Seen per login (`loans.ts noteSeenOnLogin`, store `tethr-connection-owners.json`, in the reset
     list).
   - **The gate checks the person** (`owners.ts connectionRefusal`, called by the hook handler and the tools

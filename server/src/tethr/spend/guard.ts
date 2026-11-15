@@ -40,7 +40,7 @@ export async function checkSpend(companyId: string, c: Classified, input: Record
 
 async function assessSpend(companyId: string, c: Classified, input: Record<string, unknown>, autonomy: ConnectorAutonomy, committedUsd: number): Promise<SpendCheck> {
   const cap = autonomy.spend.monthlyCapUsd;
-  const capText = (currency: string) => (cap !== null ? `the cap is ${formatMoney(cap, currency)} a month` : "no monthly cap is set");
+  const capText = (currency: string) => (cap !== null ? `the approved budget is ${formatMoney(cap, currency)} a month` : "no approved budget is set");
   const counting = (currency: string) => (committedUsd > 0 ? `, counting ${formatMoney(committedUsd, currency)} approved and not yet run` : "");
   const adapter = spendAdapterFor(c.connector);
   if (adapter && (c.cls === "money" || c.cls === "write")) {

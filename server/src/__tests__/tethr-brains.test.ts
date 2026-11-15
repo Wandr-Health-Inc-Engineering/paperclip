@@ -192,9 +192,9 @@ describe("a usage limit, read from a finished turn", () => {
     expect(untilWords(at(0, 0, 16), ZONE, NOW)).toBe("Mon 12:00 am");
     expect(untilWords(zonedTime(ZONE, 2026, 12, 1).toISOString(), ZONE, NOW)).toBe("Dec 1");
     const hold: Hold = { brain: "login:mac", kind: "session", since: NOW.toISOString(), until: at(15, 45) };
-    expect(limitMessage("Team", hold, ZONE, NOW)).toBe("Team is out until 3:45 pm (its session limit).");
-    expect(limitMessage("Team", { ...hold, kind: "model", model: "opus" }, ZONE, NOW)).toBe("Team is out until 3:45 pm (its weekly limit for Opus).");
-    expect(slackLimitText(at(15, 45), ZONE, NOW)).toBe("Claude's limit is used up until 3:45 pm.");
+    expect(limitMessage("Team", hold, ZONE, NOW)).toBe("Team is out of usage until 3:45 pm (its session limit).");
+    expect(limitMessage("Team", { ...hold, kind: "model", model: "opus" }, ZONE, NOW)).toBe("Team is out of usage until 3:45 pm (its weekly limit for Opus).");
+    expect(slackLimitText(at(15, 45), ZONE, NOW)).toBe("Claude is out of usage until 3:45 pm.");
   });
 
   it("tells an expired sign-in and a missing CLI from a limit", () => {
@@ -216,7 +216,7 @@ describe("a usage limit, read from a finished turn", () => {
 
 describe("which brain a turn runs on: the rules", () => {
   const login = (id: string, memberId: string | null, label = id): Login => ({ id, label, configDir: id === MAC_LOGIN_ID ? null : `/logins/claude-${id}`, memberId, status: null, createdAt: null });
-  const mac = login(MAC_LOGIN_ID, null, "This Mac's login");
+  const mac = login(MAC_LOGIN_ID, null, "This computer's login");
   const hold = (brain: Brain): Hold => ({ brain: brainKey(brain), kind: "session", since: NOW.toISOString(), until: "2026-11-13T20:45:00.000Z" });
   const world = (over: Partial<BrainWorld> & { held?: Brain[] } = {}): BrainWorld => ({
     logins: [mac],
@@ -247,7 +247,7 @@ describe("which brain a turn runs on: the rules", () => {
     expect(personBrains(both, "alec")).toEqual([own]);
     // The admin with a login of their own: it comes first, this Mac's after.
     expect(personBrains(world({ logins: [mac, login("m1", "admin")] }), "admin")).toEqual([{ kind: "login", loginId: "m1" }, MAC_BRAIN]);
-    // This Mac's login can be named as someone else's.
+    // This computer's login can be named as someone else's.
     expect(personBrains(world({ logins: [login(MAC_LOGIN_ID, "bea")] }), "bea")).toEqual([MAC_BRAIN]);
     expect(personBrains(world({ logins: [login(MAC_LOGIN_ID, "bea")] }), "admin")).toEqual([]);
     // No login of their own: the company key, only when it is set and an admin allows chats on it.
@@ -298,8 +298,8 @@ describe("which brain a turn runs on: the rules", () => {
   it("keeps an agent that uses a personal connector off the company key, and says why", () => {
     const w = world({ keySet: true, settings: { ...DEFAULT_BRAIN_SETTINGS, runsOn: { agents: KEY_BRAIN } } });
     expect(personalConnectors(["Stripe", "Tethr tools", "Google Ads", "Gmail"])).toEqual(["Stripe", "Gmail"]);
-    expect(companyBrain(w, "agents", { tag: "@paid-ads", connectors: ["Stripe", "Tethr tools"] })).toEqual({ brain: MAC_BRAIN, staysOn: "stays on This Mac's login: it uses Stripe from a personal account" });
-    expect(companyBrain(w, "agents", { tag: "@mail", connectors: ["Gmail", "Google Calendar", "Slack"] }).staysOn).toBe("stays on This Mac's login: it uses Gmail, Google Calendar and Slack from a personal account");
+    expect(companyBrain(w, "agents", { tag: "@paid-ads", connectors: ["Stripe", "Tethr tools"] })).toEqual({ brain: MAC_BRAIN, staysOn: "stays on This computer's login: it uses Stripe through a person's own Claude login" });
+    expect(companyBrain(w, "agents", { tag: "@mail", connectors: ["Gmail", "Google Calendar", "Slack"] }).staysOn).toBe("stays on This computer's login: it uses Gmail, Google Calendar and Slack through a person's own Claude login");
     expect(companyBrain(w, "agents", { tag: "@scout", connectors: ["Tethr tools"] })).toEqual({ brain: KEY_BRAIN, staysOn: null });
   });
 
@@ -339,7 +339,7 @@ describe("logins: a folder each, one command to sign in, never a password", () =
   });
 
   it("always has this Mac's login, which has no folder of its own", () => {
-    expect(listLogins(COMPANY)).toEqual([{ id: "mac", label: "This Mac's login", configDir: null, memberId: null, status: null, createdAt: null }]);
+    expect(listLogins(COMPANY)).toEqual([{ id: "mac", label: "This computer's login", configDir: null, memberId: null, status: null, createdAt: null }]);
     expect(signInCommand(getLogin(COMPANY, "mac")!)).toBe("claude auth login");
     // With nobody named it is the first admin's.
     expect(loginOwner(getLogin(COMPANY, "mac")!, "admin-id")).toBe("admin-id");
@@ -357,7 +357,7 @@ describe("logins: a folder each, one command to sign in, never a password", () =
     expect(signOutCommand(login)).toBe(`CLAUDE_CONFIG_DIR="${login.configDir}" claude auth logout`);
     // A path is quoted for the shell it is pasted into.
     expect(signInCommand({ configDir: '/tmp/my "odd" $HOME/dir' })).toBe('CLAUDE_CONFIG_DIR="/tmp/my \\"odd\\" \\$HOME/dir" claude auth login');
-    expect(listLogins(COMPANY).map((l) => l.label)).toEqual(["This Mac's login", "Team account"]);
+    expect(listLogins(COMPANY).map((l) => l.label)).toEqual(["This computer's login", "Team account"]);
     await expect(addLogin(COMPANY, { label: "team ACCOUNT", memberId: null })).rejects.toThrow(/already a login called/);
     await expect(addLogin(COMPANY, { label: "   ", memberId: null })).rejects.toThrow(LoginInputError);
   });
@@ -375,7 +375,7 @@ describe("logins: a folder each, one command to sign in, never a password", () =
     expect(asked).toEqual([team.configDir]);
     expect(checked.status).toEqual({ checkedAt: NOW.toISOString(), signedIn: true, email: "team@example.test", organization: "Example Co", plan: "team", error: null });
     expect(JSON.stringify(fs.readFileSync(process.env.TETHR_LOGINS_FILE!, "utf8"))).not.toContain("never-kept");
-    // This Mac's login is asked with no folder.
+    // This computer's login is asked with no folder.
     setAuthStatusRunnerForTests(async () => JSON.stringify({ loggedIn: false }));
     expect((await checkLogin(COMPANY, "mac", NOW)).status).toMatchObject({ signedIn: false, email: null });
     // The CLI isn't installed.
@@ -392,7 +392,7 @@ describe("logins: a folder each, one command to sign in, never a password", () =
     expect(mayManageLogin({ role: "member", memberId: "bea" }, mine, "admin")).toBe(false);
     expect(mayManageLogin({ role: "admin", memberId: "admin" }, mine, "admin")).toBe(true);
     expect(mayManageLogin({ role: "viewer", memberId: "alec" }, mine, "admin")).toBe(false);
-    // This Mac's login belongs to the first admin unless someone else is named.
+    // This computer's login belongs to the first admin unless someone else is named.
     expect(mayManageLogin({ role: "member", memberId: "alec" }, { id: "mac", memberId: null }, "admin")).toBe(false);
     expect(mayManageLogin({ role: "member", memberId: "alec" }, { id: "mac", memberId: "alec" }, "admin")).toBe(true);
   });
@@ -432,7 +432,7 @@ describe("logins: a folder each, one command to sign in, never a password", () =
     const { login } = await addLogin(COMPANY, { label: "Alec", memberId: null });
     const server = { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-old-classic", SLACK_BOT_TOKEN: "xoxb", CLAUDE_CODE_OAUTH_TOKEN: "host-token", TETHR_COMPANY_API_KEY: "sk-company" };
     process.env.TETHR_COMPANY_API_KEY = "sk-company";
-    // This Mac's login: its own sign-in, the classic engine's key blanked.
+    // This computer's login: its own sign-in, the classic engine's key blanked.
     expect(turnEnv(COMPANY, MAC_BRAIN, server)).toEqual({ ANTHROPIC_API_KEY: "", SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "" });
     expect(turnEnv(COMPANY, MAC_BRAIN, { ...server, TETHR_ASSISTANT_BILLING: "api" })).toEqual({ SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "", TETHR_ASSISTANT_BILLING: "" });
     // A login with a folder: that folder, and never the host's own token.
@@ -452,10 +452,10 @@ describe("logins: a folder each, one command to sign in, never a password", () =
   });
 
   it("says in setup whether Claude is signed in", () => {
-    const mac: Login = { id: "mac", label: "This Mac's login", configDir: null, memberId: null, status: null, createdAt: null };
+    const mac: Login = { id: "mac", label: "This computer's login", configDir: null, memberId: null, status: null, createdAt: null };
     expect(claudeCheck([mac], false)).toMatchObject({ key: "claude", ok: false, detail: "Not checked yet. Press Check" });
     const status = { checkedAt: NOW.toISOString(), signedIn: true, email: "a@example.test", organization: "Example Co", plan: "max", error: null };
-    expect(claudeCheck([{ ...mac, status }], false)).toMatchObject({ ok: true, detail: "This Mac's login: a@example.test, max plan" });
+    expect(claudeCheck([{ ...mac, status }], false)).toMatchObject({ ok: true, detail: "This computer's login: a@example.test, max plan" });
     expect(claudeCheck([{ ...mac, status: { ...status, signedIn: false } }], false)).toMatchObject({ ok: false, detail: "Not signed in. In a terminal on this computer, run: claude auth login" });
     // The company key alone is enough to think on.
     expect(claudeCheck([{ ...mac, status: { ...status, signedIn: false } }], true)).toMatchObject({ ok: true, detail: "The company key is set" });
@@ -827,16 +827,16 @@ describePg("brains on real turns", () => {
     // Nothing moved yet: nothing to say.
     expect(agentRunsOn(companyId, ads)).toBeNull();
     await settings({ runsOn: { agents: KEY_BRAIN } });
-    expect(agentRunsOn(companyId, ads)).toEqual({ label: "This Mac's login", staysOn: "stays on This Mac's login: it uses Stripe from a personal account" });
+    expect(agentRunsOn(companyId, ads)).toEqual({ label: "This computer's login", staysOn: "stays on This computer's login: it uses Stripe through a person's own Claude login" });
     expect(agentRunsOn(companyId, scout)).toEqual({ label: "The company key", staysOn: null });
     const stays = await say(mark, ads.threadId, "Check the payments");
     expect(Object.values(envOf(stays.ctx!))).not.toContain(COMPANY_KEY);
     expect(stays.meta).not.toHaveProperty("brain");
     // tethr's own roster says it, and so do the agent's settings.
     const roster = await runTethrTool("team_list", {}, { workspaceDir: path.join(dir, "workspace"), db, companyId, threadId: companyId });
-    expect(roster.text).toContain("Runs on: stays on This Mac's login: it uses Stripe from a personal account");
+    expect(roster.text).toContain("Runs on: stays on This computer's login: it uses Stripe through a person's own Claude login");
     expect(roster.text).toContain("Runs on: The company key");
-    expect((await api("mark").get(url(`/team/${encodeURIComponent("@mac-scout")}/settings`)).expect(200)).body.runsOn).toEqual({ label: "This Mac's login", staysOn: "stays on This Mac's login: it uses Stripe from a personal account" });
+    expect((await api("mark").get(url(`/team/${encodeURIComponent("@mac-scout")}/settings`)).expect(200)).body.runsOn).toEqual({ label: "This computer's login", staysOn: "stays on This computer's login: it uses Stripe through a person's own Claude login" });
   });
 
   it("stops turns on the company key at its monthly limit, and tells the admins at 80% and at 100%", async () => {
@@ -862,14 +862,14 @@ describePg("brains on real turns", () => {
     const held = await scheduled(thread("ops-limit"));
     expect(calls.length).toBe(before);
     expect(held.row).toMatchObject({ status: "done", llmProvider: HOLD_PROVIDER, error: null });
-    expect(held.row.resultText).toMatch(/^The company key is out until [A-Z][a-z]{2} \d+ \(its spending limit\)\. This didn't run; it waits until then\.$/);
+    expect(held.row.resultText).toMatch(/^The company key is out of usage until [A-Z][a-z]{2} \d+ \(its spending limit\)\. This didn't run; it waits until then\.$/);
     expect(held.meta!.limit).toMatchObject({ kind: "key_budget", brain: "The company key" });
     expect(didNotRun(held.row)).toBe(true);
     expect(chatTaskResult(held.row, { runId: held.row.id, timedOut: false, waitMs: 1, outputs: [] })).toMatchObject({ status: "skipped", held: { until: held.meta!.limit!.until } });
     await settings({ keyForChats: true });
     const person = await say(bea, thread("bea-limit"), "Anything left?");
     expect(person.ran).toHaveLength(0);
-    expect(person.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^The company key is out until/) });
+    expect(person.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^The company key is out of usage until/) });
     // No more bells however many turns are refused.
     await scheduled(thread("ops-limit"));
     expect((await bells()).length).toBe(2);
@@ -945,7 +945,7 @@ describePg("brains on real turns", () => {
     expect(hold).toMatchObject({ brain: `login:${alecLogin.id}`, kind: "session" });
     expect(new Date(hold.until).getTime()).toBeGreaterThan(Date.now());
     expect(hit.row).toMatchObject({ status: "failed", error: limitMessage("Alec", hold, ZONE) });
-    expect(hit.row.error).toMatch(/^Alec is out until .+ \(its session limit\)\.$/);
+    expect(hit.row.error).toMatch(/^Alec is out of usage until .+ \(its session limit\)\.$/);
     // Claude's own limit sentence isn't kept as the answer (a later recap would replay it).
     expect(hit.row.resultText).toBe("");
     expect(hit.meta!.limit).toEqual({ kind: "session", brain: "Alec", until: hold.until, switchTo: "The company key" });
@@ -989,7 +989,7 @@ describePg("brains on real turns", () => {
     const before = calls.length;
     const refused = await say(alec, thread("alec-switch"), "Once more");
     expect(calls.length).toBe(before);
-    expect(refused.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^Alec is out until/) });
+    expect(refused.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^Alec is out of usage until/) });
 
     // A turn that already used a tool isn't run again by itself: nothing is done twice.
     await clearHolds(companyId, own);
@@ -1016,8 +1016,8 @@ describePg("brains on real turns", () => {
     // The CLI ends a turn with nothing but its limit sentence and no error: the model wrote nothing, so it is a limit.
     plan = () => ({ say: SESSION_LIMIT, silent: true });
     const quiet = await say(mark, thread("mark-explain"), "Hello?");
-    expect(quiet.row).toMatchObject({ status: "failed", resultText: "", error: expect.stringMatching(/^This Mac's login is out until .+ \(its session limit\)\.$/) });
-    expect(quiet.meta!.limit).toMatchObject({ kind: "session", brain: "This Mac's login" });
+    expect(quiet.row).toMatchObject({ status: "failed", resultText: "", error: expect.stringMatching(/^This computer's login is out of usage until .+ \(its session limit\)\.$/) });
+    expect(quiet.meta!.limit).toMatchObject({ kind: "session", brain: "This computer's login" });
     expect(holdOn(companyId, MAC_BRAIN)).not.toBeNull();
   });
 
@@ -1056,9 +1056,9 @@ describePg("brains on real turns", () => {
     expect(await waitDone(again.routeRunId)).toMatchObject({ status: "done", requestText: "Hello?", requestedByMemberId: alec.id });
     await api("bea").post(url(`/chat-turns/${expired.row.id}/retry`)).send({}).expect(403);
     plan = () => ({ auth: true });
-    // This Mac's login.
+    // This computer's login.
     const mac = await say(mark, thread("mark-auth"), "Hello?");
-    expect(mac.row.error).toBe("This Mac's login needs to sign in again. In a terminal, run: claude auth login");
+    expect(mac.row.error).toBe("This computer's login needs to sign in again. In a terminal, run: claude auth login");
     plan = () => ({ missing: true });
     const missing = await say(mark, thread("mark-auth"), "Hello again?");
     expect(missing.row).toMatchObject({ status: "failed", error: expect.stringContaining("Claude Code isn't installed on this computer") });
@@ -1087,7 +1087,7 @@ describePg("brains on real turns", () => {
     expect((await team.get(companyId, worker.tag))!.heldIssues.sort()).toEqual([first.issueId, second.issueId].sort());
 
     // Scheduled work, check-ins and idea checks are skipped, like the throttle.
-    expect(await workHold(db, companyId, { job: "scheduled" })).toMatchObject({ label: "This Mac's login", message: expect.stringMatching(/^This Mac's login is out until .+ \(its session limit\)\.$/) });
+    expect(await workHold(db, companyId, { job: "scheduled" })).toMatchObject({ label: "This computer's login", message: expect.stringMatching(/^This computer's login is out of usage until .+ \(its session limit\)\.$/) });
     const skipped = await scheduled(thread("ops-held"));
     expect(skipped.row).toMatchObject({ status: "done", llmProvider: HOLD_PROVIDER });
     const idea = await turn(() => runner.sendPrivate({ companyId, threadId: thread("ideas-held"), summary: "Idea check", prompt: "Is there an idea here?" }));
@@ -1101,21 +1101,21 @@ describePg("brains on real turns", () => {
     expect(calls).toHaveLength(0);
 
     // One bell and one Slack note for the hold, however much it holds.
-    const told = (await bells()).filter((title) => /is out until/.test(title));
+    const told = (await bells()).filter((title) => /is out of usage until/.test(title));
     expect(told).toHaveLength(1);
-    expect(told[0]).toMatch(/^This Mac's login is out until /);
+    expect(told[0]).toMatch(/^This computer's login is out of usage until /);
     expect(slackNotes).toHaveLength(1);
     expect(slackNotes[0]).toMatchObject({ channel: "UMARK0001", text: expect.stringContaining("wait until then and start by themselves") });
 
     // A person writing meanwhile gets the plain message, not raw error text.
     const person = await say(mark, thread("mark-held"), "Anyone there?");
     expect(person.ran).toHaveLength(0);
-    expect(person.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^This Mac's login is out until/) });
+    expect(person.row).toMatchObject({ status: "failed", error: expect.stringMatching(/^This computer's login is out of usage until/) });
 
     // The reset comes: the hold lifts by itself, the bell says so, and the tasks start.
     expect(await liftHolds(db, new Date(Date.now() + 2 * 3_600_000))).toBe(1);
     expect(activeHolds(companyId)).toEqual([]);
-    expect(await bells()).toContain("This Mac's login has room again");
+    expect(await bells()).toContain("This computer's login has room again");
     await waitFor(async () => (await issueOf(first.issueId)).status === "done" && (await issueOf(second.issueId)).status === "done");
     expect(calls.filter((c) => c.agent.id === worker.agentId)).toHaveLength(2);
     expect((await team.get(companyId, worker.tag))!.heldIssues).toEqual([]);
@@ -1134,11 +1134,11 @@ describePg("brains on real turns", () => {
     expect((await issueOf()).status).toBe("blocked");
     expect((await teamService(db).get(companyId, worker.tag))!.heldIssues).toEqual([task.issueId]);
     const [run] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, worker.threadId), eq(tethrRouteRuns.status, "failed")));
-    expect((run!.runMeta as TethrRunMeta).limit).toMatchObject({ kind: "session", brain: "This Mac's login" });
+    expect((run!.runMeta as TethrRunMeta).limit).toMatchObject({ kind: "session", brain: "This computer's login" });
     // It isn't reported as the agent's failure: its work waits.
     const reports = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.sourceKey, "tethr-agent-report")));
     expect(reports.filter((r) => r.requestText.includes("Check the inbox"))).toEqual([]);
-    expect((await bells()).filter((title) => /is out until/.test(title))).toHaveLength(1);
+    expect((await bells()).filter((title) => /is out of usage until/.test(title))).toHaveLength(1);
     plan = () => ({});
     await liftHolds(db, new Date(Date.now() + 26 * 3_600_000));
     await waitFor(async () => (await issueOf()).status === "done");
@@ -1155,7 +1155,7 @@ describePg("brains on real turns", () => {
     const hit = await turn(() => runner.send({ companyId, threadId: thread("mark-slack"), text: "What's on today?", fromMemberId: mark.id, slack: target }));
     await waitFor(async () => posts.length > 0);
     expect(posts).toEqual([{ channel: "D0MARK", threadTs: undefined, text: slackLimitText(hit.meta!.limit!.until, ZONE) }]);
-    expect(posts[0]!.text).toMatch(/^Claude's limit is used up until .+\.$/);
+    expect(posts[0]!.text).toMatch(/^Claude is out of usage until .+\.$/);
     // Delivered once more by hand, it says the same (never the raw error).
     posts.length = 0;
     await deliverSlackTurn(db, { companyId, threadId: thread("mark-slack"), runId: hit.row.id, target });
@@ -1195,7 +1195,7 @@ describePg("brains on real turns", () => {
     const gone = (await api("alec").delete(mine).expect(200)).body as { signOut: string; folder: string };
     expect(gone.signOut).toBe(`CLAUDE_CONFIG_DIR="${added.login.configDir}" claude auth logout`);
     expect(fs.existsSync(gone.folder)).toBe(true);
-    expect(listLogins(companyId).map((l) => l.label)).toEqual(["This Mac's login", "Team"]);
+    expect(listLogins(companyId).map((l) => l.label)).toEqual(["This computer's login", "Team"]);
     await api("alec").delete(mine).expect(404);
   });
 
@@ -1206,6 +1206,10 @@ describePg("brains on real turns", () => {
     expect((await api("agent").put(url("/brains/settings")).send(body).expect(403)).body.error).toContain("Only a person");
     expect(brainSettings(companyId)).toEqual(DEFAULT_BRAIN_SETTINGS);
     expect((await api("mark").put(url("/brains/settings")).send(body).expect(200)).body.settings).toEqual({ ...DEFAULT_BRAIN_SETTINGS, onLimit: "switch", keyForChats: true, keyMonthlyLimitUsd: 120, runsOn: { agents: KEY_BRAIN } });
+    // The change feed says it in plain words: the kind of work by its label, never its key.
+    const { recentChanges } = await import("../tethr/facts/changes.ts");
+    const moved = (await recentChanges(db, companyId, { limit: 5 })).find((c) => c.summary.startsWith("moved "));
+    expect(moved).toMatchObject({ subject: 'Where "Agents" runs', summary: `moved "Agents" from this computer's login to the company key` });
     // Putting a kind of work back on this Mac's login removes its entry.
     expect((await api("mark").put(url("/brains/settings")).send({ runsOn: { agents: { kind: "login", loginId: "mac" } } }).expect(200)).body.settings.runsOn).toEqual({});
   });
@@ -1224,13 +1228,15 @@ describePg("brains on real turns", () => {
       read.push(login.configDir);
       return panel;
     });
+    // A reset time that names no zone is in the CLI's clock (this computer's, or TETHR_CLI_TIME_ZONE), like a limit's.
+    process.env.TETHR_CLI_TIME_ZONE = "Asia/Tokyo";
 
     // Asking the CLI takes a few seconds: the page gets what is known at once and is told a reading is on its way.
     const first = (await api("mark").get(url("/usage")).expect(200)).body;
     expect(first.logins[1].usage).toEqual({ windows: null, error: null, readAt: null, pending: true });
     const admin = (await api("mark").get(url("/usage?wait=1")).expect(200)).body;
     expect(admin.admin).toBe(true);
-    expect(admin.logins.map((l: { label: string }) => l.label)).toEqual(["This Mac's login", "Alec"]);
+    expect(admin.logins.map((l: { label: string }) => l.label)).toEqual(["This computer's login", "Alec"]);
     expect(admin.logins[0]).toMatchObject({ mac: true, mine: true, canManage: true, owner: { memberId: mark.id, name: "Mark Karam" }, command: "claude auth login" });
     // What runs on each: the admin's chats and every kind of work nobody moved; scheduled work went to the key.
     expect(admin.logins[0].usedFor).toEqual(["Mark's chats", "Agents", "Quick checks", "Sage: planning a study", "Sage: research", "Sage: writing skills"]);
@@ -1239,9 +1245,12 @@ describePg("brains on real turns", () => {
       { label: "Session", usedPercent: 42, resetsAt: expect.any(String) },
       { label: "Week", usedPercent: 17, resetsAt: expect.any(String) },
     ]);
+    delete process.env.TETHR_CLI_TIME_ZONE;
+    const weekReset = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(admin.logins[1].usage.windows[1].resetsAt));
+    expect(weekReset).toBe("Mon 00:00");
     expect(admin.key).toMatchObject({ set: true, spentUsd: 1.25, limitUsd: 40, forChats: true, personCapUsd: 50, mineUsd: 0 });
     expect(admin.runsOn.find((r: { job: string }) => r.job === "scheduled")).toMatchObject({ label: "Scheduled work", brain: KEY_BRAIN, brainLabel: "The company key" });
-    expect(admin.brains.map((b: { label: string }) => b.label)).toEqual(["This Mac's login", "Alec", "The company key"]);
+    expect(admin.brains.map((b: { label: string }) => b.label)).toEqual(["This computer's login", "Alec", "The company key"]);
     expect(admin.byJob.map((b: { key: string }) => b.key).sort()).toEqual(["chat", "scheduled"]);
     expect(admin.allOut).toBeNull();
     expect(read.sort()).toEqual([alecLogin.configDir, null].sort());

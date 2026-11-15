@@ -368,7 +368,7 @@ describePg("live map: the team's activity", () => {
     expect(texts(a.events)).toEqual([
       "tethr asked Sam Rivera to approve a message to someone outside in Gmail",
       // Phase 33: the person who approved @mailer lent it their own Gmail, which is news on a team of more than one.
-      "Sam Rivera lent Gmail (from This Mac's login) to @mailer",
+      "Sam Rivera lent Gmail (from This computer's login) to @mailer",
       "tethr gave Sam Rivera a checklist",
       "@mailer asked Dana Lee a question",
       "@keyword-scout told @paid-ads it couldn't finish WD-8",
