@@ -33,7 +33,7 @@ import {
   storeAlert,
 } from "../tethr/health/alerts.ts";
 import { __resetHealthWatch, alertOnHealth, BAD_TICKS_BEFORE_ALERT, checkHealthAndAlert } from "../tethr/health/watch.ts";
-import { REQUEST_LOG_REDACTION, shapeOf, withoutQueryValues } from "../tethr/log-safety.ts";
+import { REQUEST_LOG_REDACTION, requestErrorMessage, shapeOf, withoutQueryValues } from "../tethr/log-safety.ts";
 import { CARD_NOTE_MAX, CHAT_MESSAGE_MAX, tooLongReason } from "../tethr/message-size.ts";
 import {
   agentsCheck,
@@ -291,6 +291,28 @@ describe("what the request log keeps", () => {
   it("is what the server's own logger is built with", () => {
     const source = fs.readFileSync(new URL("../middleware/logger.ts", import.meta.url), "utf8");
     expect(source).toContain("redact: REQUEST_LOG_REDACTION,");
+    expect(source).toContain("return requestErrorMessage(req.method, req.url, res.statusCode, errMsg);");
+  });
+
+  it("B6: a failed request's one-line message never carries a failed query's values", async () => {
+    expect(requestErrorMessage("POST", "/api/tethr/c1/memory/notes", 500, "Failed query: insert into notes values ($1)\nparams: Jane Doe,her order")).toBe(
+      "POST /api/tethr/c1/memory/notes 500 — Failed query: insert into notes values ($1)\nparams: [Redacted]",
+    );
+    // Through a real request logger built the way the server's is.
+    const { lines, logger } = capture();
+    const probe = express();
+    probe.use(pinoHttp({ logger, customErrorMessage: (req, res, err) => requestErrorMessage(req.method, req.url, res.statusCode, err?.message ?? "unknown error") }));
+    probe.get("/api/tethr/c1/boom", () => {
+      throw new Error("Failed query: select * from notes where text = $1\nparams: Jane Doe's prescription");
+    });
+    // Like the server's own error handler, the error reaches the request logger on the response.
+    probe.use(((err, _req, res, _next) => {
+      (res as unknown as { err: unknown }).err = err;
+      res.status(500).json({ error: "failed" });
+    }) as express.ErrorRequestHandler);
+    await request(probe).get("/api/tethr/c1/boom");
+    expect(lines.join("")).not.toContain("Jane Doe");
+    expect(lines.join("")).toContain("params: [Redacted]");
   });
 });
 
