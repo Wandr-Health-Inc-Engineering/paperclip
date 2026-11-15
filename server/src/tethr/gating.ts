@@ -158,7 +158,8 @@ export function gatingService(db: Db) {
     // and pr can never reach here — and budget-change org_changes are carved out
     // (always manual, Mark's rule). Auto-created agents still seed paused.
     let autoApproved = false;
-    if (gated && input.sensitivity === "org") {
+    // A task someone else asked an agent for is its person's yes, never the agent's own.
+    if (gated && input.sensitivity === "org" && input.kind !== "team_task") {
       const change = (input.meta?.change ?? null) as { op?: string } | null;
       const isBudgetChange = input.kind === "org_change" && change?.op === "update_budget";
       if (!isBudgetChange) {
@@ -535,6 +536,10 @@ export function gatingService(db: Db) {
       if (output.kind === "team_agent" || output.kind === "team_change") {
         return approveTeamCard(output, input.companyId, input.reviewer);
       }
+      // A task someone else asked an agent for: its person's yes hands it over as their ask.
+      if (output.kind === "team_task") {
+        return approveTeamTask(output, input.companyId, input.decidedBy?.memberId ?? null, input.reviewer);
+      }
       // Phase 30: approving a budget card writes the connection's approved monthly budget.
       if (output.kind === "budget_change") {
         return approveBudgetChange(output, input.companyId, input.reviewer);
@@ -607,6 +612,13 @@ export function gatingService(db: Db) {
       await chats
         .addNote(input.companyId, lead?.threadId ?? chats.mainThreadId(input.companyId), `Rejected in tethr: ${output.title}${input.note ? ` (${input.note})` : ""}. Don't propose it again unless someone asks.`)
         .catch(() => {});
+    }
+    if (output.kind === "team_task" && input.decision === "reject" && !byComment) {
+      const threadId = await threadOfCard(output);
+      if (threadId) {
+        const chats = await import("./chats.js");
+        await chats.addNote(input.companyId, threadId, `Rejected in tethr: ${output.title}${input.note ? ` (${input.note})` : ""}. The agent doesn't take it on; don't hand it over another way.`).catch(() => {});
+      }
     }
     if (output.kind === "drive_change" && input.decision === "reject" && !byComment) {
       const meta = (output.meta ?? {}) as Record<string, unknown>;
@@ -938,6 +950,43 @@ export function gatingService(db: Db) {
     await chats.addNote(companyId, noteThread, note).catch(() => {});
     await notify.send({ companyId, kind: "approval", title: `Approved: ${output.title}`, href: `/chat` });
     return updated;
+  }
+
+  // Security re-review R1: approving a `team_task` card (someone who may not change an
+  // agent asked tethr to hand it a task) hands the task over as the approver's ask, so
+  // a connection lent to the agent works for it only when the approver lent it or the
+  // agent answers to them. A task that can't be handed over (the agent was paused, is
+  // at its limits) closes as rejected with the reason; the chat that asked hears either way.
+  async function approveTeamTask(output: typeof tethrOutputs.$inferSelect, companyId: string, deciderId: string | null, reviewer: string) {
+    const [{ teamService }, { validateTask }, { memberForUserId }, { orgService }, chats] = await Promise.all([
+      import("./team.js"),
+      import("./team-spec.js"),
+      import("./identity.js"),
+      import("./org.js"),
+      import("./chats.js"),
+    ]);
+    const meta = (output.meta ?? {}) as Record<string, unknown>;
+    const threadId = (await threadOfCard(output)) ?? chats.mainThreadId(companyId);
+    try {
+      const task = validateTask(meta.task, "task");
+      const askedByMemberId = deciderId ?? (await memberForUserId(db, companyId, reviewer))?.id ?? null;
+      const router = await orgService(db).getRouterProfile(companyId);
+      const { identifier, agent } = await teamService(db).assign(companyId, String(meta.tag ?? ""), task, { agentId: router?.agent.id ?? null, askedByMemberId });
+      const [updated] = await db.update(tethrOutputs).set({ status: "published", updatedAt: new Date() }).where(eq(tethrOutputs.id, output.id)).returning();
+      await chats.addNote(companyId, threadId, `Approved in tethr: ${agent.tag} has ${identifier ?? "the task"}, "${task.title}". Its report comes back here.`).catch(() => {});
+      await notify.send({ companyId, kind: "approval", title: `Approved: ${output.title}`, href: `/queue/${output.id}` });
+      return updated;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      const [closed] = await db
+        .update(tethrOutputs)
+        .set({ status: "rejected", meta: { ...meta, applyError: reason }, updatedAt: new Date() })
+        .where(eq(tethrOutputs.id, output.id))
+        .returning();
+      await chats.addNote(companyId, threadId, `"${output.title}" was approved but couldn't be handed over: ${reason}`).catch(() => {});
+      await notify.send({ companyId, kind: "approval", title: `Couldn't apply: ${output.title}`, body: reason, href: `/queue/${output.id}` });
+      return closed;
+    }
   }
 
   // Approving an `agent_proposal` builds the agent from the spec in its meta,

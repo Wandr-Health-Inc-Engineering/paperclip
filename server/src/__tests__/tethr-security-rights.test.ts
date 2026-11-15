@@ -266,8 +266,10 @@ describePg("rights hold on every path", () => {
 
   it("A4: money its agent's person approved counts against the budget until it runs, checked again when approved and when used", async () => {
     const team = teamService(db);
-    // Mark gives @ads Meta Ads (lending his own) and the connection a $1,000 approved budget.
+    // Mark gives @ads Meta Ads, lends it his own on Integrations (@ads answers to Alec, so giving the tool lends
+    // nothing of Mark's: security re-review R3), and gives the connection a $1,000 approved budget.
     await team.update(companyId, adsTag, { connectors: ["Gmail", "Meta Ads"] }, { userId: "u-mark" });
+    await api("admin").put(url("/connections/Meta%20Ads/loans")).send({ agentTag: adsTag, lent: true }).expect(200);
     await setMetaBudget(1000);
     const ads = (await team.get(companyId, adsTag))!;
     // $20 a day is $608 a month: each fits $1,000 alone, two don't.

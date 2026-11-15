@@ -1,11 +1,13 @@
+import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import type { TethrModelJob } from "@paperclipai/shared";
+import { issues, tethrRouteRuns } from "@paperclipai/db";
+import { isTethrPersonTurn, type TethrModelJob } from "@paperclipai/shared";
 import { brainFromKey, getLogin, listLogins, loginOwner, MAC_LOGIN_ID, type Login } from "../assistant/logins.js";
 import { firstAdmin, memberById, memberForUserId } from "../identity.js";
 import { ownChatsService } from "../own-chats.js";
 import { companyEntryFor } from "./company.js";
 import { labelOfServer, providerOfServer, splitMcpTool } from "./labels.js";
-import { impliedLoansRecorded, isPersonalLabel, labelsOnLogin, lentTo, loansOf, recordImpliedLoans, setLoan } from "./loans.js";
+import { impliedLoansRecorded, isPersonalLabel, labelsOnLogin, lentTo, loanFor, loansOf, recordImpliedLoans, setLoan, taskAskOf } from "./loans.js";
 
 // Connections have an owner (phase 33). tethr's own tools and the connections
 // it adds with a company key are the company's. Every other connector in a turn
@@ -41,8 +43,17 @@ export interface TurnOf {
   brain?: string;
   /** The kind of work; left out, a person's chat. */
   job?: TethrModelJob;
-  /** The agent whose chat this is. */
-  agent: { tag: string } | null;
+  /** The agent whose chat this is: its person, and the schedule tethr set for it. */
+  agent: AgentOfTurn | null;
+}
+
+export interface AgentOfTurn {
+  tag: string;
+  agentId: string;
+  owner?: { memberId: string } | null;
+  routineId?: string | null;
+  schedule?: { brief: string } | null;
+  mission?: string;
 }
 
 export interface OwnedConnection {
@@ -92,14 +103,67 @@ export async function connectionRefusal(db: Db, companyId: string, toolName: str
   if ((await teamSize(db, companyId)) <= 1) return null;
   const whose = connection.ownerName ? `${connection.ownerName}'s` : "someone else's";
   if (!connection.login) return `${BLOCKED} ${label} comes from a person's Claude login, and this turn runs on the company key, so it isn't available here.`;
-  if (turn.agent) {
-    if (lentTo(companyId, connection.login.id, label).includes(turn.agent.tag)) return null;
-    const lender = connection.ownerName ?? "its owner";
-    return `${BLOCKED} ${label} here is ${whose}, and ${lender} hasn't lent it to ${turn.agent.tag}. ${lender} can lend it on the Integrations page; until then carry on without it, or call need_connection.`;
-  }
+  if (turn.agent) return agentRefusal(db, companyId, { ...connection, login: connection.login }, turn.agent, turn);
   const person = await ownChatsService(db).turnPerson(companyId, turn.threadId, turn.runId);
   if (person && person.memberId === connection.ownerMemberId) return null;
   return `${BLOCKED} ${label} here is ${whose}; only ${connection.ownerName ? `${connection.ownerName}'s` : "their"} own chats can use it.`;
+}
+
+/**
+ * An agent uses a person's connection only on loan (security re-review R1, R3):
+ * lent to it by name, for the person it answers to now, and for work its lender
+ * or that person asked for. A task someone else handed it, or a message from
+ * anyone else in its chat (an admin included: an admin never uses another
+ * person's connection), gets nothing. Its schedule and the follow-ups tethr
+ * starts in its chat work as before.
+ */
+async function agentRefusal(db: Db, companyId: string, connection: OwnedConnection & { login: Login }, agent: AgentOfTurn, turn: TurnOf): Promise<string | null> {
+  const { label, login } = connection;
+  const lender = connection.ownerName ?? "its owner";
+  const whose = connection.ownerName ? `${connection.ownerName}'s` : "someone else's";
+  if (!lentTo(companyId, login.id, label).includes(agent.tag)) {
+    return `${BLOCKED} ${label} here is ${whose}, and ${lender} hasn't lent it to ${agent.tag}. ${lender} can lend it on the Integrations page; until then carry on without it, or call need_connection.`;
+  }
+  // A loan is for the agent it was made to and the person it answered to then (a loan from
+  // before that was recorded is for its lender): another agent under the tag, or another person, gets nothing.
+  const made = loanFor(companyId, login.id, label, agent.tag);
+  const lentFor = made ? made.memberId : connection.ownerMemberId;
+  if ((made && made.agentId !== agent.agentId) || lentFor !== (agent.owner?.memberId ?? null)) {
+    return `${BLOCKED} ${lender} lent ${label} to ${agent.tag} for the person it answered to then, and it answers to someone else now. It waits until ${lender} lends it again on the Integrations page; carry on without it.`;
+  }
+  const asker = await askerOfAgentTurn(db, companyId, agent, turn);
+  if (asker === "own" || (asker !== null && (asker === connection.ownerMemberId || asker === lentFor))) return null;
+  return `${BLOCKED} ${label} here is ${whose}, lent to ${agent.tag} for work ${lender} or the person it answers to asks for, and this work came from someone else. Carry on without it.`;
+}
+
+/**
+ * Who asked for the work an agent's turn does: "own" for its schedule and the
+ * follow-ups tethr starts in its chat, else the person (null: nobody tethr can
+ * vouch for). A task counts as its asker's only while it is what they asked
+ * (core's issue routes let anyone edit or reassign one); a scheduled run only
+ * while it runs the brief tethr set for the agent.
+ */
+async function askerOfAgentTurn(db: Db, companyId: string, agent: AgentOfTurn, turn: TurnOf): Promise<"own" | string | null> {
+  if (!turn.runId) return null;
+  const { taskIssueForRun } = await import("../team-run.js");
+  const issueId = taskIssueForRun(turn.runId);
+  if (issueId) {
+    const [issue] = await db.select().from(issues).where(and(eq(issues.id, issueId), eq(issues.companyId, companyId)));
+    if (!issue) return null;
+    if (issue.originKind === "routine_execution") {
+      const brief = agent.schedule?.brief ?? agent.mission ?? null;
+      return issue.originId === agent.routineId && issue.description === brief ? "own" : null;
+    }
+    return taskAskOf(companyId, issue)?.memberId ?? null;
+  }
+  const [run] = await db
+    .select({ sourceKey: tethrRouteRuns.sourceKey, memberId: tethrRouteRuns.requestedByMemberId })
+    .from(tethrRouteRuns)
+    .where(and(eq(tethrRouteRuns.id, turn.runId), eq(tethrRouteRuns.companyId, companyId)));
+  if (!run) return null;
+  if (!isTethrPersonTurn(run.sourceKey)) return "own";
+  // A person's message with nobody on record is the first admin standing in.
+  return run.memberId ?? (await firstAdmin(db, companyId))?.id ?? null;
 }
 
 /** The logins of a company with whose each is, for Integrations. */
@@ -111,13 +175,20 @@ export async function loginsWithOwners(db: Db, companyId: string): Promise<Array
 /**
  * A person gave an agent its tools (made it by hand, approved its card, or
  * changed its tools): the personal connections among them are lent from that
- * person's own login, since giving the tool is the yes. Someone who owns no
- * login lends nothing: the login's person lends it on Integrations.
+ * person's own login, since giving the tool is the yes. Only when the agent
+ * answers to that person (security re-review R3): an admin approving someone
+ * else's agent lends nothing of theirs. Someone who owns no login lends nothing:
+ * the login's person lends it on Integrations.
  */
-export async function lendOnGrant(db: Db, companyId: string, agent: { tag: string; connectors: string[] }, byUserId: string | null | undefined): Promise<string[]> {
+export async function lendOnGrant(
+  db: Db,
+  companyId: string,
+  agent: { tag: string; agentId: string; connectors: string[]; owner?: { memberId: string } | null },
+  byUserId: string | null | undefined,
+): Promise<string[]> {
   const personal = agent.connectors.filter((label) => isPersonalLabel(label));
   const giver = personal.length ? await memberForUserId(db, companyId, byUserId) : null;
-  if (!giver) return [];
+  if (!giver || giver.id !== agent.owner?.memberId) return [];
   const admin = await firstAdmin(db, companyId);
   const own = listLogins(companyId).filter((login) => loginOwner(login, admin?.id ?? null) === giver.id);
   // An agent borrows from one login: the one it already borrows from, else the giver's own login for this Mac, else their first.
@@ -128,8 +199,9 @@ export async function lendOnGrant(db: Db, companyId: string, agent: { tag: strin
   const news = (await teamSize(db, companyId)) > 1;
   const lent: string[] = [];
   for (const label of personal) {
-    if (lentTo(companyId, login.id, label).includes(agent.tag)) continue;
-    await setLoan(companyId, { loginId: login.id, label, agentTag: agent.tag, lent: true });
+    const made = loanFor(companyId, login.id, label, agent.tag);
+    if (lentTo(companyId, login.id, label).includes(agent.tag) && made?.agentId === agent.agentId && made.memberId === giver.id) continue;
+    await setLoan(companyId, { loginId: login.id, label, agentTag: agent.tag, lent: true, for: { agentId: agent.agentId, memberId: giver.id } });
     if (news) await recordLoanChange(db, companyId, { loginId: login.id, label, agentTag: agent.tag, lent: true, byUserId });
     lent.push(label);
   }

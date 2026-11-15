@@ -1,7 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { tethrOutputs } from "@paperclipai/db";
-import { TETHR_EFFORTS, TETHR_MODELS, tethrChoiceWhyWords, tethrChoiceWords } from "@paperclipai/shared";
+import { issues, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { isTethrPersonTurn, TETHR_EFFORTS, TETHR_MODELS, tethrChoiceWhyWords, tethrChoiceWords } from "@paperclipai/shared";
+import { isPersonalLabel, taskAskOf } from "../connections/loans.js";
+import { ownChatsService } from "../own-chats.js";
 import { agentRunsOn } from "./brains.js";
 import { gatingService } from "../gating.js";
 import { goalsService } from "../goals.js";
@@ -9,13 +11,14 @@ import { getIntegrations } from "../integrations.js";
 import { orgService } from "../org.js";
 import { OVERSEER_ROLES } from "../overseers.js";
 import { companyProfileService } from "../company.js";
-import { findPerson, ownerFor, personWords, type PersonRow } from "../people.js";
+import { findPerson, ownerFor, personWords, type AgentOwner, type PersonRow } from "../people.js";
 import { getSetup } from "../setup.js";
 import { findConnection, needResolver } from "../connections.js";
 import { announceNewAgent, postJoinedCard } from "../team-report.js";
 import { taskIssueForRun } from "../team-run.js";
 import {
   goalLine,
+  lendsLine,
   scheduleWords,
   TEAM_ICON_CHOICES,
   TEAM_LIMITS,
@@ -230,6 +233,8 @@ export const TEAM_TOOL_SET = new Set(TEAM_TOOL_DEFS.map((d) => d.name));
 /** The agent kinds an approval card can carry. */
 export const TEAM_AGENT_KIND = "team_agent" as const;
 export const TEAM_CHANGE_KIND = "team_change" as const;
+/** A task someone who may not change the agent asked for: the agent's person decides (rights.ts). */
+export const TEAM_TASK_KIND = "team_task" as const;
 
 /** Who is calling: tethr (whole team) or a lead (its own sub-team). */
 type Caller = { kind: "tethr" } | { kind: "lead"; agent: TeamAgent };
@@ -254,6 +259,20 @@ function ownerArg(raw: unknown, people: PersonRow[]): { memberId: string | null 
   if (found) return { memberId: found.id };
   const names = people.filter((p) => p.status === "active").map((p) => personWords(p));
   return { error: `there's nobody called ${String(raw)} on the leadership${names.length ? `; it's ${names.join(", ")}` : ""}.` };
+}
+
+/**
+ * What approving would lend the agent, for its card (security re-review R3): a person's
+ * own connections among its tools, lent only by the yes of the person it answers to.
+ * Said only on a team of several (on a team of one the loan goes without saying).
+ */
+function lendsOn(connectors: string[], owner: AgentOwner | null, people: PersonRow[]): string | null {
+  if (people.filter((p) => p.status === "active").length <= 1) return null;
+  const person = owner ? people.find((p) => p.id === owner.memberId) : undefined;
+  return lendsLine(
+    connectors.filter((label) => isPersonalLabel(label)),
+    owner ? { name: owner.name, admin: person?.role === "admin" } : null,
+  );
 }
 
 /** Who an agent would answer to, in words: a person on the leadership, or whoever fits its job. */
@@ -468,10 +487,11 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
       };
     }
   }
+  const answersTo = ownerFor(lead ?? spec, people);
   const output = await stageCard(ctx, caller, {
     kind: TEAM_AGENT_KIND,
     title: `New agent${forTeam}: ${spec.name} (${spec.tag}), ${spec.title}`,
-    body: teamSpecText(spec, { ownerName: (() => { const o = ownerFor(spec, people); return o ? personWords(o) : undefined; })(), timezone: tz, why, leadTag: lead?.tag ?? null, needs }),
+    body: teamSpecText(spec, { ownerName: answersTo ? personWords(answersTo) : undefined, timezone: tz, why, leadTag: lead?.tag ?? null, needs, lends: lendsOn(spec.connectors, answersTo, people) }),
     sensitivity: "org",
     meta: { spec, why, leadTag: lead?.tag ?? null },
   });
@@ -481,25 +501,72 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   };
 }
 
+/**
+ * Who asked for a task handed out in this turn (security re-review R1): in tethr's
+ * chats, whoever's turn it is (their message, or the chat tethr started it in); in a
+ * lead's chat, whoever asked for the task the lead is on, else the person writing.
+ */
+async function askerOfAssign(ctx: Scoped, caller: Caller, parentIssueId: string | null): Promise<string | null> {
+  if (caller.kind === "tethr") return ctx.threadId ? ((await ownChatsService(ctx.db).turnPerson(ctx.companyId, ctx.threadId, ctx.runId ?? null))?.memberId ?? null) : null;
+  if (parentIssueId) {
+    const [parent] = await ctx.db.select().from(issues).where(and(eq(issues.id, parentIssueId), eq(issues.companyId, ctx.companyId)));
+    return parent ? (taskAskOf(ctx.companyId, parent)?.memberId ?? null) : null;
+  }
+  if (!ctx.runId) return null;
+  const [run] = await ctx.db
+    .select({ sourceKey: tethrRouteRuns.sourceKey, memberId: tethrRouteRuns.requestedByMemberId })
+    .from(tethrRouteRuns)
+    .where(and(eq(tethrRouteRuns.id, ctx.runId), eq(tethrRouteRuns.companyId, ctx.companyId)));
+  return run && isTethrPersonTurn(run.sourceKey) ? run.memberId : null;
+}
+
+/** Someone who may not change the agent asked for this task: a card its person decides. */
+async function stageTaskCard(ctx: Scoped, agent: TeamAgent, task: { title: string; brief: string }, askedByMemberId: string | null, people: PersonRow[]): Promise<TethrToolResult> {
+  const asker = people.find((p) => p.id === askedByMemberId);
+  const decider = agent.owner ? agent.owner.name : "an admin";
+  const output = await gatingService(ctx.db).createOutput({
+    companyId: ctx.companyId,
+    agentId: agent.agentId,
+    agentTag: agent.tag,
+    routeRunId: ctx.runId ?? null,
+    kind: TEAM_TASK_KIND,
+    title: `Task for ${agent.tag}: ${task.title}`.slice(0, 160),
+    body: [`${asker ? personWords(asker) : "Someone"} asked tethr to hand ${agent.tag} this task.`, "", `Task: ${task.title}`, "", task.brief].join("\n"),
+    sensitivity: "org",
+    meta: { tag: agent.tag, task, askedByMemberId, threadId: ctx.threadId ?? null },
+  });
+  return {
+    text: `${agent.tag} answers to ${decider}, so the task went to ${decider} as a card (right under your reply); ${agent.tag} takes it on when they approve it. Don't hand it over another way. Tell the person that in a line.`,
+    meta: { tag: agent.tag, outputId: output.id, via: "card" },
+  };
+}
+
 async function assignTask(ctx: Scoped, caller: Caller, args: Record<string, unknown>): Promise<TethrToolResult> {
   const tag = typeof args.agent === "string" ? args.agent : "";
   if (!tag.trim()) return { text: "assign_task: give agent (its @tag).", isError: true };
   const task = validateTask(args, "task");
   const team = teamService(ctx.db);
+  const target = await team.get(ctx.companyId, tag);
+  if (caller.kind === "lead" && (!target || target.leadTag !== caller.agent.tag)) {
+    return { text: `assign_task: ${tag} isn't on your sub-team. Check team_list.`, isError: true };
+  }
+  // A person who may not change this agent doesn't hand it work (and its borrowed connections) at once: its person decides.
+  const speaker = await speakerOf(ctx);
+  if (target && speaker && !canChangeAgent(speaker, { ownerMemberId: target.owner?.memberId ?? null })) {
+    return stageTaskCard(ctx, target, task, speaker.memberId, await peopleOf(ctx));
+  }
   if (caller.kind === "lead") {
-    const target = await team.get(ctx.companyId, tag);
-    if (!target || target.leadTag !== caller.agent.tag) {
-      return { text: `assign_task: ${tag} isn't on your sub-team. Check team_list.`, isError: true };
-    }
     const parentIssueId = ctx.runId ? taskIssueForRun(ctx.runId) : null;
-    const { identifier, agent } = await team.assign(ctx.companyId, tag, task, { agentId: caller.agent.agentId, parentIssueId });
+    const askedByMemberId = await askerOfAssign(ctx, caller, parentIssueId);
+    const { identifier, agent } = await team.assign(ctx.companyId, tag, task, { agentId: caller.agent.agentId, parentIssueId, askedByMemberId });
     return {
       text: `Assigned ${identifier ?? "the task"} to ${agent.tag}: "${task.title}".${parentIssueId ? " It's a sub-task of the task you're on; you'll be woken to roll up when your sub-team is done." : " Its report will come back to your chat."}`,
       meta: { tag: agent.tag, identifier, sub: !!parentIssueId },
     };
   }
   const router = await orgService(ctx.db).getRouterProfile(ctx.companyId);
-  const { identifier, agent } = await team.assign(ctx.companyId, tag, task, { agentId: router?.agent.id ?? null });
+  const askedByMemberId = await askerOfAssign(ctx, caller, null);
+  const { identifier, agent } = await team.assign(ctx.companyId, tag, task, { agentId: router?.agent.id ?? null, askedByMemberId });
   return {
     text: `Assigned ${identifier ?? "the task"} to ${agent.tag}: "${task.title}". It's starting in its own chat; its report will come back to ${agent.leadTag ?? "this chat"}. Carry on meanwhile.`,
     meta: { tag: agent.tag, identifier },
@@ -557,7 +624,9 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   // gets nothing changed at once for them, and an admin's part goes to an admin's card.
   const speaker = await speakerOf(ctx);
   const byAdmin = adminSpeaking(speaker);
-  if (speaker && !canChangeAgent(speaker, { ownerMemberId: agent.owner?.memberId ?? null }) && (pause !== undefined || skillNames !== undefined || icon !== undefined || Object.keys(thinking.atOnce).length)) {
+  // Security re-review R2: whatever they ask for, the rest of their call is an admin's card too (below).
+  const mayChange = !speaker || canChangeAgent(speaker, { ownerMemberId: agent.owner?.memberId ?? null });
+  if (!mayChange && (pause !== undefined || skillNames !== undefined || icon !== undefined || Object.keys(thinking.atOnce).length)) {
     const who = agent.owner ? `${agent.owner.name} or an admin` : "an admin";
     return { text: `update_agent: only ${who} can pause, resume or change ${agent.tag}, and that's not the person writing. Nothing was changed; tell them to ask ${who}.`, isError: true };
   }
@@ -619,8 +688,8 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   // A heavier model or more effort spends the shared limit faster: like a raise, it always asks.
   const heavier = aboveChatLimits(ctx.companyId, thinking.needsPerson);
   const raises = raisesLimits(agent, patch) || heavier.length > 0;
-  // Letting it do more on its own is always a person's call.
-  if (settings.newAgents === "auto" && !raises && !widensAutonomy(agent, patch) && !adminsPart) {
+  // Letting it do more on its own is always a person's call, and so is anything asked by someone who may not change it.
+  if (settings.newAgents === "auto" && mayChange && !raises && !widensAutonomy(agent, patch) && !adminsPart) {
     if (Object.keys(patch).length) await team.update(ctx.companyId, agent.tag, patch, actor);
     if (resume) await team.setPaused(ctx.companyId, agent.tag, false, actor);
     done.push(`Updated ${agent.tag}${resume ? " and resumed it" : ""}.`);
@@ -634,6 +703,8 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     ...("ownerMemberId" in forAdmin ? [`Answers to: ${answersToWords(people, forAdmin.ownerMemberId ?? null)} (was ${agent.owner ? personWords(agent.owner) : "the admin"})`] : []),
     ...(forAdmin.owns ? [`Owns: ${forAdmin.owns.join(", ") || "nothing"} (a change there by anyone else asks first)`] : []),
   ];
+  const lends = lendsOn(patch.connectors?.filter((c) => !agent.connectors.includes(c)) ?? [], agent.owner, people);
+  if (lends) lines.push(lends);
   if (heavier.length) lines.push(`This asks you because ${heavier.join(" and ")}: it uses up the shared limit faster.`);
   if (why) lines.push("", `Why: ${why}`);
   const output = await stageCard(ctx, caller, {
