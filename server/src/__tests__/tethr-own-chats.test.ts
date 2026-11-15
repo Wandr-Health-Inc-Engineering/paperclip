@@ -11,7 +11,7 @@ import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTes
 import { askQuestion } from "../tethr/assistant/questions.ts";
 import { tellPersonAboutQuestion } from "../tethr/assistant/person-tools.ts";
 import * as chats from "../tethr/chats.ts";
-import { gatingService } from "../tethr/gating.ts";
+import { cardBellTitle, gatingService } from "../tethr/gating.ts";
 import { notificationService } from "../tethr/notify.ts";
 import { stableThreadId } from "../tethr/ids.ts";
 import { slackCardCode } from "../tethr/slack-codes.ts";
@@ -90,6 +90,24 @@ describe("whose chat it is", () => {
   it("opens an agent's chat to its person and the admins, and tethr's own chats to the admins", () => {
     expect([first, secondAdmin, member, other, readOnly, stranger].map((who) => may(who, "agent-thread"))).toEqual(["rwm", "rwm", "rwm", "---", "r--", "---"]);
     expect([first, secondAdmin, member].map((who) => may(who, operations!))).toEqual(["rwm", "rwm", "---"]);
+  });
+});
+
+describe("the bell's line for a card", () => {
+  it("says in plain words what each kind of card asks, never a sensitivity label", () => {
+    const line = (kind: Parameters<typeof cardBellTitle>[0]["kind"], sensitivity: Parameters<typeof cardBellTitle>[0]["sensitivity"], meta?: Record<string, unknown>) =>
+      cardBellTitle({ kind, sensitivity, agentTag: "@ads", meta });
+    expect(line("memory_change", "destructive", { change: { action: "replace" } })).toBe("Replace a memory note");
+    expect(line("memory_change", "org", { change: { action: "merge" } })).toBe("Change a memory note");
+    expect(line("external_action", "spend")).toBe("Run an action through a connection");
+    expect(line("team_agent", "org")).toBe("Add an agent to the team");
+    expect(line("team_change", "spend")).toBe("Change an agent");
+    expect(line("skill_change", "org")).toBe("Save a skill");
+    expect(line("budget_change", "spend")).toBe("Set an approved budget");
+    expect(line("drive_change", "destructive", { cleanup: { files: ["a.md"] } })).toBe("Delete files from tethr's folder");
+    expect(line("drive_change", "destructive", { driveChange: {} })).toBe("Archive a file");
+    // The classic engine's outputs keep their line.
+    expect(line("blog_draft", "medical")).toBe("@ads staged medical-sensitive output for review");
   });
 });
 
@@ -534,12 +552,12 @@ describePg("own chats on the server", () => {
     // An agent's card: its person and the admins. A new agent: the admins alone.
     const adsCard = await card(adsAgentId, adsTag, adsThread);
     const newAgent = await card(tethrAgentId, "@tethr", companyId, { kind: "team_agent", sensitivity: "org" });
-    const cardBell = `${adsTag} staged`;
-    expect((await titles("alec")).some((t) => t.startsWith(cardBell))).toBe(true);
-    expect((await titles("mark")).some((t) => t.startsWith(cardBell))).toBe(true);
+    const cardBell = "Run an action through a connection";
+    expect(await titles("alec")).toContain(cardBell);
+    expect(await titles("mark")).toContain(cardBell);
     expect(await titles("bea")).toEqual([]);
-    expect((await titles("alec")).some((t) => t.startsWith("@tethr staged"))).toBe(false);
-    expect((await titles("noor")).some((t) => t.startsWith("@tethr staged"))).toBe(true);
+    expect(await titles("alec")).not.toContain("Add an agent to the team");
+    expect(await titles("noor")).toContain("Add an agent to the team");
 
     // A question from Alec's agent: Alec and the admins.
     const question = await askQuestion(companyId, { question: "Use the spring list?", detail: null, options: null, threadId: adsThread, runId: null, agentTag: adsTag });
