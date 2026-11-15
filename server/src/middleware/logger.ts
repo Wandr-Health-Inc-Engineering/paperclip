@@ -5,7 +5,7 @@ import { pinoHttp } from "pino-http";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
 import { shouldSilenceHttpSuccessLog } from "./http-log-policy.js";
-import { REQUEST_LOG_REDACTION } from "../tethr/log-safety.js";
+import { REQUEST_LOG_REDACTION, requestErrorMessage } from "../tethr/log-safety.js";
 
 function resolveServerLogDir(): string {
   const envOverride = process.env.PAPERCLIP_LOG_DIR?.trim();
@@ -62,7 +62,7 @@ export const httpLogger = pinoHttp({
   customErrorMessage(req, res, err) {
     const ctx = (res as any).__errorContext;
     const errMsg = ctx?.error?.message || err?.message || (res as any).err?.message || "unknown error";
-    return `${req.method} ${req.url} ${res.statusCode} — ${errMsg}`;
+    return requestErrorMessage(req.method, req.url, res.statusCode, errMsg);
   },
   customProps(req, res) {
     if (res.statusCode >= 400) {

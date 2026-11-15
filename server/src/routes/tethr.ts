@@ -1251,6 +1251,7 @@ export function tethrRoutes(db: Db) {
       defaultMode: cfg.defaultMode,
       internalAddresses: cfg.internalAddresses,
       shell: cfg.shell,
+      alertsToSlack: cfg.alertsToSlack === true,
       assistant: cfg.assistant,
       team: cfg.team,
       workspace: workspaceDir(),

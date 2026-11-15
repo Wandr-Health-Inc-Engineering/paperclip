@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
 import { writeAtomic } from "../atomic.js";
 import { loginsRoot } from "./logins.js";
 import type { TethrModelJob } from "@paperclipai/shared";
@@ -146,9 +147,14 @@ export const SECRET_READ_DENY = [
   "~/.hermes/**/.env",
 ].map((p) => `Read(${p})`);
 
-/** The logins folder as it is on this instance (it can live outside the home folder), for the same deny list. */
-function loginsFolderDeny(): string {
-  return `Read(/${path.resolve(loginsRoot())}/**)`;
+/**
+ * The same rules for the instance folder and the logins folder as they are on
+ * this computer: either can live outside the home folder (the container keeps the
+ * instance under /paperclip), where the "~/.paperclip" rules above don't reach.
+ */
+export function instanceSecretDeny(): string[] {
+  const root = path.resolve(resolvePaperclipInstanceRoot());
+  return [`Read(/${root}/**/.env)`, `Read(/${root}/**/secrets/**)`, `Read(/${path.resolve(loginsRoot())}/**)`];
 }
 
 export function buildSettings(opts: { nodePath: string; hookScript: string; deny: string[]; claudeMdExcludes?: string[] }) {
@@ -156,7 +162,7 @@ export function buildSettings(opts: { nodePath: string; hookScript: string; deny
   return {
     autoMemoryEnabled: false,
     ...(opts.claudeMdExcludes?.length ? { claudeMdExcludes: opts.claudeMdExcludes } : {}),
-    permissions: { deny: [...new Set([...opts.deny, ...SECRET_READ_DENY, loginsFolderDeny()])] },
+    permissions: { deny: [...new Set([...opts.deny, ...SECRET_READ_DENY, ...instanceSecretDeny()])] },
     hooks: {
       PreToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: cmd("pre"), timeout: 30 }] }],
       PostToolUse: [{ matcher: ".*", hooks: [{ type: "command", command: cmd("post"), timeout: 30 }] }],

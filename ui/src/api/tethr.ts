@@ -851,6 +851,8 @@ export interface TethrIntegrations {
   defaultMode: TethrConnectorMode;
   internalAddresses: string[];
   shell: "off" | "ask";
+  /** Health alerts also post in tethr's Slack channel (an admin's switch on the Health card; off by default). */
+  alertsToSlack: boolean;
   assistant: { engine: "session" | "routing"; model: string; effort: TethrEffort; jobs: Partial<Record<TethrModelJob, TethrJobChoice>> };
   team: TethrTeamSettings;
   workspace: { dir: string; inDrive: boolean };
@@ -865,6 +867,7 @@ export interface TethrIntegrationsPatch {
   connectors?: Record<string, { mode?: TethrConnectorMode; scope?: string; autonomy?: TethrConnectorAutonomy }>;
   internalAddresses?: string[];
   shell?: "off" | "ask";
+  alertsToSlack?: boolean;
   /** `jobs`: one row per kind of work named; null puts a row back on "same as chat". */
   assistant?: { engine?: "session" | "routing"; model?: string; effort?: TethrEffort; jobs?: Partial<Record<TethrModelJob, TethrJobChoice | null>> };
   team?: Partial<Omit<TethrTeamSettings, "autonomy">> & {
@@ -1754,6 +1757,8 @@ export const tethrApi = {
   updateBrainSettings: (c: string, patch: TethrBrainSettingsPatch) => api.put<{ settings: unknown }>(`/tethr/${c}/brains/settings`, patch),
   /** The limit card's buttons: run a message again (on the next brain, or on a lighter model). */
   retryTurn: (c: string, runId: string, lighterModel = false) => api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/chat-turns/${runId}/retry`, { lighterModel }),
+  /** Phase 32 "Try now": the brain's hold ends early and the message runs once more. */
+  tryTurnNow: (c: string, runId: string) => api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/chat-turns/${runId}/try-now`, {}),
   me: (c: string) => api.get<TethrMe>(`/tethr/${c}/me`),
   people: (c: string) =>
     api.get<{ people: TethrMember[]; positions: Array<{ key: string; title: string; focus: string }>; unplaced?: TethrUnplacedUser[] }>(`/tethr/${c}/people`),

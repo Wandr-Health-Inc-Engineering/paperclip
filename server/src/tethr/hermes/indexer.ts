@@ -62,6 +62,8 @@ export function indexable(row: Pick<RunRow, "companyId" | "invocationSource" | "
     row.status === "done" &&
     Boolean(row.resultText?.trim()) &&
     row.llmProvider !== "throttle" &&
+    // A turn a usage limit kept from running said only tethr's canned line.
+    row.llmProvider !== "hold" &&
     row.threadId !== stableThreadId("ideas", row.companyId)
   );
 }

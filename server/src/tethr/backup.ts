@@ -3,9 +3,12 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { Db } from "@paperclipai/db";
+import { companies } from "@paperclipai/db";
 import { TETHR_VERSION } from "@paperclipai/shared";
 import { loadConfig } from "../config.js";
 import { logger } from "../middleware/logger.js";
+import { readableRoots } from "./assistant/workspace.js";
 import { writeAtomic } from "./atomic.js";
 import { logFailure } from "./best-effort.js";
 import { builtinMemoryRoot } from "./hermes/memory-layer.js";
@@ -23,7 +26,9 @@ import { writeZip, type ZipEntry } from "./zip.js";
 // archive are copied there too, so a copy exists off this computer.
 //
 // The archive holds what the stores hold (chat settings, notes, memory): keep
-// the copy folder as private as the instance itself.
+// the copy folder as private as the instance itself. A copy folder every chat can
+// read (inside the shared 00 Tethr folder, or the chat's workspace) is refused.
+// Only companies that still exist are in the archive.
 
 export const ARCHIVE_PREFIX = "tethr-stores-";
 const ARCHIVE_SUFFIX = ".zip";
@@ -55,6 +60,8 @@ export interface BackupStatus {
 }
 
 let lastCopyError: string | null = null;
+/** The scheduled copy was failing the last time it ran: its alert went out once, and goes again only after a copy worked. */
+let copyFailing = false;
 
 /** Where archives go. Under tests never the real instance. */
 export function backupDir(): string {
@@ -97,6 +104,38 @@ function newest(dir: string, match: (name: string) => boolean): BackupFile | nul
   return first ? { file: first.file, at: first.at, sizeBytes: first.sizeBytes } : null;
 }
 
+/** A path as the file system has it (links followed), or as given when it isn't there. */
+function realish(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/** Is this folder somewhere a chat turn can read (the shared 00 Tethr folder, the chat's workspace)? */
+function chatsCanRead(dir: string): boolean {
+  const real = realish(dir);
+  return readableRoots().some((root) => {
+    const r = realish(root);
+    return real === r || real.startsWith(r + path.sep);
+  });
+}
+
+/**
+ * The companies that still exist (a deleted one's memory folder isn't backed up
+ * or mirrored). Null when the database can't say: then everything is backed up,
+ * since a backup that leaves something out is worse than one that keeps too much.
+ */
+export async function liveCompanyIds(db: Db): Promise<Set<string> | null> {
+  try {
+    return new Set((await db.select({ id: companies.id }).from(companies)).map((c) => c.id));
+  } catch (err) {
+    logFailure("reading which companies exist, for the backup")(err);
+    return null;
+  }
+}
+
 /** Every file under `dir`, as paths relative to it (hidden files and oversized ones left out). */
 async function filesUnder(dir: string, relative = ""): Promise<string[]> {
   let entries: fs.Dirent[];
@@ -115,7 +154,7 @@ async function filesUnder(dir: string, relative = ""): Promise<string[]> {
   return out;
 }
 
-async function archiveEntries(): Promise<ZipEntry[]> {
+async function archiveEntries(live: ReadonlySet<string> | null): Promise<ZipEntry[]> {
   const entries: ZipEntry[] = [];
   for (const store of instanceStores()) {
     const data = await fsp.readFile(storePath(store)).catch(() => null);
@@ -123,6 +162,7 @@ async function archiveEntries(): Promise<ZipEntry[]> {
   }
   const memoryRoot = builtinMemoryRoot();
   for (const rel of await filesUnder(memoryRoot)) {
+    if (live && !live.has(rel.split(path.sep)[0] ?? "")) continue;
     entries.push({ name: `memory/${rel.split(path.sep).join("/")}`, data: await fsp.readFile(path.join(memoryRoot, rel)) });
   }
   return entries;
@@ -173,6 +213,8 @@ async function copyOffMachine(dir: string, now: Date): Promise<string | null> {
   if (!copyDir) return null;
   // Never made here: a synced folder that isn't mounted would become a local folder of the same name.
   if (!fs.existsSync(copyDir) || !fs.statSync(copyDir).isDirectory()) return `The folder ${copyDir} isn't there.`;
+  // The archive holds every store and memory file: never where a chat could read it.
+  if (chatsCanRead(copyDir)) return `The folder ${copyDir} is inside tethr's shared folder, which every chat can read, so nothing is copied there. Pick a folder outside it.`;
   try {
     for (const match of [isArchive, isDatabaseBackup]) {
       const latest = newest(dir, match);
@@ -200,11 +242,14 @@ export function backupStatus(): BackupStatus {
   return { ...status, warning: warningOf(status) };
 }
 
-/** Write one archive now, prune old ones, and copy the newest off the machine when a folder is set. */
-export async function runBackup(now: Date = new Date()): Promise<BackupStatus> {
+/**
+ * Write one archive now, prune old ones, and copy the newest off the machine when
+ * a folder is set. With `db`, only the memory files of companies that still exist.
+ */
+export async function runBackup(now: Date = new Date(), opts: { db?: Db } = {}): Promise<BackupStatus> {
   const dir = backupDir();
   await fsp.mkdir(dir, { recursive: true });
-  const entries = await archiveEntries();
+  const entries = await archiveEntries(opts.db ? await liveCompanyIds(opts.db) : null);
   const file = path.join(dir, `${ARCHIVE_PREFIX}${fileStamp(now)}${ARCHIVE_SUFFIX}`);
   await writeAtomic(file, writeZip([manifestOf(entries, now), ...entries], now));
   await fsp.chmod(file, 0o600).catch(() => {});
@@ -214,27 +259,38 @@ export async function runBackup(now: Date = new Date()): Promise<BackupStatus> {
   return backupStatus();
 }
 
-/** Stores and memory files to the mirror again, in case an earlier write's mirror step failed. */
-async function refreshMirror(): Promise<void> {
+/** Stores and memory files (of the companies that still exist) to the mirror again, in case an earlier write's mirror step failed. */
+async function refreshMirror(live: ReadonlySet<string> | null): Promise<void> {
   for (const store of instanceStores()) await mirrorStoreNow(store);
-  await mirrorAllMemoryFiles(builtinMemoryRoot());
+  await mirrorAllMemoryFiles(builtinMemoryRoot(), (id) => !live || live.has(id));
 }
 
-/** One scheduled backup: the mirror refreshed, one archive, the copy off the machine. A failure is logged and handed to `onFailure`; it never throws. */
-export async function scheduledBackup(onFailure: () => void = () => {}): Promise<void> {
+/** What a scheduled backup tells its caller about: the backup didn't run, or its copy off the computer failed. */
+export type BackupFailure = "backup" | "copy";
+
+/**
+ * One scheduled backup: the mirror refreshed, one archive, the copy off the
+ * machine. A backup that fails is logged and handed to `onFailure("backup")`; a
+ * copy that fails is handed to `onFailure("copy")` once, and again only after a
+ * copy has worked. It never throws.
+ */
+export async function scheduledBackup(db: Db, onFailure: (what: BackupFailure) => void = () => {}): Promise<void> {
   try {
-    await refreshMirror();
-    await runBackup();
+    const live = await liveCompanyIds(db);
+    await refreshMirror(live);
+    const status = await runBackup(new Date(), { db });
+    if (status.copyError && !copyFailing) onFailure("copy");
+    copyFailing = !!status.copyError;
   } catch (err) {
     logFailure("the hourly tethr backup")(err);
-    onFailure();
+    onFailure("backup");
   }
 }
 
-/** Once an hour (never under tests). `onFailure` hears about a backup that didn't run (boot raises the alert). */
-export function startBackups(onFailure?: () => void): void {
+/** Once an hour (never under tests). `onFailure` hears about a backup that didn't run or a copy that failed (boot raises the alert). */
+export function startBackups(db: Db, onFailure?: (what: BackupFailure) => void): void {
   if (process.env.VITEST) return;
-  const run = () => void scheduledBackup(onFailure);
+  const run = () => void scheduledBackup(db, onFailure);
   setTimeout(run, 2 * MINUTE).unref();
   setInterval(run, HOUR).unref();
 }

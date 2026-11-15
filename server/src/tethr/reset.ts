@@ -9,6 +9,8 @@ import { companyService } from "../services/companies.js";
 import { editStore, storePath, type StoreRef } from "./store-file.js";
 import { loginsRoot } from "./assistant/logins.js";
 import { assistantHome, workspaceDir } from "./assistant/workspace.js";
+import { builtinMemoryRoot } from "./hermes/memory-layer.js";
+import { forgetMemoryFiles } from "./hermes/memory-mirror.js";
 import { mirrorDir } from "./mirror.js";
 
 // The fresh-start wipe (phase 20.0, Mark's call: "wipe it completely").
@@ -16,7 +18,9 @@ import { mirrorDir } from "./mirror.js";
 // memory row, via core's company remove), drops their entries from Tethr's
 // instance-dir JSON stores, moves the old files in the shared "00 Tethr" Drive
 // folder into "99 Archive" (moved, never deleted: the team keeps access), and
-// deletes the old chat sessions' Claude Code transcripts. A database backup is
+// deletes the old chat sessions' Claude Code transcripts and each wiped company's
+// built-in memory folder (its notes and learned skills) with its mirror rows, so
+// nothing of it is copied again. A database backup is
 // required first (core's POST /instance/database-backups). The endpoint is
 // inert unless TETHR_ALLOW_RESET=true.
 
@@ -209,13 +213,24 @@ export interface ResetResult {
   storesCleaned: string[];
   moved: string[];
   transcriptsDeleted: number;
+  /** Wiped companies whose built-in memory folder (and its mirror rows) went. */
+  memoryFoldersRemoved: number;
   errors: string[];
+}
+
+/** A wiped company's built-in memory folder and its rows in the mirror: gone, so the hourly mirror and backup never copy it again. */
+async function removeMemoryOf(companyId: string): Promise<boolean> {
+  const folder = path.join(builtinMemoryRoot(), companyId);
+  const had = fs.existsSync(folder);
+  await fsp.rm(folder, { recursive: true, force: true });
+  await forgetMemoryFiles(companyId);
+  return had;
 }
 
 /** Do it. Re-plans first, so it acts on what exists now. */
 export async function runReset(db: Db, prefixes: string[], now = new Date()): Promise<ResetResult> {
   const plan = await planReset(db, prefixes, now);
-  const result: ResetResult = { deletedCompanies: [], storesCleaned: [], moved: [], transcriptsDeleted: 0, errors: [] };
+  const result: ResetResult = { deletedCompanies: [], storesCleaned: [], moved: [], transcriptsDeleted: 0, memoryFoldersRemoved: 0, errors: [] };
   const svc = companyService(db);
   for (const c of plan.companies) {
     try {
@@ -230,6 +245,13 @@ export async function runReset(db: Db, prefixes: string[], now = new Date()): Pr
     }
   }
   const ids = plan.companies.map((c) => c.id);
+  for (const id of ids) {
+    try {
+      if (await removeMemoryOf(id)) result.memoryFoldersRemoved += 1;
+    } catch (err) {
+      result.errors.push(`couldn't remove a wiped company's memory files: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   for (const store of instanceStores().filter((s) => plan.stores.includes(storePath(s)))) {
     const file = storePath(store);
     try {

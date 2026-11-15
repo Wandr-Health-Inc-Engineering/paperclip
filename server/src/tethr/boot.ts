@@ -41,7 +41,7 @@ export async function restoreAndMirrorStores(db: Db): Promise<{ restored: string
   const { companies } = await import("@paperclipai/db");
   const companyIds = new Set((await db.select({ id: companies.id }).from(companies)).map((c) => c.id));
   const memoryFilesRestored = await restoreMemoryFiles(builtinMemoryRoot(), (id) => companyIds.has(id));
-  await mirrorAllMemoryFiles(builtinMemoryRoot());
+  await mirrorAllMemoryFiles(builtinMemoryRoot(), (id) => companyIds.has(id));
   return { ...prepared, memoryFilesRestored };
 }
 
@@ -89,8 +89,8 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // database backups, and a copy off the machine when TETHR_BACKUP_COPY_DIR is set.
   // A backup that didn't run reaches people (health/alerts.ts: one Slack post and one bell an hour).
   const { startBackups } = await import("./backup.js");
-  const { backupFailedAlert, raiseAlert } = await import("./health/alerts.js");
-  startBackups(() => void raiseAlert(db, backupFailedAlert()));
+  const { backupCopyFailedAlert, backupFailedAlert, raiseAlert } = await import("./health/alerts.js");
+  startBackups(db, (what) => void raiseAlert(db, what === "copy" ? backupCopyFailedAlert() : backupFailedAlert()));
   // Start Slack Socket Mode if configured (SLACK_APP_TOKEN) — lets tag/DM reach
   // a local server with no public URL. No-op when the token is unset.
   const { startSlackSocketMode } = await import("./slack.js");
@@ -175,8 +175,8 @@ async function healInboxApprovedOutputs(db: Db): Promise<void> {
 
 async function reapOrphanedRouteRuns(db: Db): Promise<void> {
   try {
-    const { recoverTurnsAfterRestart } = await import("./assistant/restart.js");
-    await recoverTurnsAfterRestart(db);
+    const { processStartedAt, recoverTurnsAfterRestart } = await import("./assistant/restart.js");
+    await recoverTurnsAfterRestart(db, { startedBefore: processStartedAt() });
   } catch {
     // best-effort cleanup — a failure here must not block startup
   }

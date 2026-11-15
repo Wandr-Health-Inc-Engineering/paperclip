@@ -43,6 +43,7 @@ export function limitBody(limit: TethrRunLimit, now: Date = new Date()): string 
   if (!stillOut(limit.until, now)) return `It reached ${limitWhat(limit)}. That has reset now, so this can run again.`;
   if (limit.personal) return `It starts over ${back}. An admin can raise your share in Integrations.`;
   if (limit.kind === "model") return `It reached ${limitWhat(limit)}, until ${back}. Other models still run on it.`;
+  if (limit.runsWhenFree) return `It reached ${limitWhat(limit)}. This runs by itself when it has room again, ${sameDayWords(limit.until, now)}${back}.`;
   return `It reached ${limitWhat(limit)}. It has room again ${sameDayWords(limit.until, now)}${back}. Nothing was lost: your message is kept.`;
 }
 
@@ -51,23 +52,30 @@ function sameDayWords(until: string, now: Date): string {
   return sameDay(new Date(until), now) ? "at " : "on ";
 }
 
-export type LimitButton = { key: "switch" | "lighter" | "again"; label: string };
+export type LimitButton = { key: "switch" | "lighter" | "now" | "again"; label: string };
 
 /**
  * The buttons a limit card offers the person looking: switch to another brain,
  * use a lighter model (only one model ran out, and the chat isn't an agent's),
- * or run it again once the limit has reset. None when the message isn't theirs
- * to run again.
+ * try now (the limit may have reset early, or the hold may be wrong: the hold
+ * ends and the message runs once more), or run it again once the limit has
+ * reset. None when the message isn't theirs to run again. A person's own share
+ * of the company key has no "try now": it starts over with the month.
  */
 export function limitButtons(limit: TethrRunLimit, opts: { mayRetry: boolean; agentChat: boolean; now?: Date }): LimitButton[] {
-  if (!opts.mayRetry) return [];
+  // A follow-up tethr started runs again by itself: nothing for a person to press.
+  if (!opts.mayRetry || limit.runsWhenFree) return [];
   const now = opts.now ?? new Date();
   if (!stillOut(limit.until, now)) return [{ key: "again", label: "Run it again" }];
   const buttons: LimitButton[] = [];
   if (limit.switchTo) buttons.push({ key: "switch", label: `Switch to ${limit.switchTo}` });
   if (limit.kind === "model" && limit.lighterModel && !opts.agentChat) buttons.push({ key: "lighter", label: `Use ${tethrModelLabel(limit.lighterModel)}` });
+  if (!limit.personal) buttons.push({ key: "now", label: "Try now" });
   return buttons;
 }
+
+/** Under a stopped message that was sent again (from its card, here or elsewhere). */
+export const SENT_AGAIN_LINE = "Sent again. It runs as a new message below.";
 
 /** May the person looking run a stopped message again? Its sender, or an admin (a message with no sender on record: anyone on the team). */
 export function mayRetry(me: TethrMe | null | undefined, meta: Pick<TethrRunMeta, "from"> | null | undefined): boolean {

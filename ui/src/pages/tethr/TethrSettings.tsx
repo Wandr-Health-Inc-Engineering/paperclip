@@ -140,7 +140,16 @@ export function TethrSettings() {
       ) : null}
       {/* Phase 32: outside the fieldset, because a member links, checks and unlinks their own Claude login here. */}
       <AccountsCard companyId={selectedCompanyId} />
-      <HealthCard />
+      <HealthCard
+        slackAlerts={{
+          on: integrations.alertsToSlack,
+          locked,
+          onChange: (on) => {
+            queryClient.setQueryData<TethrIntegrations>(tethrKeys.integrations(selectedCompanyId), (prev) => (prev ? { ...prev, alertsToSlack: on } : prev));
+            update.mutate({ alertsToSlack: on });
+          },
+        }}
+      />
       {/* Phase 33: whose each connection is, and lending your own to an agent. A member lends their own, so it sits outside the fieldset too. */}
       <ConnectionsCard companyId={selectedCompanyId} integrations={integrations} />
       {/* A disabled fieldset switches off every control inside it; the server refuses the change anyway. */}

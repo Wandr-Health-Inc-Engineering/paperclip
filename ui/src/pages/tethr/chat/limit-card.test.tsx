@@ -9,11 +9,12 @@ import type { TethrMe } from "@/api/tethr";
 
 vi.mock("../../../lib/router", () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => vi.fn() }));
 const retryTurn = vi.fn(async () => ({ routeRunId: "r2", threadId: "t1" }));
+const tryTurnNow = vi.fn(async () => ({ routeRunId: "r3", threadId: "t1" }));
 const checkLogin = vi.fn(async () => ({ login: { id: "a1", status: { checkedAt: "", signedIn: true, email: "alec@example.test", organization: null, plan: null, error: null } }, command: "" }));
 let who: TethrMe;
 vi.mock("@/api/tethr", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/tethr")>();
-  return { ...actual, tethrApi: { ...actual.tethrApi, retryTurn, checkLogin, me: async () => who } };
+  return { ...actual, tethrApi: { ...actual.tethrApi, retryTurn, tryTurnNow, checkLogin, me: async () => who } };
 });
 
 const { LimitCard, SignInCard, SwitchedLine } = await import("./limit-card");
@@ -38,6 +39,7 @@ describe("the limit and sign-in cards", () => {
   beforeEach(() => {
     who = person();
     retryTurn.mockClear();
+    tryTurnNow.mockClear();
     checkLogin.mockClear();
   });
   afterEach(() => {
@@ -95,6 +97,21 @@ describe("the limit and sign-in cards", () => {
     host.remove();
     await render(<LimitCard limit={limit()} meta={meta()} {...base} newest={false} />);
     expect(host.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  it("tries now once: the buttons go away after a tap, and a message already sent again shows none", async () => {
+    await render(<LimitCard limit={limit()} meta={meta()} {...base} />);
+    await act(async () => button("Try now")!.click());
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(tryTurnNow).toHaveBeenCalledWith("c1", "r1");
+    expect(host.querySelectorAll("button")).toHaveLength(0);
+    expect(host.textContent).toContain("Sent again. It runs as a new message below.");
+    act(() => root?.unmount());
+    host.remove();
+    // Sent again earlier (here or on another device): the card is a record.
+    await render(<LimitCard limit={limit()} meta={{ ...meta(), sentAgain: new Date().toISOString() }} {...base} />);
+    expect(host.querySelectorAll("button")).toHaveLength(0);
+    expect(host.textContent).toContain("Sent again.");
   });
 
   it("names the login and its command when a sign-in expired, and checks it", async () => {

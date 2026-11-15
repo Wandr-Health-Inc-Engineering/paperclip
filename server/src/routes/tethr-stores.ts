@@ -3,8 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
 import { logActivity } from "../services/activity-log.js";
-import { resendCutOffTurn } from "../tethr/assistant/restart.js";
-import { getAssistantRunner } from "../tethr/assistant/runner.js";
+import { RetryError, sendAgain } from "../tethr/assistant/retry.js";
 import { backupStatus, runBackup } from "../tethr/backup.js";
 import { logFailure } from "../tethr/best-effort.js";
 import { instanceStores } from "../tethr/reset.js";
@@ -50,7 +49,7 @@ export function tethrStoresRoutes(db: Db): Router {
 
   router.post("/tethr/admin/backup", async (req, res) => {
     if (!requireAdmin(req, res)) return;
-    res.json(await runBackup());
+    res.json(await runBackup(new Date(), { db }));
   });
 
   router.get("/tethr/:companyId/stores/lost", (req, res) => {
@@ -88,8 +87,8 @@ export function tethrStoresRoutes(db: Db): Router {
   });
 
   // A message a restart cut off, sent again: the same words and files, as a new
-  // turn in the same chat. Once only, by the person who sent it or an admin; an
-  // agent's key can't use it.
+  // turn in the same chat, as the person who sent it. Once only, by the person who
+  // sent it or an admin, in a chat they may write in; an agent's key can't use it.
   router.post("/tethr/:companyId/chat-turns/:runId/resend", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -99,19 +98,22 @@ export function tethrStoresRoutes(db: Db): Router {
     const [run] = UUID_RE.test(runId)
       ? await db.select({ fromMemberId: tethrRouteRuns.requestedByMemberId, threadId: tethrRouteRuns.threadId }).from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)))
       : [];
-    if (run && !canRunAgain(caller, run)) {
+    if (!run) {
+      res.status(409).json({ error: "Only a message a restart cut off can be sent again, and only once." });
+      return;
+    }
+    if (!canRunAgain(caller, run)) {
       refuse(res, "Only the person who sent this message, or an admin, can send it again.");
       return;
     }
     // Phase 33: only in a chat this person may write in.
-    if (run && !(await chatGuards(db).requireChat(res, companyId, caller, run.threadId ?? runId, "write"))) return;
-    const runner = getAssistantRunner(db);
-    const sent = run ? await resendCutOffTurn(db, (input) => runner.send(input), { companyId, runId, userId: getActorInfo(req).actorId }) : null;
-    if (!sent) {
-      res.status(409).json({ error: "Only a message a restart cut off can be sent again, and only once." });
-      return;
+    if (!(await chatGuards(db).requireChat(res, companyId, caller, run.threadId ?? runId, "write"))) return;
+    try {
+      res.status(202).json(await sendAgain(db, { companyId, runId, caller, how: "cut_off" }));
+    } catch (err) {
+      if (!(err instanceof RetryError)) throw err;
+      res.status(err.status).json({ error: err.message });
     }
-    res.status(202).json(sent);
   });
 
   return router;

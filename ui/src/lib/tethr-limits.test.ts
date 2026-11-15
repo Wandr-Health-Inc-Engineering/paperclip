@@ -70,15 +70,28 @@ describe("the limit card's words", () => {
   it("offers only the buttons the person may use", () => {
     const opts = { mayRetry: true, agentChat: false, now: NOW };
     // Nothing else to run on: no button, the card just says when it's back.
-    expect(limitButtons(limit(), opts)).toEqual([]);
-    expect(limitButtons(limit({ switchTo: "Team" }), opts)).toEqual([{ key: "switch", label: "Switch to Team" }]);
+    expect(limitButtons(limit(), opts)).toEqual([{ key: "now", label: "Try now" }]);
+    expect(limitButtons(limit({ switchTo: "Team" }), opts)).toEqual([
+      { key: "switch", label: "Switch to Team" },
+      { key: "now", label: "Try now" },
+    ]);
     // Only one model ran out: a lighter one is offered, except in an agent's chat (its model is the agent's setting).
     const opus = limit({ kind: "model", model: "opus", lighterModel: "sonnet", switchTo: "Team" });
     expect(limitButtons(opus, opts)).toEqual([
       { key: "switch", label: "Switch to Team" },
       { key: "lighter", label: "Use Sonnet" },
+      { key: "now", label: "Try now" },
     ]);
-    expect(limitButtons(opus, { ...opts, agentChat: true })).toEqual([{ key: "switch", label: "Switch to Team" }]);
+    expect(limitButtons(opus, { ...opts, agentChat: true })).toEqual([
+      { key: "switch", label: "Switch to Team" },
+      { key: "now", label: "Try now" },
+    ]);
+    // A follow-up tethr started runs by itself once there is room: no buttons, and the card says so.
+    const followUp = limit({ runsWhenFree: true });
+    expect(limitButtons(followUp, opts)).toEqual([]);
+    expect(limitBody(followUp, NOW)).toBe("It reached its session limit. This runs by itself when it has room again, at 3:45 pm.");
+    // A person's own share of the company key starts over with the month: nothing to try now.
+    expect(limitButtons(limit({ kind: "key_budget", personal: true }), opts)).toEqual([]);
     // The limit reset: it can simply run again.
     expect(limitButtons(limit({ until: today(9, 0), switchTo: "Team" }), opts)).toEqual([{ key: "again", label: "Run it again" }]);
     // Someone else's message: no buttons.

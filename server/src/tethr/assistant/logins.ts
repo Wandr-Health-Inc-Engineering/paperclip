@@ -111,6 +111,10 @@ interface LoginsState {
   settings?: Partial<BrainSettings>;
   /** The company key's month and the marks (80, 100) the admins were already told about. */
   keyAlerts?: { month: string; sent: number[] };
+  /** When brains were first set up here (a key, a login, this Mac's login named): never cleared, so this Mac's login stays its owner's. */
+  setUpAt?: string;
+  /** The month (in the setup time zone) the limit watch last saw: a new one frees the company key's monthly limit. */
+  monthSeen?: string;
 }
 
 export const loginsStore = companyStore<LoginsState>("TETHR_LOGINS_FILE", "tethr-logins.json");
@@ -198,7 +202,7 @@ export async function addLogin(companyId: string, input: { label: unknown; membe
   await fsp.chmod(configDir, 0o700);
   await linkSkills(configDir);
   const saved: SavedLogin = { id, label, configDir, memberId: input.memberId, createdAt: new Date().toISOString() };
-  await loginsStore.update(companyId, (s) => ({ ...s, logins: [...(s.logins ?? []), saved] }));
+  await loginsStore.update(companyId, (s) => ({ ...s, logins: [...(s.logins ?? []), saved], setUpAt: s.setUpAt ?? saved.createdAt }));
   const login: Login = { ...saved, status: null };
   return { login, command: signInCommand(login) };
 }
@@ -220,7 +224,7 @@ export async function updateLogin(companyId: string, id: string, patch: { label?
   const label = patch.label === undefined ? undefined : cleanLabel(patch.label);
   await loginsStore.update(companyId, (s) => {
     const change = { ...(label !== undefined ? { label } : {}), ...(patch.memberId !== undefined ? { memberId: patch.memberId } : {}) };
-    if (id === MAC_LOGIN_ID) return { ...s, mac: { ...(s.mac ?? {}), ...change } };
+    if (id === MAC_LOGIN_ID) return { ...s, mac: { ...(s.mac ?? {}), ...change }, ...(patch.memberId ? { setUpAt: s.setUpAt ?? new Date().toISOString() } : {}) };
     return { ...s, logins: (s.logins ?? []).map((l) => (l.id === id ? { ...l, ...change } : l)) };
   });
   return getLogin(companyId, id)!;
@@ -242,6 +246,16 @@ export async function removeLogin(companyId: string, id: string): Promise<{ remo
     settings: { ...(s.settings ?? {}), runsOn: Object.fromEntries(Object.entries(s.settings?.runsOn ?? {}).filter(([, brain]) => brainKey(brain) !== key)) },
   }));
   return { removed: login, signOut: signOutCommand(login), folder: login.configDir };
+}
+
+/** Were brains ever set up here? Then this Mac's login is its owner's alone, whatever is linked or removed later. */
+export function brainsWereSetUp(companyId: string): boolean {
+  return !!loginsStore.get(companyId).setUpAt;
+}
+
+/** Remember that brains were set up (the first time a turn finds the company key, say). */
+export async function markBrainsSetUp(companyId: string, now: Date = new Date()): Promise<void> {
+  await loginsStore.update(companyId, (s) => (s.setUpAt ? s : { ...s, setUpAt: now.toISOString() }));
 }
 
 // ---- who may touch a login ---------------------------------------------------------

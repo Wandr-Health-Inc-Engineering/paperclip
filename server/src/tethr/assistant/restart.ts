@@ -1,10 +1,9 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns, tethrTurnSlackTargets } from "@paperclipai/db";
-import { isTethrPersonTurn, TETHR_CARD_ANSWER_SOURCE } from "@paperclipai/shared";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import { logger } from "../../middleware/logger.js";
 import { logFailure } from "../best-effort.js";
-import { personTurnSql } from "../person-turns.js";
 import { selfApiUrl } from "../self-url.js";
 import { MINUTE, SECOND } from "../time.js";
 import type { SlackReplyTarget } from "./gate.js";
@@ -87,13 +86,24 @@ async function markFailed(db: Db, ids: string[], error: string): Promise<void> {
     .where(and(inArray(tethrRouteRuns.id, ids), inArray(tethrRouteRuns.status, OPEN_STATUSES)));
 }
 
+/** When this server process started: a run opened since then belongs to it, never to the restart. */
+export function processStartedAt(): Date {
+  return new Date(Date.now() - process.uptime() * 1000);
+}
+
 /**
- * Sort out the runs a restart left open. Returns the people's messages to put
- * back in their queues (the caller hands them to the runner once the server
- * listens). `tellSlack` posts the cut-off line; it never throws.
+ * Sort out the runs a restart left open: with `startedBefore`, only the ones
+ * opened before it (boot passes when this process started, so a turn a person
+ * sends while boot is still going is never taken for one the restart cut off). Returns the people's
+ * messages to put back in their queues (the caller hands them to the runner once
+ * the server listens). `tellSlack` posts the cut-off line; it never throws.
  */
-export async function recoverOpenRuns(db: Db, tellSlack: (target: SlackReplyTarget, text: string) => Promise<unknown>): Promise<RestartRecovery> {
-  const open = await db.select().from(tethrRouteRuns).where(inArray(tethrRouteRuns.status, OPEN_STATUSES)).orderBy(asc(tethrRouteRuns.createdAt), asc(tethrRouteRuns.id));
+export async function recoverOpenRuns(db: Db, tellSlack: (target: SlackReplyTarget, text: string) => Promise<unknown>, startedBefore?: Date): Promise<RestartRecovery> {
+  const open = await db
+    .select()
+    .from(tethrRouteRuns)
+    .where(and(inArray(tethrRouteRuns.status, OPEN_STATUSES), ...(startedBefore ? [lt(tethrRouteRuns.createdAt, startedBefore)] : [])))
+    .orderBy(asc(tethrRouteRuns.createdAt), asc(tethrRouteRuns.id));
   const targets = await slackTargetsOf(
     db,
     open.map((r) => r.id),
@@ -139,12 +149,13 @@ async function serverListening(): Promise<void> {
 }
 
 /**
- * Boot: close what a restart cut off and run what was still waiting. A test
- * passes `waitForServer: false` (its runner has a fake Claude and no hooks).
+ * Boot: close what a restart cut off and run what was still waiting (runs opened
+ * before `startedBefore`; boot passes processStartedAt()). A test passes
+ * `waitForServer: false` (its runner has a fake Claude and no hooks).
  */
-export async function recoverTurnsAfterRestart(db: Db, opts: { waitForServer?: boolean } = {}): Promise<RestartRecovery> {
+export async function recoverTurnsAfterRestart(db: Db, opts: { waitForServer?: boolean; startedBefore?: Date } = {}): Promise<RestartRecovery> {
   const { postToSlackTarget } = await import("../slack-chat.js");
-  const recovery = await recoverOpenRuns(db, postToSlackTarget);
+  const recovery = await recoverOpenRuns(db, postToSlackTarget, opts.startedBefore);
   if (recovery.resumed.length || recovery.cutOff.length || recovery.failed.length) {
     logger.info(
       { resumed: recovery.resumed.length, cutOff: recovery.cutOff.length, failed: recovery.failed.length, slackTold: recovery.slackTold },
@@ -162,37 +173,4 @@ export async function recoverTurnsAfterRestart(db: Db, opts: { waitForServer?: b
     else void resume(true).catch(logFailure("running the messages that waited through a restart"));
   }
   return recovery;
-}
-
-/**
- * "Send again" on a cut-off message: the same words (and attached files) go to
- * the same chat as a new turn. Null when the run isn't a cut-off message of this
- * company, or was already sent again. The claim is one update, so two taps can't
- * both send.
- */
-export async function resendCutOffTurn(
-  db: Db,
-  send: (input: { companyId: string; threadId: string; text: string; kind: "user" | "card"; requestedByUserId: string | null }) => Promise<{ routeRunId: string; threadId: string }>,
-  input: { companyId: string; runId: string; userId: string | null },
-): Promise<{ routeRunId: string; threadId: string } | null> {
-  const cutOffMessage = and(
-    eq(tethrRouteRuns.id, input.runId),
-    eq(tethrRouteRuns.companyId, input.companyId),
-    eq(tethrRouteRuns.invocationSource, "chat"),
-    personTurnSql(),
-    eq(tethrRouteRuns.status, "failed"),
-  );
-  const [claimed] = await db
-    .update(tethrRouteRuns)
-    .set({ error: TURN_RESENT_ERROR, updatedAt: new Date() })
-    .where(and(cutOffMessage, eq(tethrRouteRuns.error, TURN_CUT_OFF_ERROR)))
-    .returning();
-  if (!claimed) return null;
-  try {
-    return await send({ companyId: input.companyId, threadId: claimed.threadId ?? claimed.id, text: claimed.requestText, kind: claimed.sourceKey === TETHR_CARD_ANSWER_SOURCE ? "card" : "user", requestedByUserId: input.userId });
-  } catch (err) {
-    // The new turn never started: the message can be sent again.
-    await db.update(tethrRouteRuns).set({ error: TURN_CUT_OFF_ERROR }).where(cutOffMessage);
-    throw err;
-  }
 }

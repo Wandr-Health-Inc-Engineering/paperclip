@@ -7,7 +7,8 @@
 // - a body or a query is kept as its shape: field names, what kind of value
 //   each holds and how long, never the values. A field named like a secret
 //   isn't described at all;
-// - a failed database query keeps its statement and drops the values it ran with.
+// - a failed database query keeps its statement and drops the values it ran with,
+//   in the error fields and in the request log's own one-line message.
 // The address a request was sent to is still logged with its query string: tethr
 // puts nothing secret in an address.
 //
@@ -72,6 +73,11 @@ export function withoutQueryValues(text: string): string {
   const from = start + QUERY_VALUES.length;
   const frames = text.indexOf("\n    at ", from);
   return `${text.slice(0, from)}${REDACTED}${frames < 0 ? "" : text.slice(frames)}`;
+}
+
+/** The request log's one-line message for a failed request: never a failed query's values. */
+export function requestErrorMessage(method: string | undefined, url: string | undefined, status: number, errorText: string): string {
+  return `${method} ${url} ${status} — ${withoutQueryValues(errorText)}`;
 }
 
 function censor(value: unknown, path: string[]): unknown {

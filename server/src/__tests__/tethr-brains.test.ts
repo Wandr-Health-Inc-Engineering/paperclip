@@ -16,6 +16,7 @@ import {
   HOLD_PROVIDER,
   keyMonth,
   liftHolds,
+  KEY_NOT_FOR_PEOPLE_MESSAGE,
   NO_BRAIN_MESSAGE,
   personalConnectors,
   personBrains,
@@ -26,7 +27,7 @@ import {
   type BrainTurn,
   type BrainWorld,
 } from "../tethr/assistant/brains.ts";
-import { blankedSecrets, isSecretName } from "../tethr/assistant/child-env.ts";
+import { blankedSecrets, childMayKeep, isSecretName } from "../tethr/assistant/child-env.ts";
 import {
   activeHolds,
   clearHolds,
@@ -283,8 +284,10 @@ describe("which brain a turn runs on: the rules", () => {
     expect(resolveBrain(work("scheduled"), w)).toMatchObject({ ok: true, brain: { kind: "login", loginId: "t1" } });
     // A kind with no setting stays on this Mac's login.
     expect(resolveBrain(work("quick"), w)).toMatchObject({ ok: true, brain: MAC_BRAIN });
-    // A person writing in an agent's chat is the agent's work.
-    expect(resolveBrain({ ...work("agents", { tag: "@scout", connectors: [] }), personTurn: true, senderMemberId: "bea" }, w)).toMatchObject({ ok: true, brain: KEY_BRAIN });
+    // A person writing in an agent's chat is the agent's work: on the key only where people's messages may use it.
+    const person = { ...work("agents", { tag: "@scout", connectors: [] }), personTurn: true, senderMemberId: "bea" };
+    expect(resolveBrain(person, w)).toEqual({ ok: false, reason: "none", message: KEY_NOT_FOR_PEOPLE_MESSAGE });
+    expect(resolveBrain(person, { ...w, settings: { ...settings, keyForChats: true } })).toMatchObject({ ok: true, brain: KEY_BRAIN });
     // Its brain is out: held, not moved.
     expect(resolveBrain(work("scheduled"), { ...w, holdOf: (b) => (brainKey(b) === "login:t1" ? hold(b) : null) })).toMatchObject({ ok: false, reason: "held", brain: { kind: "login", loginId: "t1" } });
     // The key was removed, or the login forgotten: back to this Mac's login.
@@ -431,7 +434,7 @@ describe("logins: a folder each, one command to sign in, never a password", () =
     process.env.TETHR_COMPANY_API_KEY = "sk-company";
     // This Mac's login: its own sign-in, the classic engine's key blanked.
     expect(turnEnv(COMPANY, MAC_BRAIN, server)).toEqual({ ANTHROPIC_API_KEY: "", SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "" });
-    expect(turnEnv(COMPANY, MAC_BRAIN, { ...server, TETHR_ASSISTANT_BILLING: "api" })).toEqual({ SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "" });
+    expect(turnEnv(COMPANY, MAC_BRAIN, { ...server, TETHR_ASSISTANT_BILLING: "api" })).toEqual({ SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "", TETHR_ASSISTANT_BILLING: "" });
     // A login with a folder: that folder, and never the host's own token.
     expect(turnEnv(COMPANY, { kind: "login", loginId: login.id }, server)).toEqual({ ANTHROPIC_API_KEY: "", SLACK_BOT_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", TETHR_COMPANY_API_KEY: "", CLAUDE_CONFIG_DIR: login.configDir });
     // The company key: the key as the CLI's API key, under no other name.
@@ -665,7 +668,7 @@ describePg("brains on real turns", () => {
     const config = first.ctx!.config as Record<string, unknown>;
     const env = envOf(first.ctx!);
 
-    // The environment: what the turn itself sets, the old API key blanked, every server secret blanked, nothing else.
+    // The environment: what the turn itself sets, the old API key blanked, every server setting the CLI doesn't need blanked, nothing else.
     const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== ""));
     expect(Object.keys(set).sort()).toEqual(["MCP_CONNECTION_NONBLOCKING", "TETHR_HOOK_TOKEN", "TETHR_HOOK_URL"]);
     expect(set.MCP_CONNECTION_NONBLOCKING).toBe("false");
@@ -673,13 +676,14 @@ describePg("brains on real turns", () => {
     expect(env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
     for (const [name, value] of Object.entries(env)) {
       if (value !== "" || name === "ANTHROPIC_API_KEY") continue;
-      expect(isSecretName(name), name).toBe(true);
+      expect(childMayKeep(name), name).toBe(false);
       expect(process.env[name], name).toBeTruthy();
     }
     // A secret planted in the server's environment is empty in what the Claude process gets.
     const child = { ...process.env, ...env };
     for (const name of Object.keys(PLANTED)) expect(child[name], name).toBe("");
     expect(child.PATH).toBe(process.env.PATH);
+    expect(child.HOME).toBe(process.env.HOME);
 
     // The arguments and the rest of the run, as they were.
     const args = config.extraArgs as string[];
@@ -774,7 +778,8 @@ describePg("brains on real turns", () => {
 
   it("bills a turn on the company key for real, so the budgets tethr has bind", async () => {
     process.env.TETHR_COMPANY_API_KEY = COMPANY_KEY;
-    await settings({ runsOn: { scheduled: KEY_BRAIN, agents: KEY_BRAIN } });
+    // People's messages may use the key: the admin writes in an agent's chat whose work runs there.
+    await settings({ runsOn: { scheduled: KEY_BRAIN, agents: KEY_BRAIN }, keyForChats: true });
     const costsOf = async (agentId: string) => (await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.agentId, agentId)))).map((c) => [c.costCents, c.billingType]);
 
     // What Claude said the turn cost.
@@ -1074,7 +1079,10 @@ describePg("brains on real turns", () => {
     // Two tasks handed to an agent: neither runs, neither fails; both wait.
     const first = await team.assign(companyId, worker.tag, { title: "Check the numbers", brief: "Look at this week's numbers and say what moved." }, { userId: "mark" });
     const second = await team.assign(companyId, worker.tag, { title: "Check the pages", brief: "Look at the three landing pages and note what changed." }, { userId: "mark" });
-    await waitFor(async () => (await issueOf(first.issueId)).status === "blocked" && (await issueOf(second.issueId)).status === "blocked");
+    // The task is marked blocked first and joins the held list a moment later: wait for the list.
+    await waitFor(async () => (await team.get(companyId, worker.tag))!.heldIssues.length === 2);
+    expect((await issueOf(first.issueId)).status).toBe("blocked");
+    expect((await issueOf(second.issueId)).status).toBe("blocked");
     expect(calls).toHaveLength(0);
     expect((await team.get(companyId, worker.tag))!.heldIssues.sort()).toEqual([first.issueId, second.issueId].sort());
 
@@ -1121,7 +1129,9 @@ describePg("brains on real turns", () => {
     plan = (ctx) => (ctx.agent.id === worker.agentId ? { fail: SESSION_LIMIT } : {});
     const task = await teamService(db).assign(companyId, worker.tag, { title: "Check the inbox", brief: "Look at the inbox folder and list what is new." }, { userId: "mark" });
     const issueOf = async () => (await db.select().from(issues).where(eq(issues.id, task.issueId)))[0]!;
-    await waitFor(async () => (await issueOf()).status === "blocked");
+    // The task is marked blocked first and joins the held list a moment later: wait for the list.
+    await waitFor(async () => (await teamService(db).get(companyId, worker.tag))!.heldIssues.includes(task.issueId));
+    expect((await issueOf()).status).toBe("blocked");
     expect((await teamService(db).get(companyId, worker.tag))!.heldIssues).toEqual([task.issueId]);
     const [run] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, worker.threadId), eq(tethrRouteRuns.status, "failed")));
     expect((run!.runMeta as TethrRunMeta).limit).toMatchObject({ kind: "session", brain: "This Mac's login" });

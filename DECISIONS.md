@@ -833,6 +833,58 @@ Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29
   whose own cap is below the connection's lowers the connection's budget to it (a lowering, in the feed).
   The route should write the budget only when the cap changed (routes/tethr-team.ts, another builder's file).
 
+## Security audit fixes, 2026-11-13 (brains, stores and health)
+
+Findings B1 to B8, L1, L2 and Q4 to Q6, Q10 of the review of the team build. Tests:
+`tethr-security-brains.test.ts`, with additions to `tethr-stores`, `tethr-health` and `tethr-brains`. No migration.
+
+- **S.1 A limit is something the CLI says.** `turnEnded` reads limit and sign-in wording only from the CLI's own
+  words (`events.ts cliWords`: an error result's text, a result's text when the model wrote nothing, the adapter's
+  error line unless it quotes the model's answer, a crash) and the stream's refused limit event. The model's answer
+  is never read for it, whatever it quotes. (B1)
+- **S.2 A hold is capped at eight days; a reset time in the past or past 35 days out is not believed.** Eight days
+  covers a week's limit and a day; after that one turn finds out. The cap also bounds anything a misread time could
+  do. (B1)
+- **S.3 "Set up" is sticky (B3).** The rule chosen: brains count as set up from the first key, added login or named
+  Mac login, and that is remembered in the logins store (`setUpAt`) and never cleared. Before it, 32.2 holds (every
+  chat on this Mac's login, a single-user install unchanged); after it, this Mac's login is its owner's (the first
+  admin's unless named), whatever is unlinked or removed later. Considered and not taken: "in signed-in mode the
+  Mac login is always the first admin's", which would break 32.2 for a signed-in install before setup. While the
+  logins store is lost a person's message is refused (a plain sentence, no sign-in card), like the other fail-safe
+  stores; company work keeps running.
+- **S.4 A person's message on the company key follows the chat rules in every chat (B4).** In an agent's chat whose
+  work runs on the key it is refused unless chats may use the key, and it counts toward the sender's share
+  (`keySpendUsd` by member, any job). An admin is no exception: allowing chats on the key is the one switch.
+- **S.5 The Claude process environment is blank-by-default (B5).** Core's adapter merges the server's whole
+  environment under the turn's values, so an allowlist can't be passed; every server setting not on a known-safe
+  list is passed as an empty value (`childMayKeep`). A cloud provider's settings now need `TETHR_CHILD_ENV_KEEP`.
+- **S.6 One rule for sending a message again (B2, Q6, L1).** Send again, the limit card's retry and Try now go
+  through `retry.ts sendAgain`: as the row's sender, the sender or an admin, in a chat they may write in, claimed
+  once (`run_meta.sentAgain` or the cut-off error). Try now clears that brain's stored hold; a person's own share of
+  the key has no Try now (it starts over with the month). Check on a login that answers signed in clears its holds.
+  "Newest turn" stays a UI rule, as for the other card buttons.
+- **S.7 A held follow-up is sent again, not dropped (Q4).** A turn tethr started in a chat that met a hold (not a
+  task's turn: its task waits on its own; not scheduled work: it is skipped) is marked `runsWhenFree` and sent again
+  once when its brain has room, unless a person wrote in that chat since. Chosen over only changing the words: an
+  approved action should happen. A re-sent follow-up answers in the app; a Slack target it had is not kept.
+- **S.8 Held work survives what the process forgot (Q5).** `recordHold` leaves other expired holds for
+  `liftExpiredHolds`; the limit watch lifts once at boot and starts waiting work where no hold stands; the month it
+  last saw is in the logins store.
+- **S.9 Wipes and backups know which companies exist (B7).** A wipe removes the company's memory folder and mirror
+  rows; the mirror and the archive copy only existing companies, and back everything up when the database can't
+  say.
+- **S.10 Hardening (B8).** Secret deny rules are built from the real instance and logins folders too; a backup copy
+  folder a chat can read is refused; a key turn that stops or times out is billed from what streamed; boot recovers
+  only runs opened before the process started.
+- **S.11 Slack alerts are opt-in (L2, L3).** Health alerts ring the bell for the admins; posting them to Slack waits
+  for an admin's switch on the Health card (`alertsToSlack` in Integrations; on if any company's admin turned it on,
+  read from the file so a database outage still posts). Server errors follow the same switch: before this build
+  they never left the bell.
+- **S.12 A failing copy alerts once per outage (Q10).** `backup_copy_failed` goes out when a scheduled copy fails
+  and again only after one has worked, on top of the hourly throttle.
+- **S.13 The request log's message line drops a failed query's values (B6).** One line in core's logger; the rule
+  is in `log-safety.ts requestErrorMessage`.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.
@@ -890,6 +942,7 @@ Every core file touched, with reason. Everything else Tethr lives in new files.
 | `ui/src/components/MarkdownBody.tsx` | 2026-11-11: `img` is always overridden; an image from another site renders as "Image not loaded: …" (`SafeImg`, `lib/safe-image.ts`) | audit H1, same reason (defense in depth behind the CSP) |
 | `server/src/index.ts` | 2026-11-12 (phase 34): + `await prepareTethr(db)` before `maybeAutoSeed`, and its name in the existing import from `./tethr/boot.js` | the stores must be restored from their mirror, and missed schedules sorted, before anything is served or core's scheduler ticks; `maybeAutoSeed` is not awaited. It returns at once under tests and never throws |
 | `server/src/middleware/logger.ts` | 2026-11-12 (phase 34): the logger's `redact` option is `REQUEST_LOG_REDACTION` from `server/src/tethr/log-safety.ts` instead of the one path `req.headers.authorization` (one config line + its import) | security audit: a failed request logged its whole body (a refused key save kept the key) and the cookie header. The list and its rules live in tethr's file; upstream's logger keeps its shape. Upstreamable as a wider redaction list |
+| `server/src/middleware/logger.ts` | 2026-11-13 (security audit fixes): `customErrorMessage` returns `requestErrorMessage(...)` from `server/src/tethr/log-safety.ts` (one line + its import) | security audit B6: the request log's one-line message was built from the raw error text, so a failed query's values ("params: …") reached the log even though the error fields were redacted. Same words, the values dropped. Upstreamable |
 | `Dockerfile` | Phase 1: `ARG INSTALL_AGENT_CLIS` around the CLI install, and a `HEALTHCHECK` on `/api/health`. 2026-11-12 (phase 34): the Claude CLI is pinned (`ARG CLAUDE_CODE_VERSION`, was `@latest`); `ARG INSTALL_TETHR_DOC_TOOLS` adds poppler and Playwright's headless Chromium under `PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers` (outside the `/paperclip` volume). Not built or run | the chat is the Claude CLI, so a rebuild must not change it; PDFs need Chromium and `pdftotext` |
 | `docker/docker-compose.yml` | 2026-05-16 ("add infra, draft 1", before the tethr build): builds `Dockerfile.local` (via `SCOUT_DOCKERFILE`), reads `../.env`, sets `PAPERCLIP_HOME`/`INSTANCE_ID`/`CONFIG` and `PAPERCLIP_MIGRATION_AUTO_APPLY`, renames the volume `scout-data`, and **gives `BETTER_AUTH_SECRET` a default (`paperclip-dev-secret`) where upstream refuses to start without one** | local compose convenience from the Scout era. The default secret makes this file unfit for anything reachable by others: set a real `BETTER_AUTH_SECRET`, or restore upstream's line at the next merge |
 | `server/package.json`, `pnpm-lock.yaml` | + four server dependencies: `marked`, `docx`, `pptxgenjs`, `playwright` (and their lockfile entries) | the document renderers (phase 13 mirror, phase 22 `make_document`): Markdown, Word, PowerPoint, and Chromium for PDFs |

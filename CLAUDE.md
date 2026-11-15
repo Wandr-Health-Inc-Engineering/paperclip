@@ -834,9 +834,15 @@ MANUAL-STEPS C6i is the first real check.
     `keyForChats` is on → refused with `NO_BRAIN_MESSAGE`. A brain that is out (on hold) is passed over for the
     next (`passedOver` → the "Switched to …" line); all out → the limit card, no turn.
   - **Until brains are set up** (`brainsSetUp`: a key, an added login, or this Mac's login named as someone's),
-    everyone's chat runs on this Mac's login, as phase 31 left it.
+    everyone's chat runs on this Mac's login, as phase 31 left it. **"Set up" is remembered** (`setUpAt` in the
+    logins store: written when a login is added, this Mac's login is named, or a turn first finds the key) and
+    never cleared, so a member unlinking their own login or the key being removed never puts other people's
+    chats back on this Mac's login (the first admin's). **While the logins store is lost, a person's message is
+    refused plainly** (`LOGINS_LOST_MESSAGE`) until an admin clears it.
   - **Company work** (every other job: `agents`, `scheduled`, `quick`, `study_*`): `settings.runsOn[job]`, with
-    no entry this Mac's login. A person's message in an agent's chat is the agent's work. A turn tethr starts
+    no entry this Mac's login. A person's message in an agent's chat is the agent's work, **but when that lands on
+    the company key it follows the chat rules**: refused unless chats may use the key (`KEY_NOT_FOR_PEOPLE_MESSAGE`),
+    and counted toward the sender's own share (`keySpendUsd` by member, every chat). A turn tethr starts
     in a person's chat stays on the brain that chat's session is on. **Its brain out = it waits; it never
     moves to another brain by itself.**
   - **An agent with a personal connector** (anything but "Tethr tools" and "Google Ads": the claude.ai
@@ -848,15 +854,16 @@ MANUAL-STEPS C6i is the first real check.
   its `brain` (`chats.ts ChatSession.brain`, missing = this Mac's login) and **is resumed only on the same
   brain** (`sessionOnBrain`); otherwise fresh, with the recap. `run_meta` gains `brain` (absent = this Mac's
   login), `billedUsd`, `limit`, `signIn`, `switchedFrom` (`packages/shared/src/tethr-models.ts`).
-- **Secrets never reach the Claude process** (`assistant/child-env.ts`): core's adapter starts the CLI with the
-  server's whole environment plus the turn's values, so `turnEnv` passes every secret as an empty value
-  (`isSecretName`: ends in `_KEY`, `_TOKEN`, `_SECRET`, `_CREDENTIALS`, `PASSWORD`; contains `DATABASE_URL`;
-  starts with `BETTER_AUTH_`, `SLACK_`, `GOOGLE_ADS_`, `TYPESAFE_`, `POSTHOG_`, `STRIPE_`, `MERCURY_`,
-  `TETHR_GDRIVE_`). What a turn keeps: `TETHR_HOOK_TOKEN`, `TETHR_HOOK_URL`, `MCP_CONNECTION_NONBLOCKING`, and
-  its brain's way in: this Mac's login as before (`ANTHROPIC_API_KEY: ""` unless `TETHR_ASSISTANT_BILLING=api`;
-  `CLAUDE_CODE_OAUTH_TOKEN` untouched), a login with a folder `CLAUDE_CONFIG_DIR`, the key as
-  `ANTHROPIC_API_KEY` (never under its own name). `TETHR_CHILD_ENV_KEEP` (comma list) passes a name through.
-  This closes the security audit's "every server secret reaches the Claude process".
+- **The Claude process keeps only what it needs** (`assistant/child-env.ts`): core's adapter starts the CLI with the
+  server's whole environment plus the turn's values, so `turnEnv` passes **every server setting that isn't on a
+  known-safe list** as an empty value (`childMayKeep`: the system's own names, the locale, `NODE_*`, proxies and
+  certificates, and the CLI's own `CLAUDE_*`, `ANTHROPIC_*`, `MCP_*`, `DISABLE_*`; a secret name (`isSecretName`:
+  ends in `_KEY`, `_TOKEN`, `_SECRET`, `_CREDENTIALS`, `PASSWORD`; contains `DATABASE_URL`; tethr's connection
+  prefixes) is blanked even when listed). What a turn keeps: `TETHR_HOOK_TOKEN`, `TETHR_HOOK_URL`,
+  `MCP_CONNECTION_NONBLOCKING`, and its brain's way in: this Mac's login as before (`ANTHROPIC_API_KEY: ""` unless
+  `TETHR_ASSISTANT_BILLING=api`; `CLAUDE_CODE_OAUTH_TOKEN` untouched), a login with a folder `CLAUDE_CONFIG_DIR`,
+  the key as `ANTHROPIC_API_KEY` (never under its own name). `TETHR_CHILD_ENV_KEEP` (comma list) passes a name
+  through (a cloud provider's own settings, `AWS_*` and the like, need it now).
 - **The company key**: `TETHR_COMPANY_API_KEY` (Environment page; read on demand). A turn on it is billed for
   real: `run_meta.billedUsd` (the adapter's cost, else `llm/pricing.ts`), a cost event with real cents
   (`billingType: "api"`, sub-cent change carried per agent), so core's budgets bind (an agent's hard stop
@@ -873,7 +880,8 @@ MANUAL-STEPS C6i is the first real check.
   auth status --json` with that folder (`setAuthStatusRunnerForTests`; never under tests otherwise) and keeps
   signed in, email, organization, plan. `removeLogin` only forgets (it answers with the sign-out command; the
   folder stays). A member manages their own login, an admin all (`mayManageLogin`). The logins folder is in
-  the gate's deny list (`SECRET_READ_DENY` + the instance's real path); a reset lists each login folder's
+  the gate's deny list (`SECRET_READ_DENY` + `instanceSecretDeny()`: the real instance folder's `.env` and
+  `secrets/` and the logins folder, wherever they are, e.g. `/paperclip` in the image); a reset lists each login folder's
   transcripts. The same store holds `settings` (`onLimit`, `runsOn`, the key's limits, `keyForChats`) and
   `holds`.
 - **Limits** (`assistant/limits.ts`): `limitFrom(result, text, events, { timeZone })` → `{ kind: session |
@@ -881,20 +889,33 @@ MANUAL-STEPS C6i is the first real check.
   3:45pm", "…weekly limit · resets Mon 12:00am", the per-model variants, the older wordings ("usage limit
   reached", "5-hour limit reached", "weekly limit reached", "out of extra usage", `…|<epoch>`), an API key out
   of credit or at its Console limit, and the stream's refused `rate_limit_event` (kept on the turn state,
-  `events.ts limitEvents`). Reset times are read in the setup time zone (`parseResetTime`). **A busy service
-  ("overloaded", "rate limit", 529) is not a limit.** `troubleFrom` → `auth` (sign-in expired: the message
-  names the login and its command) or `missing` (the CLI isn't installed). Only the end of a failed turn's
-  text is read (the last 600 characters), and a turn that didn't fail counts only when the model wrote
-  nothing and the CLI's limit sentence is all there is: an answer that talks about limits is never one. Holds (`recordHold`, `holdOn`,
-  `liftExpiredHolds`): one per brain, kind and model; a one-model hold stops only that model; with no reset
-  time a hold rests 1 hour (session) or 6 (week, model).
+  `events.ts limitEvents`). **A limit and a sign-in problem are read only from what the CLI said** (`events.ts
+  cliWords`: an error result's text, a result's text when the model wrote nothing, the adapter's error line unless
+  it quotes the model's answer, the crash) and the refused limit event, **never the model's words** (a quoted web
+  page, email or report can't hold a brain). A reset time in the past or more than 35 days out isn't taken, and
+  **a hold lasts at most eight days** (`MAX_HOLD_MS`). A reset time with no zone is read in this computer's zone
+  (`cliTimeZone`; `TETHR_CLI_TIME_ZONE` overrides). **A busy service ("overloaded", "rate limit", 529) is not a
+  limit.** `troubleFrom` → `auth` (sign-in expired: the message names the login and its command) or `missing`
+  (the CLI isn't installed). A turn that didn't fail counts only when the CLI's limit sentence is all there is.
+  Holds (`recordHold`, `holdOn`, `liftExpiredHolds`): one per brain, kind and model; a one-model hold stops only
+  that model; with no reset time a hold rests 1 hour (session) or 6 (week, model). `recordHold` never drops
+  another brain's expired hold: `liftExpiredHolds` lifts it, which is what starts its waiting work.
 - **What happens on a limit** (`brains.ts turnEnded`):
   - **A person's message.** "Switch to the next" (`onLimit: "switch"`) and another brain they may use: the same
     message runs once more there (fresh session, recap; `switchedFrom`), **only if the turn had used no tool**,
     and never twice. Otherwise the run fails with a plain message and `run_meta.limit { kind, model?, brain,
     until, switchTo?, lighterModel? }`: the chat draws the limit card. A bare limit sentence is dropped from
-    the run's text. `POST /tethr/:c/chat-turns/:runId/retry {lighterModel?}` (`assistant/retry.ts`; the sender
-    or an admin) runs the message again: as it is, or on a lighter model (sets the chat's model choice).
+    the run's text. `POST /tethr/:c/chat-turns/:runId/retry {lighterModel?}` runs the message again (as it is,
+    or on a lighter model), and **`POST …/try-now`** clears that brain's hold first. Both, and "Send again" after
+    a restart, are **one rule** (`assistant/retry.ts sendAgain`): it runs **as the row's own sender** (user and
+    member), only the sender or an admin may tap it, in a chat they may write in (`requireChat`), and the row is
+    claimed once (`run_meta.sentAgain`, or the cut-off error): a second tap gets "This message was already sent
+    again." The card's buttons go after a tap.
+  - **A follow-up tethr started in a chat** (an approval's wake, a lead woken by its sub-team: `wake`, not a task's
+    turn, not scheduled work, not a private turn) that meets a hold says "it runs by itself once there is room"
+    and **is sent again once** when its brain has room (`run_meta.limit.runsWhenFree`, `startWaitingWork` →
+    `resendHeldWakes`), unless a person wrote in that chat since (their message carried its notes). A canned
+    hold line is never replayed in a recap or indexed into Hermes.
   - **Background work** is held, never failed: the runner answers a canned reply (`llmProvider: "hold"`, like
     the throttle; `turns.ts didNotRun`, `heldByLimit`); `workHold(db, companyId, { job, agent? })` lets callers
     skip first: a scheduled run is `skipped` (`rhythm.ts`), an agent's task waits in `heldIssues` and starts by
@@ -902,8 +923,13 @@ MANUAL-STEPS C6i is the first real check.
     (`learn/study.ts`), check-ins and the daily review are skipped (`team-brain.ts`), an idea check gives no
     idea. **One bell and one Slack note to the admins per hold** (`claimHoldNotice`).
   - **Slack:** a turn that hit a limit answers "Claude's limit is used up until 3:45 pm." in its thread.
-  - **Lifting:** `startLimitWatch` (boot, each minute) drops holds whose time has come, rings "… has room
-    again" and calls `team.recheckHolds` so waiting tasks start; raising the key's limit does the same at once.
+  - **Lifting:** `startLimitWatch` lifts once at boot (a company with no hold standing also starts its waiting
+    work: a hold may have ended while the server was off), then each minute: drops holds whose time has come,
+    rings "… has room again" and calls `startWaitingWork` (`team.recheckHolds` + held follow-ups); raising the
+    key's limit, **Check on a login that answers signed in**, and Try now do the same at once. The month the watch
+    last saw is kept in the logins store (`monthSeen`), so a new month frees the key's limit across a restart.
+  - **Cost:** a key turn that was stopped, timed out or crashed is billed from what streamed (`apiUsd`), with a
+    cost event, so an agent's hard stop counts it.
 - **Usage** (`assistant/usage.ts`, `GET /tethr/:c/usage`, people; `?fresh=1`): per login its status, whose it
   is, what runs on it, holds and its session and week (`loginUsage`: the CLI's `/usage` panel asked with that
   login's folder, parsed with core's `parseClaudeCliUsageText`, kept five minutes, `setUsageReaderForTests`,
@@ -921,9 +947,14 @@ MANUAL-STEPS C6i is the first real check.
   with Copy → Check), the company key (this month against its limit, the limit, chats on it, each person's
   share), "When one runs out", this week by job. "Where tethr thinks" rows gain **Runs on**
   (`settings/ThinkingCard.tsx RunsOnPicker`). The chat: `chat/limit-card.tsx` (`LimitCard`, `SignInCard`,
-  `SwitchedLine`; buttons only on the newest turn and only for the sender or an admin). The top bar: "claude
+  `SwitchedLine`; buttons only on the newest turn and only for the sender or an admin; "Try now" while it is
+  still out; the buttons go after a tap, and a message already sent again says so). The top bar: "claude
   limit · back 3:45 pm" beside "agents paused" (`TethrBell.tsx`). Setup → Connections: "Claude is signed in"
   (`connections.ts claudeCheck`, fix `claude`: the command and Check). Wording `lib/tethr-limits.ts`.
+- **Keep true (security audit fixes, 2026-11-13):** a limit or a sign-in is read only from the CLI's own words; a
+  hold never runs past eight days; every way of sending a message again goes through `sendAgain`; a new server
+  setting the CLI needs goes on `childMayKeep`'s list (everything else is blanked); "set up" is never cleared.
+  Tests: `tethr-security-brains.test.ts` (21).
 - **Keep true:** never read a credentials file or take a token; never resume a session on another brain; a
   new kind of background work asks `workHold` before it starts a turn; a new server secret must match
   `isSecretName` (or be added to its prefixes); `brains.ts` must not import `events.ts` or tethr's tools (the
@@ -3218,6 +3249,8 @@ as empty and then overwritten, and a restart failed every queued and running tur
   - **Under tests every store without its env var uses its own temp file per process** (cleared on first
     use), so a suite never reads or writes the real instance. The mirror is off unless a test calls
     `connectStores(db)`.
+- **A wipe** (`reset.ts runReset`) also removes each wiped company's built-in memory folder and its mirror rows
+  (`memoryFoldersRemoved`), so the hourly mirror and backup never copy them again.
 - **A new store makes two calls:** define it with `companyStore(envVar, fileName)` (or `storeRef` +
   `editStore`), and add its `pick(envVar, fileName)` line to **`instanceStores()` in `reset.ts`**. That one
   list feeds the wipe, the boot restore, the mirror and the backup; `tethr-stores.test.ts` fails when a
@@ -3239,7 +3272,10 @@ as empty and then overwritten, and a restart failed every queued and running tur
   memory folder under `memory/`, `manifest.json` with sizes and SHA-256) beside core's database backups
   (`TETHR_BACKUP_DIR` overrides), kept seven days, never deleting the newest. With **`TETHR_BACKUP_COPY_DIR`**
   set, the newest database backup and the newest archive are copied there (the folder must already exist: a
-  synced folder that isn't mounted is never created), and only tethr's own old copies are pruned. Status is
+  synced folder that isn't mounted is never created; **a folder a chat can read, inside 00 Tethr or the chat's
+  workspace, is refused**), and only tethr's own old copies are pruned. **Only companies that still exist** are
+  archived and mirrored (`liveCompanyIds`; everything when the database can't say). A scheduled copy that fails
+  raises one alert (`backup_copy_failed`), and again only after a copy has worked. Status is
   read from the folders (`backupStatus`). Integrations → **Backups** (`settings/BackupCard.tsx`,
   `lib/tethr-backup.ts`): last backup time and place, the copy, a plain warning while nothing has left the
   computer, Back up now, and each lost store with "I've checked, carry on".
@@ -3250,7 +3286,10 @@ as empty and then overwritten, and a restart failed every queued and running tur
     chat's queue, oldest first, and runs (`runner.resume`), once the server answers on its own address.
   - A **person's message that was running** is failed with `TURN_CUT_OFF_ERROR`; the runs route marks it
     `cutOff` and the chat shows **Send again** (`chat/send-again.tsx`, `POST /tethr/:c/chat-turns/:runId/
-    resend`, people only, once: the claim is one conditional update).
+    resend`, people only, once: the claim is one conditional update). It runs **as the person who sent it**,
+    never as whoever tapped (`assistant/retry.ts sendAgain`, the limit card's rule too).
+  - **Boot recovers only the runs opened before this process started** (`restart.ts processStartedAt`): a
+    message a person sends while boot is still going is never taken for one the restart cut off.
   - A turn that would have answered in **Slack** posts one line there saying it was cut off; a waiting Slack
     message still answers in Slack. The reply target is kept in `tethr_turn_slack_targets` while a turn is
     open (the runner writes it on enqueue and drops it when the turn answers).
@@ -3295,9 +3334,13 @@ deployed, or run against Slack**: MANUAL-STEPS C6j to C6l are the first real che
     machine); `agents` (paused). What needs the database is left out while it is down.
   - Railway's and Docker's own health checks stay on `/api/health`: deep health goes 503 for things that
     should page a person, not fail a deploy.
-- **Alerts that reach people** (`health/alerts.ts`): one post in tethr's Slack channel and one bell in every
-  company, **at most once per kind per hour** (`shouldAlert`, in memory). Kinds: `chat_failures` (three turns
-  failing within ten minutes), `backup_failed`, `store_restored` / `store_lost`, `check_bad`, `server_error`.
+- **Alerts that reach people** (`health/alerts.ts`): one bell **for the admins** (`to: { admins: true }`) in every
+  company and, **only once an admin switched it on**, one post in tethr's Slack channel, **at most once per kind
+  per hour** (`shouldAlert`, in memory). The switch is the Health card's "Post alerts to Slack" (`alertsToSlack`
+  in Integrations, read from the file so it works with the database down; on when any company's admin turned it
+  on); **off by default, nothing posts to Slack until then** (server errors too: before this build they never
+  left the bell). Kinds: `chat_failures` (three turns failing within ten minutes), `backup_failed`,
+  `backup_copy_failed`, `store_restored` / `store_lost`, `check_bad`, `server_error`.
   - **An alert never carries content.** There is no free-text alert: each is made by a builder that takes a
     count, a check's own sentence, a store's file name or an error's class (`chatFailuresAlert`,
     `backupFailedAlert`, `storeAlert`, `checksBadAlert`, `serverErrorAlert`). An error's own words go to the
@@ -3312,7 +3355,7 @@ deployed, or run against Slack**: MANUAL-STEPS C6j to C6l are the first real che
     (`routes/tethr-errors.ts`: any tethr route that throws; the route's pattern, never the address; a 4xx
     refusal is not an error). Before this, server errors were reported from the classic adapter only and
     without the Slack flag, so they never left the bell.
-  - The bell has no recipient yet (everyone at the company sees it); phase 33 adds recipients.
+  - The bell is for the admins (phase 33's recipients; it used to reach everyone at the company).
 - **Slack safety** (security audit M6 and a low):
   - `verifySlackSignature` **refuses when no signing secret is set** (it used to pass). Socket Mode never used
     that address and needs no secret.
@@ -3329,7 +3372,8 @@ deployed, or run against Slack**: MANUAL-STEPS C6j to C6l are the first real che
 - **The request log** (`server/src/tethr/log-safety.ts`, wired by one line in core `middleware/logger.ts`:
   `redact: REQUEST_LOG_REDACTION`): cookies, `set-cookie` and the sign-in headers are replaced; a request's
   body and query are kept as their **shape** (field names, kinds and sizes, never values; a field named like
-  a secret isn't described); a failed query keeps its statement and drops its values. The address is still
+  a secret isn't described); a failed query keeps its statement and drops its values, in the error fields and
+  in the log line's own message (`requestErrorMessage`, one more line in core's logger). The address is still
   logged with its query string. `log-safety.ts` imports nothing (the logger loads it first).
 - **Size limits** (`server/src/tethr/message-size.ts refuseTooLong`, one line per route, 413 with a plain
   sentence): a chat message 40,000 characters (`POST /chats`, `/chats/:threadId/messages`, `/route`; the same
@@ -3350,8 +3394,9 @@ deployed, or run against Slack**: MANUAL-STEPS C6j to C6l are the first real che
 - **UI:** Integrations → **Health** (`settings/HealthCard.tsx`, `lib/tethr-health.ts`), under Accounts and
   usage, outside the admin fieldset (it is read-only and everyone may see it): one line when all is well,
   what fails first and then what needs a look with each sentence, "Show all", "Check again", refreshed every
-  minute. A 503 with the checks is an answer, not an error (`fetchHealth`).
-- **Keep true:** a health sentence and an alert never carry a path, a name or content; a new alert is a new
+  minute. A 503 with the checks is an answer, not an error (`fetchHealth`). Its one setting, "Post alerts to
+  Slack", is a switch for admins and a line for everyone else (`slackAlertsLine`).
+- **Keep true:** nothing new posts to Slack unless an admin switched alerts on; a health sentence and an alert never carry a path, a name or content; a new alert is a new
   builder in `alerts.ts`, never free text; a new background job that can fail quietly raises one; a new
   check is a pure function in `checks.ts` plus its fact in `gatherHealthFacts`; anything posted to Slack goes
   through `postSlackMessage`; a new route that takes a person's words calls `refuseTooLong`; a new header

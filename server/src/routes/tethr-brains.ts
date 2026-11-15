@@ -22,7 +22,7 @@ import {
   type BrainSettings,
   type Login,
 } from "../tethr/assistant/logins.js";
-import { retryAfterLimit, RetryError } from "../tethr/assistant/retry.js";
+import { RetryError, sendAgain, type SendAgainHow } from "../tethr/assistant/retry.js";
 import { startWaitingWork } from "../tethr/assistant/brains.js";
 import { brainsOut, forgetReading, usageView } from "../tethr/assistant/usage.js";
 import { actedBy, callerOf, firstAdmin, memberById, type Caller } from "../tethr/identity.js";
@@ -116,7 +116,9 @@ export function tethrBrainRoutes(db: Db): Router {
     }
   });
 
-  // Ask Claude whether a login is signed in (its email, organization and plan).
+  // Ask Claude whether a login is signed in (its email, organization and plan). A login
+  // that answers signed in has its holds cleared: a hold that was wrong, or a limit that
+  // reset early, never keeps it out. Its next turn finds out whether it has room.
   router.post("/tethr/:companyId/logins/:loginId/check", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -126,6 +128,10 @@ export function tethrBrainRoutes(db: Db): Router {
     if (!login) return;
     const checked = await checkLogin(companyId, login.id);
     forgetReading(companyId, login.id);
+    if (checked.status?.signedIn) {
+      await clearHolds(companyId, { kind: "login", loginId: login.id });
+      await startWaitingWork(db, companyId);
+    }
     res.json({ login: checked, command: signInCommand(checked) });
   });
 
@@ -214,11 +220,11 @@ export function tethrBrainRoutes(db: Db): Router {
     for (const line of lines) await recordChangeSafely(db, companyId, { by, how: "by_hand", ...line });
   }
 
-  // The limit card's buttons: run a person's message again (on the next brain, or on a lighter model).
-  router.post("/tethr/:companyId/chat-turns/:runId/retry", async (req, res) => {
+  /** A person's stopped message, sent again as its sender (assistant/retry.ts), in a chat the caller may write in. */
+  async function sendItAgain(req: Request, res: Response, how: SendAgainHow, verb: string): Promise<void> {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const caller = await requireRight(req, res, db, companyId, "work", "run a message again");
+    const caller = await requireRight(req, res, db, companyId, "work", verb);
     if (!caller) return;
     const runId = req.params.runId as string;
     if (!UUID_RE.test(runId)) {
@@ -230,11 +236,17 @@ export function tethrBrainRoutes(db: Db): Router {
     const [run] = await db.select({ threadId: tethrRouteRuns.threadId }).from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)));
     if (run && !(await chatGuards(db).requireChat(res, companyId, caller, run.threadId ?? runId, "write"))) return;
     try {
-      res.status(202).json(await retryAfterLimit(db, { companyId, runId, caller, lighterModel: body.lighterModel === true }));
+      res.status(202).json(await sendAgain(db, { companyId, runId, caller, how, lighterModel: body.lighterModel === true }));
     } catch (err) {
       badInput(res, err);
     }
-  });
+  }
+
+  // The limit card's buttons: run a person's message again (on the next brain, or on a lighter model).
+  router.post("/tethr/:companyId/chat-turns/:runId/retry", (req, res) => sendItAgain(req, res, "retry", "run a message again"));
+
+  // "Try now" on a limit card: that brain's hold ends early and the message runs once more.
+  router.post("/tethr/:companyId/chat-turns/:runId/try-now", (req, res) => sendItAgain(req, res, "try_now", "try a message again now"));
 
   return router;
 }

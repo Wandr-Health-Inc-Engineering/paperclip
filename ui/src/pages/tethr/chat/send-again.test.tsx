@@ -61,11 +61,11 @@ describe("a message a restart cut off", () => {
     expect(resendChatTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("says so when it couldn't be sent", async () => {
-    resendChatTurn.mockRejectedValueOnce(new Error("409"));
+  it("says the server's plain sentence when it couldn't be sent", async () => {
+    resendChatTurn.mockRejectedValueOnce(new Error("This message was already sent again."));
     render();
     await click();
-    expect(host.textContent).toContain("That didn't send.");
+    expect(host.textContent).toContain("This message was already sent again.");
     expect(host.querySelector("button")!.disabled).toBe(false);
   });
 });
