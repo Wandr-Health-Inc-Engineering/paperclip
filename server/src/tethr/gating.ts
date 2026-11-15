@@ -893,8 +893,20 @@ export function gatingService(db: Db) {
       } else {
         const tag = String(meta.tag ?? "");
         const patch = (meta.patch ?? {}) as Parameters<typeof team.update>[2];
+        const owns = Array.isArray(meta.owns) ? meta.owns.filter((l): l is string => typeof l === "string") : null;
+        // Which connections it owns (an admin's call, asked for by tethr): checked again, it may have lost a tool since.
+        const agent = owns ? await team.get(companyId, tag) : null;
+        if (owns) {
+          const { canOwn } = await import("./facts/owners.js");
+          const lost = owns.filter((label) => !agent || !canOwn(agent, label));
+          if (lost.length) throw new Error(`${tag} can't own ${lost.join(", ")} any more.`);
+        }
         if (Object.keys(patch).length) await team.update(companyId, tag, patch, actor);
         if (meta.resume === true) await team.setPaused(companyId, tag, false, actor);
+        if (owns) {
+          const { setOwnedConnections, whoFromActor } = await import("./facts/settings-feed.js");
+          await setOwnedConnections(db, companyId, tag, owns, await whoFromActor(db, companyId, actor));
+        }
         note = `Approved: ${output.title}. It's applied.`;
       }
     } catch (err) {

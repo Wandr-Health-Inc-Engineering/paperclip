@@ -30,8 +30,10 @@ import { describePatch, GIVEN_SKILLS_MAX, raisesLimits, teamConnectorLabels, tea
 import { aboveChatLimits, choiceForTurn, splitByLimits } from "./model-choice.js";
 import { AgentSettingsError, parseAgentSettings } from "../agent-settings.js";
 import { canOwn } from "../facts/owners.js";
-import { setConnectionOwner } from "../facts/settings-feed.js";
+import { setOwnedConnections } from "../facts/settings-feed.js";
 import { byTag } from "../facts/who.js";
+import { speakerOfTurn } from "../identity.js";
+import { canChangeAgent, type Who } from "../rights.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
 // Phase 23-24: the tools for running tethr's team, on the "tethr" MCP server.
@@ -200,14 +202,14 @@ export const TEAM_TOOL_DEFS: McpToolDef[] = [
         max_runs_per_day: { type: "number" },
         owner: {
           type: ["string", "null"],
-          description: "The person on the leadership it answers to, by name; null goes back to whoever's position fits its job. Changes at once.",
+          description: "The person on the leadership it answers to, by name; null goes back to whoever's position fits its job. Changes at once when an admin asked for it; otherwise it's a card for an admin.",
         },
         needs: { type: "array", items: { type: "string" }, description: "The whole list of connections its job can't be done without (replaces the old list)." },
         owns: {
           type: "array",
           items: { type: "string" },
           description:
-            'The connections this agent owns, by name, as the whole list (e.g. ["Google Ads"]; an empty list clears it). One agent runs an ad account: a change there by you or another agent then always asks the person first. Left alone, the only lead or solo agent that can change a connection owns it. Only you set this, not a lead. Changes at once.',
+            'The connections this agent owns, by name, as the whole list (e.g. ["Google Ads"]; an empty list clears it). One agent runs an ad account: a change there by you or another agent then always asks the person first. Left alone, the only lead or solo agent that can change a connection owns it. Only you set this, not a lead. Changes at once when an admin asked for it; otherwise it\'s a card for an admin.',
         },
         settings: {
           type: "object",
@@ -254,6 +256,12 @@ function ownerArg(raw: unknown, people: PersonRow[]): { memberId: string | null 
   return { error: `there's nobody called ${String(raw)} on the leadership${names.length ? `; it's ${names.join(", ")}` : ""}.` };
 }
 
+/** Who an agent would answer to, in words: a person on the leadership, or whoever fits its job. */
+function answersToWords(people: PersonRow[], memberId: string | null): string {
+  const person = memberId ? people.find((p) => p.id === memberId) : undefined;
+  return person ? personWords(person) : "whoever's position fits its job";
+}
+
 const dollars = (cents: number) => `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`;
 
 /** update_agent `owns`: the connections an agent is named the owner of. tethr's call, for a lead or a solo agent, among its own tools. */
@@ -282,6 +290,16 @@ async function callerOf(ctx: Scoped): Promise<Caller | { kind: "refused"; text: 
 function manageable(caller: Caller, agents: TeamAgent[]): TeamAgent[] {
   return caller.kind === "tethr" ? agents : agents.filter((a) => a.leadTag === caller.agent.tag);
 }
+
+/**
+ * Who the tool acts for (security audit 2026-11-13, A2): the person whose message
+ * started this turn, with their rights; null when tethr or a lead acts on its own.
+ * What a route keeps for an admin (who an agent answers to, which agent owns a
+ * connection, new tools for an agent) applies at once only when an admin is
+ * speaking; otherwise it is a card an admin decides.
+ */
+const speakerOf = (ctx: Scoped): Promise<Who | null> => speakerOfTurn(ctx.db, ctx.companyId, ctx.runId);
+const adminSpeaking = (speaker: Who | null) => speaker?.role === "admin";
 
 async function goalTitles(db: Db, companyId: string): Promise<Map<string, string>> {
   const { goals } = await goalsService(db).list(companyId);
@@ -420,7 +438,9 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   const proposesAuto = Object.values(spec.settings).some((s) => s.mode === "auto");
   // So is a heavier model than the chat's, or effort above High: it spends the shared limit faster.
   const heavier = aboveChatLimits(ctx.companyId, { model: spec.model, effort: spec.effort });
-  if (settings.newAgents === "auto" && !proposesAuto && !heavier.length) {
+  // And who it answers to, when someone is named: an admin's call, unless an admin asked.
+  const namesOwner = !!owner && !adminSpeaking(await speakerOf(ctx));
+  if (settings.newAgents === "auto" && !proposesAuto && !heavier.length && !namesOwner) {
     overLimit = await overTeamLimits(ctx, spec.budgetMonthlyUsd);
     if (!overLimit) {
       const router = await orgService(ctx.db).getRouterProfile(ctx.companyId);
@@ -456,7 +476,7 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     meta: { spec, why, leadTag: lead?.tag ?? null },
   });
   return {
-    text: `Sent ${spec.tag} for approval${overLimit ? ` (automatic creation is on, but ${overLimit})` : settings.newAgents !== "auto" ? "" : proposesAuto ? " (it would change things on its own, which is the person's call)" : heavier.length ? ` (${heavier.join(" and ")}, which is the person's call)` : ""}: a card with its full spec${spec.goal ? " and its goal" : ""} is right under your reply, where they approve or reject it (say "the card below", not Slack or another page). It's created when they approve; don't call create_agent for it again.${waits}${lead ? "" : " Tell them in a line what it's for."}`,
+    text: `Sent ${spec.tag} for approval${overLimit ? ` (automatic creation is on, but ${overLimit})` : settings.newAgents !== "auto" ? "" : proposesAuto ? " (it would change things on its own, which is the person's call)" : heavier.length ? ` (${heavier.join(" and ")}, which is the person's call)` : namesOwner ? " (who it answers to is an admin's call)" : ""}: a card with its full spec${spec.goal ? " and its goal" : ""} is right under your reply, where they approve or reject it (say "the card below", not Slack or another page). It's created when they approve; don't call create_agent for it again.${waits}${lead ? "" : " Tell them in a line what it's for."}`,
     meta: { tag: spec.tag, outputId: output.id, via: "card" },
   };
 }
@@ -533,6 +553,20 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     const extra = patch.connectors.filter((c) => !caller.agent.connectors.includes(c));
     if (extra.length) return { text: `update_agent: a sub-agent can only use tools you have; you don't have ${extra.join(", ")}.`, isError: true };
   }
+  // tethr acts for whoever is speaking (audit A2): someone who may not change this agent
+  // gets nothing changed at once for them, and an admin's part goes to an admin's card.
+  const speaker = await speakerOf(ctx);
+  const byAdmin = adminSpeaking(speaker);
+  if (speaker && !canChangeAgent(speaker, { ownerMemberId: agent.owner?.memberId ?? null }) && (pause !== undefined || skillNames !== undefined || icon !== undefined || Object.keys(thinking.atOnce).length)) {
+    const who = agent.owner ? `${agent.owner.name} or an admin` : "an admin";
+    return { text: `update_agent: only ${who} can pause, resume or change ${agent.tag}, and that's not the person writing. Nothing was changed; tell them to ask ${who}.`, isError: true };
+  }
+  // Who it answers to, which connections it owns and new tools are an admin's (the routes say so).
+  const forAdmin: { ownerMemberId?: string | null; owns?: string[] } = {};
+  if (!byAdmin && owner && "memberId" in owner && owner.memberId !== agent.ownerMemberId) forAdmin.ownerMemberId = owner.memberId;
+  if (!byAdmin && owns) forAdmin.owns = owns.labels;
+  const adminsPart =
+    "ownerMemberId" in forAdmin || !!forAdmin.owns || (!byAdmin && (patch.ownerRole !== undefined || !!patch.connectors?.some((c) => !agent.connectors.includes(c))));
 
   // What applies at once: pausing, skills (knowledge, not new powers) and an icon (only how it looks).
   const done: string[] = [];
@@ -563,18 +597,14 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     const choice = agentChoice(ctx.companyId, changed, await team.list(ctx.companyId));
     done.push(`${agent.tag} now thinks on ${tethrChoiceWords(choice)} (${tethrChoiceWhyWords(choice.why)}), from its next turn.`);
   }
-  // Whom it answers to is who hears from it, not a new power: it changes at once.
-  if (owner && "memberId" in owner && owner.memberId !== agent.ownerMemberId) {
+  // Whom it answers to is who hears from it, not a new power: it changes at once when an admin asked.
+  if (byAdmin && owner && "memberId" in owner && owner.memberId !== agent.ownerMemberId) {
     const changed = await team.update(ctx.companyId, agent.tag, { ownerMemberId: owner.memberId }, actor);
     done.push(`${agent.tag} answers to ${changed.owner ? personWords(changed.owner) : "the admin"} now: its cards and questions go to them.`);
   }
-  // Who owns a connection only ever holds the others back, so it changes at once.
-  if (owns) {
-    const cfg = getIntegrations(ctx.companyId);
-    const who = { by: byTag(actor.tag), how: "auto" as const, threadId: actor.threadId, runId: actor.runId };
-    const dropped = Object.keys(cfg.connectors).filter((label) => cfg.connectors[label]?.owner === agent.tag && !owns.labels.includes(label));
-    for (const label of owns.labels) await setConnectionOwner(ctx.db, ctx.companyId, label, agent.tag, who);
-    for (const label of dropped) await setConnectionOwner(ctx.db, ctx.companyId, label, null, who);
+  // Who owns a connection only ever holds the others back, so it changes at once when an admin asked.
+  if (byAdmin && owns) {
+    await setOwnedConnections(ctx.db, ctx.companyId, agent.tag, owns.labels, { by: byTag(actor.tag), how: "auto", threadId: actor.threadId, runId: actor.runId });
     done.push(
       owns.labels.length
         ? `${agent.tag} owns ${owns.labels.join(", ")} now: a change there by anyone else asks the person first.`
@@ -582,7 +612,7 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
     );
   }
   const resume = pause === false && agent.paused;
-  if (!Object.keys(patch).length && !resume) {
+  if (!Object.keys(patch).length && !resume && !adminsPart) {
     return done.length ? { text: done.join(" ") } : { text: "update_agent: nothing to change.", isError: true };
   }
   const settings = getIntegrations(ctx.companyId).team;
@@ -590,23 +620,29 @@ async function updateAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
   const heavier = aboveChatLimits(ctx.companyId, thinking.needsPerson);
   const raises = raisesLimits(agent, patch) || heavier.length > 0;
   // Letting it do more on its own is always a person's call.
-  if (settings.newAgents === "auto" && !raises && !widensAutonomy(agent, patch)) {
+  if (settings.newAgents === "auto" && !raises && !widensAutonomy(agent, patch) && !adminsPart) {
     if (Object.keys(patch).length) await team.update(ctx.companyId, agent.tag, patch, actor);
     if (resume) await team.setPaused(ctx.companyId, agent.tag, false, actor);
     done.push(`Updated ${agent.tag}${resume ? " and resumed it" : ""}.`);
     return { text: `${done.join(" ")}${caller.kind === "tethr" ? " Tell the person what changed and why." : ""}` };
   }
   const tz = getSetup(ctx.companyId).timezone;
-  const lines = [...(resume ? ["Resume it (scheduled and assigned runs start again)"] : []), ...describePatch(agent, patch, tz)];
+  const cardPatch: TeamPatch = { ...patch, ...("ownerMemberId" in forAdmin ? { ownerMemberId: forAdmin.ownerMemberId } : {}) };
+  const lines = [
+    ...(resume ? ["Resume it (scheduled and assigned runs start again)"] : []),
+    ...describePatch(agent, patch, tz),
+    ...("ownerMemberId" in forAdmin ? [`Answers to: ${answersToWords(people, forAdmin.ownerMemberId ?? null)} (was ${agent.owner ? personWords(agent.owner) : "the admin"})`] : []),
+    ...(forAdmin.owns ? [`Owns: ${forAdmin.owns.join(", ") || "nothing"} (a change there by anyone else asks first)`] : []),
+  ];
   if (heavier.length) lines.push(`This asks you because ${heavier.join(" and ")}: it uses up the shared limit faster.`);
   if (why) lines.push("", `Why: ${why}`);
   const output = await stageCard(ctx, caller, {
     kind: TEAM_CHANGE_KIND,
-    title: `Change ${agent.tag}: ${[resume ? "resume" : "", ...Object.keys(patch)].filter(Boolean).join(", ")}`,
+    title: `Change ${agent.tag}: ${[resume ? "resume" : "", ...Object.keys(cardPatch), ...(forAdmin.owns ? ["owns"] : [])].filter(Boolean).join(", ")}`,
     body: [`${agent.name} (${agent.tag}): ${agent.title}`, "", ...lines].join("\n"),
     // A raise in what it may spend or how often it runs rides the money gate (always a person).
     sensitivity: raises ? "spend" : "org",
-    meta: { tag: agent.tag, patch, resume, why },
+    meta: { tag: agent.tag, patch: cardPatch, resume, why, ...(forAdmin.owns ? { owns: forAdmin.owns } : {}) },
   });
   done.push(`Sent the change to ${agent.tag} for approval (the card is right under your reply); it applies when approved.`);
   return { text: done.join(" "), meta: { tag: agent.tag, outputId: output.id } };

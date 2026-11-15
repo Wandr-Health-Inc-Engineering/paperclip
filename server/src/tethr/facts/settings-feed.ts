@@ -190,3 +190,11 @@ export async function setConnectionOwner(db: Db, companyId: string, connector: s
     meta: ownerTag ? { agentTag: ownerTag } : {},
   });
 }
+
+/** An agent's whole list of owned connections: each one named, and any it no longer owns cleared. */
+export async function setOwnedConnections(db: Db, companyId: string, tag: string, labels: string[], who: FeedWho): Promise<void> {
+  const cfg = getIntegrations(companyId);
+  const dropped = Object.keys(cfg.connectors).filter((label) => cfg.connectors[label]?.owner === tag && !labels.includes(label));
+  for (const label of labels) await setConnectionOwner(db, companyId, label, tag, who);
+  for (const label of dropped) await setConnectionOwner(db, companyId, label, null, who);
+}

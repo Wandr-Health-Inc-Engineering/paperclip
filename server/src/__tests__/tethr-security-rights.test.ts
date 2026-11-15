@@ -14,6 +14,7 @@ import { runTethrTool } from "../tethr/assistant/tethr-tools.ts";
 import { healInboxApprovedOutputs } from "../tethr/boot.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { getIntegrations, updateIntegrations } from "../tethr/integrations.ts";
+import { ownChatsService } from "../tethr/own-chats.ts";
 import { setSlackChatPosterForTests, setSlackEmailLookupForTests } from "../tethr/slack-chat.ts";
 import { teamConnectorLabels, teamService } from "../tethr/team.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
@@ -291,6 +292,74 @@ describePg("rights hold on every path", () => {
     // An admin's yes runs whatever the budget says.
     await api("admin").post(url(`/outputs/${first!.id}/decide`)).send({ decision: "approve" }).expect(200);
     expect((await gate(ads.threadId, META_BUDGET, budget(1))).permissionDecision).toBe("allow");
+    await clearCards();
+  });
+
+  // ---- A2 and C6: tools act for whoever is speaking ---------------------------------------
+
+  /** A tool call in a person's own main chat, in a turn their message started (or one tethr started there). */
+  const toolAs = async (person: typeof tethrMembers.$inferSelect | null, name: string, args: Record<string, unknown>) => {
+    const threadId = await ownChatsService(db).mainThreadOfMember(companyId, (person ?? mark).id);
+    const run = await turnIn(threadId, person ? { member: person } : { system: true });
+    return callTool(threadId, run.id, name, args);
+  };
+  const ownerOf = async (tag: string) => (await teamService(db).get(companyId, tag))!.owner?.memberId ?? null;
+
+  it("A2: who an agent answers to changes at once only when an admin asks; anyone else's ask is an admin's card", async () => {
+    // Bea, a member, asks tethr to make @ads answer to her. It used to change at once.
+    const asked = await toolAs(bea, "update_agent", { agent: adsTag, owner: "Bea Lind" });
+    expect(asked.isError).toBe(false);
+    expect(await ownerOf(adsTag)).toBe(alec.id);
+    const [card] = await pendingCards("team_change");
+    expect(card).toMatchObject({ meta: { tag: adsTag, patch: { ownerMemberId: bea.id } } });
+    expect(card!.body).toContain("Answers to: Bea Lind (Growth / Marketing) (was Alec Rivera (COO / Operations))");
+    // Bea can't approve it; an admin can, and then it applies.
+    expect((await api("bea").post(url(`/outputs/${card!.id}/decide`)).send({ decision: "approve" })).status).toBe(403);
+    await api("admin").post(url(`/outputs/${card!.id}/decide`)).send({ decision: "approve" }).expect(200);
+    expect(await ownerOf(adsTag)).toBe(bea.id);
+
+    // A turn tethr started on its own in a team of several: nobody is speaking, so it's a card too.
+    await toolAs(null, "update_agent", { agent: adsTag, owner: "Alec Rivera" });
+    expect(await ownerOf(adsTag)).toBe(bea.id);
+    expect(await pendingCards("team_change")).toHaveLength(1);
+    await clearCards();
+    // An admin asking changes it at once, as before.
+    await toolAs(mark, "update_agent", { agent: adsTag, owner: "Alec Rivera" });
+    expect(await ownerOf(adsTag)).toBe(alec.id);
+    expect(await pendingCards("team_change")).toHaveLength(0);
+
+    // Someone who may not change @ads gets nothing done at once for them (pausing it, say).
+    const paused = await toolAs(bea, "update_agent", { agent: adsTag, pause: true });
+    expect(paused.isError).toBe(true);
+    expect(paused.content[0]!.text).toContain("only Alec Rivera or an admin can pause, resume or change");
+    expect((await teamService(db).get(companyId, adsTag))!.paused).toBe(false);
+
+    // Under Automatic, a new agent that names its person is an admin's card unless an admin asked.
+    await updateIntegrations(companyId, { team: { ...getIntegrations(companyId).team, newAgents: "auto" } });
+    const spec = { name: "Partners", title: "Partner outreach", mission: "Finds partners.", instructions: "Look for partners and report weekly.", connectors: ["Gmail"], owner: "Bea Lind" };
+    await toolAs(bea, "create_agent", spec);
+    expect(await teamService(db).get(companyId, "@partners")).toBeNull();
+    expect(await pendingCards("team_agent")).toHaveLength(1);
+    await clearCards();
+    await toolAs(mark, "create_agent", spec);
+    expect((await teamService(db).get(companyId, "@partners"))!.owner?.memberId).toBe(bea.id);
+    await updateIntegrations(companyId, { team: { ...getIntegrations(companyId).team, newAgents: "ask" } });
+    await clearCards();
+  });
+
+  it("C6: a named owner of a connection is cleared or moved at once only when an admin asks", async () => {
+    const team = teamService(db);
+    await team.update(companyId, adsTag, { connectors: ["Gmail", "Meta Ads"] }, { userId: "u-mark" });
+    await setMetaBudget(1000);
+    await toolAs(mark, "update_agent", { agent: adsTag, owns: ["Meta Ads"] });
+    expect(getIntegrations(companyId).connectors["Meta Ads"]?.owner).toBe(adsTag);
+    // Bea asks tethr to clear it: the hold it gives stays until an admin approves.
+    await toolAs(bea, "update_agent", { agent: adsTag, owns: [] });
+    expect(getIntegrations(companyId).connectors["Meta Ads"]?.owner).toBe(adsTag);
+    const [card] = await pendingCards("team_change");
+    expect(card).toMatchObject({ meta: { tag: adsTag, owns: [] } });
+    await api("admin").post(url(`/outputs/${card!.id}/decide`)).send({ decision: "approve" }).expect(200);
+    expect(getIntegrations(companyId).connectors["Meta Ads"]?.owner ?? null).toBeNull();
     await clearCards();
   });
 });
