@@ -332,7 +332,9 @@ disk until you name a folder that syncs somewhere else.
    copied there every hour, and copies older than seven days are removed.
 
 If the card says the folder isn't there, the sync app isn't running or the path is wrong; tethr never
-creates that folder itself.
+creates that folder itself. A folder inside **00 Tethr** (or the chat's workspace) is refused: every chat can
+read there, and a backup holds every store and memory file. If a copy fails, admins get one bell (and, with
+Slack alerts on, one post) until a copy works again.
 
 ### C6i · Brains for a team: a company key, each person's own Claude login (phase 32) — yours alone
 
@@ -384,8 +386,9 @@ signs its folder out).
 ### C6j · Health: an outside pinger, and Slack for alerts (phase 34) — ~10 min, yours alone
 
 tethr now checks itself (Integrations → **Health**, and `GET /api/tethr/health/deep`: 200 when no
-check is bad, 503 when one is) and tells people when something stays wrong: one post in #tethr and
-one bell, at most once an hour for each kind of problem. Two things only you can set up:
+check is bad, 503 when one is) and tells people when something stays wrong: one bell for the admins,
+and one post in #tethr once you switch that on, at most once an hour for each kind of problem. Things
+only you can set up:
 
 1. **An outside pinger.** Nothing inside tethr can tell you the whole machine is off. Make an HTTP
    monitor (UptimeRobot's free plan is enough) on `https://<the address people use>/api/tethr/health/deep`,
@@ -393,9 +396,10 @@ one bell, at most once an hour for each kind of problem. Two things only you can
    states only.
    - On a Mac reached over Tailscale there is no public address: use a monitor that runs inside your
      tailnet, or rely on the desktop app's "tethr is down" post until tethr is hosted.
-2. **Slack for the alerts.** They go to the tethr channel through the Slack bot, so they need
-   `SLACK_BOT_TOKEN` (MANUAL-STEPS A2 / LOCAL.md). Without it, alerts ring the bell only, and the
-   Health card says so.
+2. **Slack for the alerts (off until you switch it on).** Since the security audit fixes (2026-11-13)
+   nothing is posted to Slack until an admin turns on **Integrations → Health → Post alerts to Slack**;
+   until then alerts ring the bell for the admins only. When you want them in #tethr: switch it on there.
+   They go through the Slack bot, so they also need `SLACK_BOT_TOKEN` (MANUAL-STEPS A2 / LOCAL.md).
 3. **Look at the Health card once.** Anything amber or red there is worth one read: it is the list
    of what tethr would have alerted about.
 

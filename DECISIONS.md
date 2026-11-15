@@ -792,6 +792,58 @@ Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29
 - **33.18 Not built: private uploads.** A file is refused for a chat its sender can't write in, but it lands
   in the shared folder, which every member's Drive page shows.
 
+## Security audit fixes, 2026-11-13 (brains, stores and health)
+
+Findings B1 to B8, L1, L2 and Q4 to Q6, Q10 of the review of the team build. Tests:
+`tethr-security-brains.test.ts`, with additions to `tethr-stores`, `tethr-health` and `tethr-brains`. No migration.
+
+- **S.1 A limit is something the CLI says.** `turnEnded` reads limit and sign-in wording only from the CLI's own
+  words (`events.ts cliWords`: an error result's text, a result's text when the model wrote nothing, the adapter's
+  error line unless it quotes the model's answer, a crash) and the stream's refused limit event. The model's answer
+  is never read for it, whatever it quotes. (B1)
+- **S.2 A hold is capped at eight days; a reset time in the past or past 35 days out is not believed.** Eight days
+  covers a week's limit and a day; after that one turn finds out. The cap also bounds anything a misread time could
+  do. (B1)
+- **S.3 "Set up" is sticky (B3).** The rule chosen: brains count as set up from the first key, added login or named
+  Mac login, and that is remembered in the logins store (`setUpAt`) and never cleared. Before it, 32.2 holds (every
+  chat on this Mac's login, a single-user install unchanged); after it, this Mac's login is its owner's (the first
+  admin's unless named), whatever is unlinked or removed later. Considered and not taken: "in signed-in mode the
+  Mac login is always the first admin's", which would break 32.2 for a signed-in install before setup. While the
+  logins store is lost a person's message is refused (a plain sentence, no sign-in card), like the other fail-safe
+  stores; company work keeps running.
+- **S.4 A person's message on the company key follows the chat rules in every chat (B4).** In an agent's chat whose
+  work runs on the key it is refused unless chats may use the key, and it counts toward the sender's share
+  (`keySpendUsd` by member, any job). An admin is no exception: allowing chats on the key is the one switch.
+- **S.5 The Claude process environment is blank-by-default (B5).** Core's adapter merges the server's whole
+  environment under the turn's values, so an allowlist can't be passed; every server setting not on a known-safe
+  list is passed as an empty value (`childMayKeep`). A cloud provider's settings now need `TETHR_CHILD_ENV_KEEP`.
+- **S.6 One rule for sending a message again (B2, Q6, L1).** Send again, the limit card's retry and Try now go
+  through `retry.ts sendAgain`: as the row's sender, the sender or an admin, in a chat they may write in, claimed
+  once (`run_meta.sentAgain` or the cut-off error). Try now clears that brain's stored hold; a person's own share of
+  the key has no Try now (it starts over with the month). Check on a login that answers signed in clears its holds.
+  "Newest turn" stays a UI rule, as for the other card buttons.
+- **S.7 A held follow-up is sent again, not dropped (Q4).** A turn tethr started in a chat that met a hold (not a
+  task's turn: its task waits on its own; not scheduled work: it is skipped) is marked `runsWhenFree` and sent again
+  once when its brain has room, unless a person wrote in that chat since. Chosen over only changing the words: an
+  approved action should happen. A re-sent follow-up answers in the app; a Slack target it had is not kept.
+- **S.8 Held work survives what the process forgot (Q5).** `recordHold` leaves other expired holds for
+  `liftExpiredHolds`; the limit watch lifts once at boot and starts waiting work where no hold stands; the month it
+  last saw is in the logins store.
+- **S.9 Wipes and backups know which companies exist (B7).** A wipe removes the company's memory folder and mirror
+  rows; the mirror and the archive copy only existing companies, and back everything up when the database can't
+  say.
+- **S.10 Hardening (B8).** Secret deny rules are built from the real instance and logins folders too; a backup copy
+  folder a chat can read is refused; a key turn that stops or times out is billed from what streamed; boot recovers
+  only runs opened before the process started.
+- **S.11 Slack alerts are opt-in (L2, L3).** Health alerts ring the bell for the admins; posting them to Slack waits
+  for an admin's switch on the Health card (`alertsToSlack` in Integrations; on if any company's admin turned it on,
+  read from the file so a database outage still posts). Server errors follow the same switch: before this build
+  they never left the bell.
+- **S.12 A failing copy alerts once per outage (Q10).** `backup_copy_failed` goes out when a scheduled copy fails
+  and again only after one has worked, on top of the hourly throttle.
+- **S.13 The request log's message line drops a failed query's values (B6).** One line in core's logger; the rule
+  is in `log-safety.ts requestErrorMessage`.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.
