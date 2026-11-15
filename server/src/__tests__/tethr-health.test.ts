@@ -20,8 +20,10 @@ import { TURN_CUT_OFF_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restar
 import { clearHolds, recordHold } from "../tethr/assistant/limits.ts";
 import { MAC_BRAIN } from "../tethr/assistant/logins.ts";
 import { runBackup, scheduledBackup } from "../tethr/backup.ts";
+import { updateIntegrations } from "../tethr/integrations.ts";
 import {
   __resetAlertThrottle,
+  backupCopyFailedAlert,
   backupFailedAlert,
   chatFailuresAlert,
   checksBadAlert,
@@ -367,6 +369,8 @@ describePg("health on a real database", () => {
     __resetHealthWatch();
     posts.length = 0;
     setAlertSlackPosterForTests(async (post) => void posts.push(post));
+    // Slack alerts are an admin's choice (off by default); these tests are about what they say once on.
+    await updateIntegrations(companyId, { alertsToSlack: true });
     await db.delete(tethrRouteRuns);
     await db.delete(tethrNotifications);
   });
@@ -487,6 +491,16 @@ describePg("health on a real database", () => {
 
   // ---- alerts ---------------------------------------------------------------------
 
+  it("posts nothing to Slack until an admin switches it on; the bell rings for the admins either way", async () => {
+    await updateIntegrations(companyId, { alertsToSlack: false });
+    expect(await raiseAlert(db, backupFailedAlert())).toBe(true);
+    expect(await reportServerError(db, companyId, { errorClass: "heartbeat:@ads", message: "failed" })).toBe(true);
+    expect(posts).toEqual([]);
+    const rung = await bells();
+    expect(rung.map((n) => n.title).sort()).toEqual(["tethr hit a server error", "tethr's backup didn't run"]);
+    expect(rung.every((n) => n.forAdmins && !n.recipientMemberId)).toBe(true);
+  });
+
   it("an alert is one Slack post to tethr's channel and one bell, once per kind per hour", async () => {
     const t0 = Date.now();
     expect(await raiseAlert(db, backupFailedAlert(), t0)).toBe(true);
@@ -587,20 +601,44 @@ describePg("health on a real database", () => {
 
   it("a backup that fails alerts; one that works doesn't", async () => {
     const alert = () => void raiseAlert(db, backupFailedAlert());
-    await scheduledBackup(alert);
+    await scheduledBackup(db, alert);
     expect(posts).toHaveLength(0);
     // A file where the backup folder should be: the archive can't be written.
     const blocked = path.join(dir, "not-a-folder");
     fs.writeFileSync(blocked, "x");
     setEnv("TETHR_BACKUP_DIR", blocked);
     try {
-      await scheduledBackup(alert);
+      await scheduledBackup(db, alert);
       await new Promise((r) => setTimeout(r, 50));
     } finally {
       setEnv("TETHR_BACKUP_DIR", path.join(dir, "backups"));
     }
     expect(posts.map((p) => p.text.split("\n")[0])).toEqual(["*tethr's backup didn't run*"]);
     expect((await bells()).map((n) => n.title)).toEqual(["tethr's backup didn't run"]);
+  });
+
+  it("a copy off the computer that fails alerts once, and again only after a copy worked", async () => {
+    const said: string[] = [];
+    const onFailure = (what: "backup" | "copy") => void said.push(what);
+    const away = path.join(dir, "not-mounted");
+    setEnv("TETHR_BACKUP_COPY_DIR", away);
+    try {
+      await scheduledBackup(db, onFailure);
+      await scheduledBackup(db, onFailure);
+      expect(said).toEqual(["copy"]);
+      fs.mkdirSync(away);
+      await scheduledBackup(db, onFailure);
+      expect(said).toEqual(["copy"]);
+      fs.rmSync(away, { recursive: true, force: true });
+      await scheduledBackup(db, onFailure);
+      expect(said).toEqual(["copy", "copy"]);
+    } finally {
+      setEnv("TETHR_BACKUP_COPY_DIR", undefined);
+    }
+    // Through the alert path, with no path or content in it.
+    expect(await raiseAlert(db, backupCopyFailedAlert())).toBe(true);
+    expect(posts[0]!.text.split("\n")[0]).toBe("*tethr's backup wasn't copied off this computer*");
+    expect(posts[0]!.text).not.toContain(dir);
   });
 
   it("a store restored from its mirror posts once to Slack; the bell is the store's own", async () => {

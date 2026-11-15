@@ -1,4 +1,4 @@
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, isNull, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companies, tethrRouteRuns } from "@paperclipai/db";
 import type { AdapterExecutionResult } from "@paperclipai/adapter-utils";
@@ -10,6 +10,7 @@ import { getSetup } from "../setup.js";
 import { MINUTE } from "../time.js";
 import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "./child-env.js";
 import {
+  activeHolds,
   claimHoldNotice,
   cliTimeZone,
   holdOn,
@@ -350,6 +351,13 @@ export interface TurnBrainInput {
   /** The run row: who sent it, and whether a person did. */
   row: { sourceKey: string | null; requestedByMemberId: string | null };
   agent: { tag: string; connectors: string[] } | null;
+  /**
+   * A turn tethr started in a chat that nothing else waits on (an approval's
+   * follow-up, a lead woken by its sub-team): held, it is sent again by itself
+   * once its brain has room. A task's turn waits with its task instead, and a
+   * scheduled run is skipped.
+   */
+  wake?: boolean;
   now?: Date;
 }
 
@@ -372,6 +380,23 @@ export interface RefusedBrain {
 
 const runBrain = (companyId: string, brain: Brain): TethrRunBrain =>
   brain.kind === "company_key" ? { kind: "company_key", label: COMPANY_KEY_LABEL } : { kind: "login", loginId: brain.loginId, label: brainLabel(companyId, brain) };
+
+/** The brain a run's record names (a run names its brain only when it isn't this Mac's login). */
+export function brainOfRun(meta: Pick<TethrRunMeta, "brain"> | null | undefined): Brain {
+  const brain = meta?.brain;
+  if (brain?.kind === "company_key") return KEY_BRAIN;
+  return brain?.kind === "login" && brain.loginId ? { kind: "login", loginId: brain.loginId } : MAC_BRAIN;
+}
+
+/** Mark a stopped run as sent again: true for the one caller that may send it (one conditional update). */
+export async function claimSentAgain(db: Db, runId: string, at: Date = new Date()): Promise<boolean> {
+  const [claimed] = await db
+    .update(tethrRouteRuns)
+    .set({ runMeta: sql`coalesce(${tethrRouteRuns.runMeta}, '{}'::jsonb) || ${JSON.stringify({ sentAgain: at.toISOString() })}::jsonb`, updatedAt: at })
+    .where(and(eq(tethrRouteRuns.id, runId), isNull(sql`${tethrRouteRuns.runMeta}->>'sentAgain'`)))
+    .returning({ id: tethrRouteRuns.id });
+  return !!claimed;
+}
 
 /** Another brain this person's message could run on right now, by name (the limit card offers to switch). */
 function switchTarget(turn: BrainTurn, world: BrainWorld, companyId: string, heldBrain: Brain): string | null {
@@ -458,6 +483,10 @@ export async function pickTurnBrain(db: Db, input: TurnBrainInput): Promise<Pick
   // A person's message says so plainly, as a card. Work tethr started simply didn't run.
   if (turn.personTurn) return { ok: false, finish: { status: "failed", error: message, runMeta } };
   await tellAdminsOnce(db, companyId, resolved.brain, resolved.hold).catch(logFailure("telling the admins about a limit", { companyId }));
+  // A follow-up tethr started is sent again by itself when there is room (startWaitingWork); a task waits with its task.
+  if (input.wake) {
+    return { ok: false, finish: { status: "done", resultText: `${message} This didn't run yet; it runs by itself once there is room.`, llmProvider: HOLD_PROVIDER, runMeta: { ...runMeta, limit: { ...runMeta.limit!, runsWhenFree: true } } } };
+  }
   return { ok: false, finish: { status: "done", resultText: `${message} This didn't run; it waits until then.`, llmProvider: HOLD_PROVIDER, runMeta } };
 }
 
@@ -545,9 +574,10 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
   const now = input.now ?? new Date();
   const { companyId, picked } = input;
   const end: TurnEnd = { rerunOn: null, error: null, limited: false, text: null, meta: { ...picked.meta }, cost: null };
-  if (picked.brain.kind === "company_key" && input.result) {
-    // What Claude said the turn cost, or tethr's own price for it when it said nothing.
-    const billedUsd = (input.result.costUsd ?? 0) > 0 ? input.result.costUsd! : (input.apiUsd ?? 0);
+  if (picked.brain.kind === "company_key" && (input.result || (input.apiUsd ?? 0) > 0)) {
+    // What Claude said the turn cost, or tethr's own price for it when it said nothing (a turn
+    // stopped, timed out or cut short is priced from what streamed).
+    const billedUsd = (input.result?.costUsd ?? 0) > 0 ? input.result!.costUsd! : (input.apiUsd ?? 0);
     end.meta.billedUsd = billedUsd;
     end.cost = { costCents: wholeCents(`${companyId}:${input.actorId}`, billedUsd), billingType: "api" };
   }
@@ -578,7 +608,11 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
     // Claude's own limit sentence isn't an answer: left as the run's text, a later recap would replay it.
     if (isOnlyALimitMessage(input.text)) end.text = "";
     end.error = limitMessage(picked.label, hold, timeZone, now);
-    end.meta.limit = limitMeta(companyId, picked.brain, hold, { switchTo: canSwitch && next?.ok ? brainLabel(companyId, next.brain) : null });
+    end.meta.limit = {
+      ...limitMeta(companyId, picked.brain, hold, { switchTo: canSwitch && next?.ok ? brainLabel(companyId, next.brain) : null }),
+      // A follow-up tethr started that did nothing yet is sent again by itself once there is room.
+      ...(input.wake && !input.hadSteps ? { runsWhenFree: true } : {}),
+    };
     return end;
   }
   if (!input.failed) return end;
@@ -667,22 +701,33 @@ async function tellAdminsOnce(db: Db, companyId: string, brain: Brain, hold: Hol
   });
 }
 
-/** The month each company was last seen in: a new month frees the company key's monthly limit. */
-const monthsSeen = new Map<string, string>();
+/**
+ * Note the month a company is in (its setup time zone), kept in the logins store
+ * so a restart doesn't forget it. True when the month changed since the last
+ * note: the company key's monthly limit starts over.
+ */
+async function newKeyMonth(companyId: string, now: Date): Promise<boolean> {
+  const month = monthKey(now, getSetup(companyId).timezone);
+  const seen = loginsStore.get(companyId).monthSeen;
+  if (seen === month) return false;
+  await loginsStore.update(companyId, (s) => ({ ...s, monthSeen: month }));
+  return seen !== undefined;
+}
 
 /**
  * The holds whose time has come, in every company: their brains have room
- * again, the bell says so, and the tasks that waited start by themselves.
+ * again, the bell says so, and the work that waited starts by itself. At boot
+ * (`boot`), a company with no hold standing starts its waiting work too: a hold
+ * that ended while the server was off still has work waiting on it.
  */
-export async function liftHolds(db: Db, now: Date = new Date()): Promise<number> {
+export async function liftHolds(db: Db, now: Date = new Date(), opts: { boot?: boolean } = {}): Promise<number> {
   const rows = await db.select({ id: companies.id }).from(companies);
   let lifted = 0;
   for (const { id: companyId } of rows) {
     const expired = await liftExpiredHolds(companyId, now);
-    const month = monthKey(now, getSetup(companyId).timezone);
-    const newMonth = monthsSeen.has(companyId) && monthsSeen.get(companyId) !== month;
-    monthsSeen.set(companyId, month);
-    if (!expired.length && !newMonth) continue;
+    const newMonth = await newKeyMonth(companyId, now);
+    const afterBoot = !!opts.boot && !activeHolds(companyId, now).length;
+    if (!expired.length && !newMonth && !afterBoot) continue;
     lifted += expired.length;
     const labels = [...new Set(expired.map((h) => brainLabel(companyId, brainFromKey(h.brain) ?? MAC_BRAIN)))];
     if (labels.length) {
@@ -691,22 +736,67 @@ export async function liftHolds(db: Db, now: Date = new Date()): Promise<number>
         .send({ companyId, kind: "system", title: `${wordList(labels)} ${labels.length === 1 ? "has" : "have"} room again`, body: "The limit reset. Work that waited starts by itself.", href: "/tethr-settings", to: { admins: true } })
         .catch(logFailure("the limit reset bell", { companyId }));
     }
-    await startWaitingWork(db, companyId);
+    await startWaitingWork(db, companyId, now);
   }
   return lifted;
 }
 
-/** Start the tasks that waited on a brain (a hold lifted, a login was checked, the key's limit was raised). */
-export async function startWaitingWork(db: Db, companyId: string): Promise<void> {
+/** Start the work that waited on a brain (a hold lifted, a login was checked, the key's limit was raised): held tasks, and follow-ups tethr started. */
+export async function startWaitingWork(db: Db, companyId: string, now: Date = new Date()): Promise<void> {
   const { teamService } = await import("../team.js");
   await teamService(db).recheckHolds(companyId).catch(logFailure("starting work that waited on a limit", { companyId }));
+  await resendHeldWakes(db, companyId, now).catch(logFailure("sending again what waited on a limit", { companyId }));
+}
+
+/** Is this brain still out for a turn on this model? */
+async function stillOut(db: Db, companyId: string, brain: Brain, model: string, now: Date): Promise<boolean> {
+  if (holdOn(companyId, brain, model, now)) return true;
+  return brain.kind === "company_key" && !!keyBudgetHold(await keyMonth(db, companyId, now), now);
+}
+
+/**
+ * Follow-ups tethr started in a chat that a hold kept from running (an approval's
+ * wake): each is sent again once, now that its brain has room. One a person has
+ * written after needs nothing: their message carried what was waiting.
+ */
+async function resendHeldWakes(db: Db, companyId: string, now: Date): Promise<number> {
+  const held = await db
+    .select()
+    .from(tethrRouteRuns)
+    .where(
+      and(
+        eq(tethrRouteRuns.companyId, companyId),
+        eq(tethrRouteRuns.sourceKey, "chat-system"),
+        sql`${tethrRouteRuns.runMeta}->'limit'->>'runsWhenFree' = 'true'`,
+        isNull(sql`${tethrRouteRuns.runMeta}->>'sentAgain'`),
+      ),
+    )
+    .orderBy(asc(tethrRouteRuns.createdAt));
+  let sent = 0;
+  for (const row of held) {
+    const meta = row.runMeta!;
+    if (await stillOut(db, companyId, brainOfRun(meta), meta.model, now)) continue;
+    if (!(await claimSentAgain(db, row.id, now))) continue;
+    const threadId = row.threadId ?? row.id;
+    const [later] = await db
+      .select({ id: tethrRouteRuns.id })
+      .from(tethrRouteRuns)
+      .where(and(eq(tethrRouteRuns.threadId, threadId), isNull(tethrRouteRuns.sourceKey), gt(tethrRouteRuns.createdAt, row.createdAt)))
+      .limit(1);
+    if (later) continue;
+    const { getAssistantRunner } = await import("./runner.js");
+    await getAssistantRunner(db).send({ companyId, threadId, kind: "system", text: row.requestText, requestedByUserId: row.requestedByUserId, job: meta.job });
+    sent += 1;
+  }
+  return sent;
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
-/** Server boot: lift holds once a minute. Never under tests. */
+/** Server boot: lift what ended while the server was off, then holds once a minute. Never under tests. */
 export function startLimitWatch(db: Db): void {
   if (process.env.VITEST || process.env.NODE_ENV === "test" || timer) return;
+  void liftHolds(db, new Date(), { boot: true }).catch(logFailure("lifting limit holds at boot"));
   timer = setInterval(() => void liftHolds(db).catch(logFailure("lifting limit holds")), MINUTE);
   timer.unref?.();
 }

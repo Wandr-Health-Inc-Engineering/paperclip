@@ -140,6 +140,8 @@ export interface TethrRunLimit {
   lighterModel?: string | null;
   /** This person's own monthly share of the company key ran out (not the whole key). */
   personal?: boolean;
+  /** A turn tethr started in a chat (an approval's follow-up, say) that is sent again by itself once its brain has room. */
+  runsWhenFree?: boolean;
 }
 
 export interface TethrRunSignIn {

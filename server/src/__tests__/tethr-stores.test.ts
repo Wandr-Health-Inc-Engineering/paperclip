@@ -6,7 +6,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
-import { agents, createDb, issues, routineRuns, routines, routineTriggers, tethrNotifications, tethrRouteRuns, tethrStoreMirror, tethrTurnSlackTargets } from "@paperclipai/db";
+import { agents, companies, createDb, issues, routineRuns, routines, routineTriggers, tethrNotifications, tethrRouteRuns, tethrStoreMirror, tethrTurnSlackTargets } from "@paperclipai/db";
 import { routineService } from "../services/routines.ts";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { initTethrAdapter } from "../tethr/adapter.ts";
@@ -21,7 +21,7 @@ import { restoreMemoryFiles } from "../tethr/hermes/memory-mirror.ts";
 import { DEFAULT_CONNECTOR_AUTONOMY, getIntegrations, updateIntegrations } from "../tethr/integrations.ts";
 import type { Classified } from "../tethr/assistant/policy.ts";
 import { lastTickWithin, nextTickAfter, sortMissedSchedules } from "../tethr/missed-schedules.ts";
-import { instanceStores } from "../tethr/reset.ts";
+import { instanceStores, runReset } from "../tethr/reset.ts";
 import { applyRhythm } from "../tethr/rhythm.ts";
 import { updateSetup } from "../tethr/setup.ts";
 import { checkSpend, SPEND_COUNT_UNKNOWN_NOTE } from "../tethr/spend/guard.ts";
@@ -211,6 +211,8 @@ describe("tethr stores: the shared reader", () => {
 
 describe("tethr stores: backups that leave the machine", () => {
   const DAY = 24 * 60 * 60 * 1000;
+  /** When these backups run: files are aged from it, so the tests don't depend on today's date. */
+  const BACKUP_AT = new Date(2026, 10, 12, 15, 30, 0);
   let backups: string;
   let offsite: string;
 
@@ -229,7 +231,7 @@ describe("tethr stores: backups that leave the machine", () => {
 
   const aged = (file: string, daysOld: number, text = "old") => {
     fs.writeFileSync(file, text);
-    const when = new Date(Date.now() - daysOld * DAY);
+    const when = new Date(BACKUP_AT.getTime() - daysOld * DAY);
     fs.utimesSync(file, when, when);
   };
 
@@ -241,7 +243,7 @@ describe("tethr stores: backups that leave the machine", () => {
     fs.writeFileSync(path.join(memory, "MEMORY.md"), "A note the team saved.\n");
     fs.writeFileSync(path.join(memory, "skills", "weekly-report", "SKILL.md"), "---\nname: weekly-report\n---\nBody\n");
 
-    const status = await runBackup(new Date(2026, 10, 12, 15, 30, 0));
+    const status = await runBackup(BACKUP_AT);
     expect(status.last?.file).toBe(`${ARCHIVE_PREFIX}20261112-153000.zip`);
     expect(status.dir).toBe(backups);
     expect(status.copyDir).toBeNull();
@@ -263,7 +265,7 @@ describe("tethr stores: backups that leave the machine", () => {
     aged(path.join(backups, `${ARCHIVE_PREFIX}20261106-000000.zip`), 6);
     aged(path.join(backups, "paperclip-20261101-000000.sql.gz"), 9);
     aged(path.join(backups, "someone-elses-file.zip"), 30);
-    await runBackup(new Date(2026, 10, 12, 15, 30, 0));
+    await runBackup(BACKUP_AT);
     expect(fs.readdirSync(backups).sort()).toEqual(
       [`${ARCHIVE_PREFIX}20261106-000000.zip`, `${ARCHIVE_PREFIX}20261112-153000.zip`, "paperclip-20261101-000000.sql.gz", "someone-elses-file.zip"].sort(),
     );
@@ -278,13 +280,31 @@ describe("tethr stores: backups that leave the machine", () => {
     aged(path.join(offsite, "paperclip-20261101-000000.sql.gz"), 9);
     aged(path.join(offsite, "family-photos.zip"), 400);
 
-    const status = await runBackup(new Date(2026, 10, 12, 15, 30, 0));
+    const status = await runBackup(BACKUP_AT);
     expect(fs.readdirSync(offsite).sort()).toEqual(["family-photos.zip", "paperclip-20261112-100000.sql.gz", `${ARCHIVE_PREFIX}20261112-153000.zip`].sort());
     expect(fs.readFileSync(path.join(offsite, "paperclip-20261112-100000.sql.gz"), "utf8")).toBe("newest database backup");
     expect(fs.readFileSync(path.join(offsite, status.last!.file))).toEqual(fs.readFileSync(path.join(backups, status.last!.file)));
     expect(status).toMatchObject({ copyDir: offsite, copyError: null, warning: null });
     expect(status.lastCopy?.file).toBe(status.last!.file);
     expect(backupStatus().lastCopy?.file).toBe(status.last!.file);
+  });
+
+  it("refuses a copy folder inside tethr's shared folder or the chat's workspace, which every chat can read", async () => {
+    const shared = path.join(dir, "drive", "00 Tethr");
+    for (const inside of [path.join(shared, "backups"), path.join(dir, "workspace", "files", "backups")]) {
+      fs.mkdirSync(inside, { recursive: true });
+      process.env.TETHR_MIRROR_ALLOW_TEST = "1";
+      process.env.TETHR_MIRROR_DIR = shared;
+      process.env.TETHR_BACKUP_COPY_DIR = inside;
+      try {
+        const status = await runBackup(BACKUP_AT);
+        expect(status.copyError, inside).toBe(`The folder ${inside} is inside tethr's shared folder, which every chat can read, so nothing is copied there. Pick a folder outside it.`);
+        expect(fs.readdirSync(inside), inside).toEqual([]);
+      } finally {
+        delete process.env.TETHR_MIRROR_ALLOW_TEST;
+        delete process.env.TETHR_MIRROR_DIR;
+      }
+    }
   });
 
   it("says so plainly when the copy folder isn't there, and makes nothing in its place", async () => {
@@ -539,6 +559,37 @@ describePg("tethr stores: the mirror in Postgres", () => {
     expect((await restoreAndMirrorStores(db)).memoryFilesRestored).toBe(2);
     expect(fs.readFileSync(skillFile, "utf8")).toBe(skillText);
     expect(fs.existsSync(path.join(root, B))).toBe(false);
+  });
+
+  it("wiping a company removes its memory folder and mirror rows; the mirror and the backup copy only companies that exist", async () => {
+    const root = builtinMemoryRoot();
+    const [old] = await db.insert(companies).values({ name: "Old Org", issuePrefix: "OLD" } as never).returning();
+    await changeMemory(old!.id, "company", [{ action: "add", content: "The old org priced visits per hour." }], { by: "tester" });
+    await changeMemory(companyId, "company", [{ action: "add", content: "The team prices visits per visit." }], { by: "tester" });
+    expect(await mirrored(`file:memory/${old!.id}/MEMORY.md`)).toBeDefined();
+
+    // A company deleted some other way leaves its folder behind: neither the mirror nor the backup copies it.
+    fs.mkdirSync(path.join(root, B), { recursive: true });
+    fs.writeFileSync(path.join(root, B, "MEMORY.md"), "a deleted company's notes");
+    await restoreAndMirrorStores(db);
+    expect(await mirrored(`file:memory/${B}/MEMORY.md`)).toBeUndefined();
+    process.env.TETHR_BACKUP_DIR = path.join(dir, "backups-wipe");
+    try {
+      const status = await runBackup(new Date(), { db });
+      const names = [...readZip(fs.readFileSync(path.join(process.env.TETHR_BACKUP_DIR, status.last!.file))).keys()];
+      expect(names).toContain(`memory/${old!.id}/MEMORY.md`);
+      expect(names.filter((n) => n.startsWith(`memory/${B}/`))).toEqual([]);
+    } finally {
+      delete process.env.TETHR_BACKUP_DIR;
+    }
+
+    // The wipe: its folder and its rows are gone, so nothing of it is copied again.
+    const result = await runReset(db, ["OLD"]);
+    expect(result.errors).toEqual([]);
+    expect(result.memoryFoldersRemoved).toBe(1);
+    expect(fs.existsSync(path.join(root, old!.id))).toBe(false);
+    expect(await mirrored(`file:memory/${old!.id}/MEMORY.md`)).toBeUndefined();
+    expect(fs.existsSync(path.join(root, companyId, "MEMORY.md"))).toBe(true);
   });
 });
 

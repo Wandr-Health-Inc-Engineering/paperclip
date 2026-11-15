@@ -1079,7 +1079,10 @@ describePg("brains on real turns", () => {
     // Two tasks handed to an agent: neither runs, neither fails; both wait.
     const first = await team.assign(companyId, worker.tag, { title: "Check the numbers", brief: "Look at this week's numbers and say what moved." }, { userId: "mark" });
     const second = await team.assign(companyId, worker.tag, { title: "Check the pages", brief: "Look at the three landing pages and note what changed." }, { userId: "mark" });
-    await waitFor(async () => (await issueOf(first.issueId)).status === "blocked" && (await issueOf(second.issueId)).status === "blocked");
+    // The task is marked blocked first and joins the held list a moment later: wait for the list.
+    await waitFor(async () => (await team.get(companyId, worker.tag))!.heldIssues.length === 2);
+    expect((await issueOf(first.issueId)).status).toBe("blocked");
+    expect((await issueOf(second.issueId)).status).toBe("blocked");
     expect(calls).toHaveLength(0);
     expect((await team.get(companyId, worker.tag))!.heldIssues.sort()).toEqual([first.issueId, second.issueId].sort());
 
@@ -1126,7 +1129,9 @@ describePg("brains on real turns", () => {
     plan = (ctx) => (ctx.agent.id === worker.agentId ? { fail: SESSION_LIMIT } : {});
     const task = await teamService(db).assign(companyId, worker.tag, { title: "Check the inbox", brief: "Look at the inbox folder and list what is new." }, { userId: "mark" });
     const issueOf = async () => (await db.select().from(issues).where(eq(issues.id, task.issueId)))[0]!;
-    await waitFor(async () => (await issueOf()).status === "blocked");
+    // The task is marked blocked first and joins the held list a moment later: wait for the list.
+    await waitFor(async () => (await teamService(db).get(companyId, worker.tag))!.heldIssues.includes(task.issueId));
+    expect((await issueOf()).status).toBe("blocked");
     expect((await teamService(db).get(companyId, worker.tag))!.heldIssues).toEqual([task.issueId]);
     const [run] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, worker.threadId), eq(tethrRouteRuns.status, "failed")));
     expect((run!.runMeta as TethrRunMeta).limit).toMatchObject({ kind: "session", brain: "This Mac's login" });

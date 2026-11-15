@@ -49,7 +49,7 @@ export function tethrStoresRoutes(db: Db): Router {
 
   router.post("/tethr/admin/backup", async (req, res) => {
     if (!requireAdmin(req, res)) return;
-    res.json(await runBackup());
+    res.json(await runBackup(new Date(), { db }));
   });
 
   router.get("/tethr/:companyId/stores/lost", (req, res) => {

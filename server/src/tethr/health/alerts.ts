@@ -5,14 +5,15 @@ import { logFailure } from "../best-effort.js";
 import { HOUR } from "../time.js";
 import type { HealthCheck } from "./checks.js";
 
-// Alerts that reach people (phase 34): one Slack post to tethr's channel and one
-// bell in tethr, at most once per kind per hour.
+// Alerts that reach people (phase 34): one bell for the admins in tethr and, once
+// an admin switched it on (the Health card), one post in tethr's Slack channel, at
+// most once per kind per hour. Nothing posts to Slack until someone chooses it.
 //
 // An alert never carries what a person or a model wrote, or customer data. Each
 // one is built here from a count, a check's own sentence, a store's file name or
 // an error's class. Callers can't pass free text.
 
-export type AlertKind = "chat_failures" | "backup_failed" | "store_restored" | "store_lost" | "check_bad" | "server_error";
+export type AlertKind = "chat_failures" | "backup_failed" | "backup_copy_failed" | "store_restored" | "store_lost" | "check_bad" | "server_error";
 
 export interface Alert {
   kind: AlertKind;
@@ -61,6 +62,16 @@ export function backupFailedAlert(): Alert {
     kind: "backup_failed",
     title: "tethr's backup didn't run",
     body: "The hourly backup of tethr's own files failed. The server log says why; the Backups card on the Integrations page shows the last one that worked.",
+    bell: true,
+  };
+}
+
+/** The archive was written here, but its copy off the computer failed (the folder is away, full, or not writable). */
+export function backupCopyFailedAlert(): Alert {
+  return {
+    kind: "backup_copy_failed",
+    title: "tethr's backup wasn't copied off this computer",
+    body: "The hourly backup was written on this computer, but copying it to the backup folder failed. The Backups card on the Integrations page says why. You hear this once until a copy works again.",
     bell: true,
   };
 }
@@ -124,11 +135,13 @@ async function ringEveryCompany(db: Db, alert: Alert): Promise<void> {
   const { notificationService } = await import("../notify.js");
   const notify = notificationService(db);
   for (const { id } of await db.select({ id: companies.id }).from(companies)) {
-    await notify.send({ companyId: id, kind: "system", title: alert.title, body: alert.body, href: ALERT_HREF, agentTag: "@tethr" });
+    await notify.send({ companyId: id, kind: "system", title: alert.title, body: alert.body, href: ALERT_HREF, agentTag: "@tethr", to: { admins: true } });
   }
 }
 
 async function postToSlack(alert: Alert): Promise<void> {
+  const { alertsToSlackOn } = await import("../integrations.js");
+  if (!alertsToSlackOn()) return;
   const slack = await import("../slack.js");
   if (!slackPoster && !slack.slackConfigured()) return;
   const post: Poster = slackPoster ?? ((message) => slack.postSlackMessage(message));
@@ -136,10 +149,11 @@ async function postToSlack(alert: Alert): Promise<void> {
 }
 
 /**
- * Tell people: one post in tethr's Slack channel and one bell in tethr, unless
- * this kind already alerted within the hour. Returns whether it was sent. Never
- * throws: the bell and the post each fail on their own (with the database down
- * the bell can't ring, and Slack still hears).
+ * Tell people: one bell for the admins in tethr and, when an admin switched it
+ * on, one post in tethr's Slack channel, unless this kind already alerted within
+ * the hour. Returns whether it was sent. Never throws: the bell and the post each
+ * fail on their own (with the database down the bell can't ring, and Slack, when
+ * on, still hears).
  */
 export async function raiseAlert(db: Db, alert: Alert, now = Date.now()): Promise<boolean> {
   if (!shouldAlert(alert.kind, now)) {

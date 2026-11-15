@@ -59,15 +59,27 @@ export async function mirrorMemoryFiles(root: string, companyId: string): Promis
   }).catch(logFailure("mirroring the built-in memory files", { companyId }));
 }
 
-/** Every company folder under the memory root goes to the mirror (boot, and the hourly backup). */
-export async function mirrorAllMemoryFiles(root: string): Promise<void> {
+/**
+ * Every company folder under the memory root goes to the mirror (boot, and the
+ * hourly backup). `stillHere` leaves out the folder of a company that was deleted.
+ */
+export async function mirrorAllMemoryFiles(root: string, stillHere: (companyId: string) => boolean = () => true): Promise<void> {
   let companies: string[];
   try {
     companies = fs.readdirSync(root).filter((n) => !n.startsWith(".") && fs.statSync(path.join(root, n)).isDirectory());
   } catch {
     return;
   }
-  for (const companyId of companies) await mirrorMemoryFiles(root, companyId);
+  for (const companyId of companies.filter(stillHere)) await mirrorMemoryFiles(root, companyId);
+}
+
+/** A wiped company's memory files leave the mirror too (reset.ts removes its folder). */
+export async function forgetMemoryFiles(companyId: string): Promise<void> {
+  const mirror = storeMirror();
+  if (!mirror) return;
+  await serialize(`memory-mirror:${companyId}`, async () => {
+    for (const key of await mirror.keys(`${PREFIX}${companyId}/`)) await mirror.remove(key);
+  });
 }
 
 /**

@@ -6,16 +6,17 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
-import { authUsers, companyMemberships, costEvents, createDb, tethrMembers, tethrNotifications, tethrRouteRuns } from "@paperclipai/db";
+import { authUsers, companyMemberships, costEvents, createDb, issues, tethrMembers, tethrNotifications, tethrRouteRuns } from "@paperclipai/db";
 import type { TethrRunMeta } from "@paperclipai/shared";
 import { initTethrAdapter } from "../tethr/adapter.ts";
-import { KEY_NOT_FOR_PEOPLE_MESSAGE, LOGINS_LOST_MESSAGE, NO_BRAIN_MESSAGE, setLimitSlackPosterForTests } from "../tethr/assistant/brains.ts";
+import { HOLD_PROVIDER, KEY_NOT_FOR_PEOPLE_MESSAGE, liftHolds, LOGINS_LOST_MESSAGE, NO_BRAIN_MESSAGE, setLimitSlackPosterForTests, startWaitingWork } from "../tethr/assistant/brains.ts";
+import { buildSettings } from "../tethr/assistant/gate.ts";
 import { blankedSecrets, childMayKeep } from "../tethr/assistant/child-env.ts";
 import { activeHolds, holdOn, holdUntil, limitFrom, MAX_HOLD_MS, recordHold } from "../tethr/assistant/limits.ts";
 import { addLogin, getLogin, KEY_BRAIN, loginsStore, MAC_BRAIN, removeLogin, setAuthStatusRunnerForTests, updateBrainSettings, type Brain } from "../tethr/assistant/logins.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { ALREADY_SENT_AGAIN } from "../tethr/assistant/retry.ts";
-import { TURN_CUT_OFF_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restart.ts";
+import { recoverTurnsAfterRestart, TURN_CUT_OFF_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restart.ts";
 import { addSideChat, setSideChatShared } from "../tethr/chats.ts";
 import { stableThreadId } from "../tethr/ids.ts";
 import { clearStoreLoss } from "../tethr/store-file.ts";
@@ -91,6 +92,20 @@ describe("B5: the Claude process keeps only the settings it needs", () => {
     for (const name of ["PATH", "HOME", "LC_ALL", "https_proxy", "NODE_EXTRA_CA_CERTS", "CLAUDE_CONFIG_DIR", "MCP_TIMEOUT"]) expect(childMayKeep(name), name).toBe(true);
     // An operator still passes a name through by hand (a cloud provider's own settings, say).
     expect(blankedSecrets({ ...server, TETHR_CHILD_ENV_KEEP: "REDIS_URL" })).not.toHaveProperty("REDIS_URL");
+  });
+});
+
+describe("B8: the secret deny rules follow the instance folder where it really is", () => {
+  it("denies its .env, secrets and logins outside the home folder too", () => {
+    const saved = process.env.PAPERCLIP_HOME;
+    process.env.PAPERCLIP_HOME = "/paperclip";
+    try {
+      const deny = buildSettings({ nodePath: "/usr/bin/node", hookScript: "/x/hook.mjs", deny: [] }).permissions.deny;
+      expect(deny).toEqual(expect.arrayContaining(["Read(//paperclip/instances/default/**/.env)", "Read(//paperclip/instances/default/**/secrets/**)", "Read(~/.paperclip/**/.env)"]));
+    } finally {
+      if (saved === undefined) delete process.env.PAPERCLIP_HOME;
+      else process.env.PAPERCLIP_HOME = saved;
+    }
   });
 });
 
@@ -501,6 +516,100 @@ describePg("security fixes on real turns", () => {
       await api("alec").post(url(`/logins/${alecLogin.id}/check`)).expect(200);
       expect(holdOn(companyId, own)).toBeNull();
       setAuthStatusRunnerForTests(null);
+    });
+  });
+
+  describe("Q4: a follow-up tethr started that met a hold runs by itself once there is room", () => {
+    const runsOf = async (threadId: string, text: string) =>
+      db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, threadId), eq(tethrRouteRuns.requestText, text)));
+
+    it("says so, is sent again once when the hold lifts, and its canned line is never in a recap", async () => {
+      const chat = thread("q4-wake");
+      await recordHold(companyId, MAC_BRAIN, { kind: "session", resetsAt: new Date(Date.now() + HOUR).toISOString() });
+      const held = await turn(() => runner.send({ companyId, threadId: chat, kind: "system", text: "Approved: send the weekly report" }));
+      expect(held.ran).toHaveLength(0);
+      expect(held.row).toMatchObject({ status: "done", llmProvider: HOLD_PROVIDER });
+      expect(held.row.resultText).toMatch(/\(its session limit\)\. This didn't run yet; it runs by itself once there is room\.$/);
+      expect(held.meta!.limit).toMatchObject({ runsWhenFree: true });
+
+      // The reset: the follow-up runs, once, and the canned line isn't replayed as what tethr said.
+      expect(await liftHolds(db, new Date(Date.now() + 2 * HOUR))).toBe(1);
+      const again = await waitFor(async () => (await runsOf(chat, "Approved: send the weekly report")).find((r) => r.id !== held.row.id && r.status === "done"));
+      const prompt = String(calls.find((c) => c.runId === again.id)!.context.tethrPrompt);
+      expect(prompt).not.toMatch(/is out until|This didn't run/);
+      await startWaitingWork(db, companyId);
+      expect(await runsOf(chat, "Approved: send the weekly report")).toHaveLength(2);
+    });
+
+    it("isn't sent again when a person wrote in that chat since: their message carried it", async () => {
+      const chat = thread("q4-person");
+      await recordHold(companyId, MAC_BRAIN, { kind: "session", resetsAt: new Date(Date.now() + HOUR).toISOString() });
+      await turn(() => runner.send({ companyId, threadId: chat, kind: "system", text: "Approved: post the update" }));
+      fs.rmSync(process.env.TETHR_LOGINS_FILE!, { force: true });
+      expect((await say(mark, chat, "Carry on")).row.status).toBe("done");
+      await startWaitingWork(db, companyId);
+      expect(await runsOf(chat, "Approved: post the update")).toHaveLength(1);
+    });
+  });
+
+  describe("Q5: work that waited on a hold starts, whatever this process saw", () => {
+    const issueOf = async (id: string) => (await db.select().from(issues).where(eq(issues.id, id)))[0]!;
+    const holdAnHour = () => recordHold(companyId, MAC_BRAIN, { kind: "session", resetsAt: new Date(Date.now() + HOUR).toISOString() });
+
+    it("leaves another brain's expired hold for the watch, which says so", async () => {
+      const alecLogin = await loginFor(alec, "Alec");
+      await recordHold(companyId, MAC_BRAIN, { kind: "session", resetsAt: new Date(Date.now() - HOUR).toISOString() }, new Date(Date.now() - 2 * HOUR));
+      await recordHold(companyId, { kind: "login", loginId: alecLogin.id }, { kind: "session", resetsAt: new Date(Date.now() + HOUR).toISOString() });
+      expect(await liftHolds(db)).toBe(1);
+      expect(await bells()).toContain("This Mac's login has room again");
+    });
+
+    it("starts a held task at boot after its hold ended while the server was off, and when a new month began across a restart", async () => {
+      const worker = await newAgent("Night Shift", ["Tethr tools"]);
+      const team = teamService(db);
+      await holdAnHour();
+      const first = await team.assign(companyId, worker.tag, { title: "Check the numbers", brief: "Look at this week's numbers and say what moved." }, { userId: "u-mark" });
+      const held = (id: string) => waitFor(async () => (await team.get(companyId, worker.tag))!.heldIssues.includes(id) && (await issueOf(id)).status === "blocked");
+      await held(first.issueId);
+      // The hold ended while the server was off (and its record is gone): a plain tick has nothing to lift.
+      await loginsStore.update(companyId, (s) => ({ ...s, holds: [] }));
+      await liftHolds(db);
+      expect((await issueOf(first.issueId)).status).toBe("blocked");
+      await liftHolds(db, new Date(), { boot: true });
+      await waitFor(async () => (await issueOf(first.issueId)).status === "done", 60_000);
+
+      // Held again; the month the watch last saw (kept in the logins store) was an older one.
+      await holdAnHour();
+      const second = await team.assign(companyId, worker.tag, { title: "Check the pages", brief: "Look at the landing pages and note what changed." }, { userId: "u-mark" });
+      await held(second.issueId);
+      await loginsStore.update(companyId, (s) => ({ ...s, holds: [], monthSeen: "2000-01" }));
+      await liftHolds(db);
+      await waitFor(async () => (await issueOf(second.issueId)).status === "done", 60_000);
+    }, 120_000);
+  });
+
+  describe("B8: a stopped key turn's cost, and restart recovery", () => {
+    it("records the cost of a company-key turn that timed out", async () => {
+      process.env.TETHR_COMPANY_API_KEY = COMPANY_KEY;
+      await settings({ runsOn: { scheduled: KEY_BRAIN } });
+      plan = () => ({ timeOutAfter: { input: 40_000, output: 3_000 } });
+      const timedOut = await turn(() => runner.send({ companyId, threadId: thread("b8-cost"), text: "Scheduled: the weekly numbers", kind: "system", job: "scheduled" }));
+      expect(timedOut.row.status).toBe("failed");
+      expect(onKey(timedOut.ctx!)).toBe(true);
+      expect(timedOut.meta!.billedUsd).toBeGreaterThan(0);
+      const costs = await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.billingType, "api")));
+      expect(costs.find((c) => c.inputTokens === 40_000 && c.outputTokens === 3_000)?.costCents).toBeGreaterThan(0);
+    });
+
+    it("never marks a turn started after boot as cut off", async () => {
+      const bootAt = new Date(Date.now() - 60_000);
+      const row = (text: string, at: Date) => ({ companyId, requestText: text, invocationSource: "chat", threadId: thread("b8-restart"), status: "running", requestedByMemberId: mark.id, hops: [], createdAt: at });
+      const [before] = await db.insert(tethrRouteRuns).values(row("from before the restart", new Date(Date.now() - 120_000))).returning();
+      const [after] = await db.insert(tethrRouteRuns).values(row("sent while boot was still going", new Date())).returning();
+      const recovery = await recoverTurnsAfterRestart(db, { waitForServer: false, startedBefore: bootAt });
+      expect(recovery.cutOff).toEqual([before!.id]);
+      expect((await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, after!.id)))[0]!.status).toBe("running");
+      await db.update(tethrRouteRuns).set({ status: "done" }).where(eq(tethrRouteRuns.id, after!.id));
     });
   });
 });

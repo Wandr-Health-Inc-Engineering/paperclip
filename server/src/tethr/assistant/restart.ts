@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns, tethrTurnSlackTargets } from "@paperclipai/db";
 import { logger } from "../../middleware/logger.js";
@@ -85,13 +85,24 @@ async function markFailed(db: Db, ids: string[], error: string): Promise<void> {
     .where(and(inArray(tethrRouteRuns.id, ids), inArray(tethrRouteRuns.status, OPEN_STATUSES)));
 }
 
+/** When this server process started: a run opened since then belongs to it, never to the restart. */
+export function processStartedAt(): Date {
+  return new Date(Date.now() - process.uptime() * 1000);
+}
+
 /**
- * Sort out the runs a restart left open. Returns the people's messages to put
- * back in their queues (the caller hands them to the runner once the server
- * listens). `tellSlack` posts the cut-off line; it never throws.
+ * Sort out the runs a restart left open: with `startedBefore`, only the ones
+ * opened before it (boot passes when this process started, so a turn a person
+ * sends while boot is still going is never taken for one the restart cut off). Returns the people's
+ * messages to put back in their queues (the caller hands them to the runner once
+ * the server listens). `tellSlack` posts the cut-off line; it never throws.
  */
-export async function recoverOpenRuns(db: Db, tellSlack: (target: SlackReplyTarget, text: string) => Promise<unknown>): Promise<RestartRecovery> {
-  const open = await db.select().from(tethrRouteRuns).where(inArray(tethrRouteRuns.status, OPEN_STATUSES)).orderBy(asc(tethrRouteRuns.createdAt), asc(tethrRouteRuns.id));
+export async function recoverOpenRuns(db: Db, tellSlack: (target: SlackReplyTarget, text: string) => Promise<unknown>, startedBefore?: Date): Promise<RestartRecovery> {
+  const open = await db
+    .select()
+    .from(tethrRouteRuns)
+    .where(and(inArray(tethrRouteRuns.status, OPEN_STATUSES), ...(startedBefore ? [lt(tethrRouteRuns.createdAt, startedBefore)] : [])))
+    .orderBy(asc(tethrRouteRuns.createdAt), asc(tethrRouteRuns.id));
   const targets = await slackTargetsOf(
     db,
     open.map((r) => r.id),
@@ -137,12 +148,13 @@ async function serverListening(): Promise<void> {
 }
 
 /**
- * Boot: close what a restart cut off and run what was still waiting. A test
- * passes `waitForServer: false` (its runner has a fake Claude and no hooks).
+ * Boot: close what a restart cut off and run what was still waiting (runs opened
+ * before `startedBefore`; boot passes processStartedAt()). A test passes
+ * `waitForServer: false` (its runner has a fake Claude and no hooks).
  */
-export async function recoverTurnsAfterRestart(db: Db, opts: { waitForServer?: boolean } = {}): Promise<RestartRecovery> {
+export async function recoverTurnsAfterRestart(db: Db, opts: { waitForServer?: boolean; startedBefore?: Date } = {}): Promise<RestartRecovery> {
   const { postToSlackTarget } = await import("../slack-chat.js");
-  const recovery = await recoverOpenRuns(db, postToSlackTarget);
+  const recovery = await recoverOpenRuns(db, postToSlackTarget, opts.startedBefore);
   if (recovery.resumed.length || recovery.cutOff.length || recovery.failed.length) {
     logger.info(
       { resumed: recovery.resumed.length, cutOff: recovery.cutOff.length, failed: recovery.failed.length, slackTold: recovery.slackTold },

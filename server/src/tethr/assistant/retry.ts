@@ -1,12 +1,11 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
-import type { TethrRunMeta } from "@paperclipai/shared";
 import * as chats from "../chats.js";
 import { canRunAgain, type Who } from "../rights.js";
 import { teamService } from "../team.js";
+import { brainOfRun, claimSentAgain, startWaitingWork } from "./brains.js";
 import { clearHolds } from "./limits.js";
-import { KEY_BRAIN, MAC_BRAIN, type Brain } from "./logins.js";
 import { TURN_CUT_OFF_ERROR, TURN_RESENT_ERROR } from "./restart.js";
 
 // Sending a person's message again (phases 32 and 34), one rule for every way in:
@@ -38,13 +37,6 @@ const NOT_STOPPED = "That message didn't stop on a usage limit or a sign-in, so 
 
 type RunRow = typeof tethrRouteRuns.$inferSelect;
 
-/** The brain a limit card's message was held on (a run names its brain only when it isn't this Mac's login). */
-export function heldBrainOf(meta: Pick<TethrRunMeta, "brain"> | null | undefined): Brain {
-  const brain = meta?.brain;
-  if (brain?.kind === "company_key") return KEY_BRAIN;
-  return brain?.kind === "login" && brain.loginId ? { kind: "login", loginId: brain.loginId } : MAC_BRAIN;
-}
-
 /** Why this message can't be sent again this way (before anyone's rights are asked), or null. */
 function notSendable(row: RunRow, how: SendAgainHow): RetryError | null {
   if (how === "cut_off") {
@@ -62,19 +54,12 @@ function notSendable(row: RunRow, how: SendAgainHow): RetryError | null {
 
 /** Claim the message: true for the one call that may send it again. */
 async function claim(db: Db, row: RunRow, how: SendAgainHow): Promise<boolean> {
-  const at = new Date();
-  const [claimed] =
-    how === "cut_off"
-      ? await db
-          .update(tethrRouteRuns)
-          .set({ error: TURN_RESENT_ERROR, updatedAt: at })
-          .where(and(eq(tethrRouteRuns.id, row.id), eq(tethrRouteRuns.error, TURN_CUT_OFF_ERROR)))
-          .returning({ id: tethrRouteRuns.id })
-      : await db
-          .update(tethrRouteRuns)
-          .set({ runMeta: sql`coalesce(${tethrRouteRuns.runMeta}, '{}'::jsonb) || ${JSON.stringify({ sentAgain: at.toISOString() })}::jsonb`, updatedAt: at })
-          .where(and(eq(tethrRouteRuns.id, row.id), isNull(sql`${tethrRouteRuns.runMeta}->>'sentAgain'`)))
-          .returning({ id: tethrRouteRuns.id });
+  if (how !== "cut_off") return claimSentAgain(db, row.id);
+  const [claimed] = await db
+    .update(tethrRouteRuns)
+    .set({ error: TURN_RESENT_ERROR, updatedAt: new Date() })
+    .where(and(eq(tethrRouteRuns.id, row.id), eq(tethrRouteRuns.error, TURN_CUT_OFF_ERROR)))
+    .returning({ id: tethrRouteRuns.id });
   return !!claimed;
 }
 
@@ -118,13 +103,10 @@ export async function sendAgain(
   if (!(await claim(db, row, input.how))) throw new RetryError(ALREADY_SENT_AGAIN);
   try {
     if (input.lighterModel) await chats.setChoice(companyId, threadId, { ...(chats.getChoice(companyId, threadId) ?? {}), model: limit!.lighterModel! });
-    if (input.how === "try_now") await clearHolds(companyId, heldBrainOf(row.runMeta));
+    if (input.how === "try_now") await clearHolds(companyId, brainOfRun(row.runMeta));
     const { getAssistantRunner } = await import("./runner.js");
     const sent = await getAssistantRunner(db).send({ companyId, threadId, text: row.requestText, requestedByUserId: row.requestedByUserId, fromMemberId: row.requestedByMemberId });
-    if (input.how === "try_now") {
-      const { startWaitingWork } = await import("./brains.js");
-      await startWaitingWork(db, companyId);
-    }
+    if (input.how === "try_now") await startWaitingWork(db, companyId);
     return sent;
   } catch (err) {
     await unclaim(db, row, input.how);

@@ -52,7 +52,7 @@ import { ROOM_SPECS, roomDenyRules, type SandboxRoom, type StudyDepth } from "./
 import { noteLine, notesService } from "../memory/notes.js";
 import { choiceForTurn, sessionFitsChoice, turnJob } from "./model-choice.js";
 import { buildRunMeta } from "./run-meta.js";
-import { keyTurnRecorded, pickTurnBrain, sessionOnBrain, turnEnded, type PickedBrain } from "./brains.js";
+import { HOLD_PROVIDER, keyTurnRecorded, pickTurnBrain, sessionOnBrain, turnEnded, type PickedBrain } from "./brains.js";
 import { brainKey } from "./logins.js";
 import { fromLine, memberById, memberForUserId, type MemberRow } from "../identity.js";
 import { changesForContext, recentChangesContextText } from "../facts/changes.js";
@@ -365,6 +365,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           // learner read), so they're never replayed as what tethr said. Filtered
           // here, before the limit, so a run of cards can't leave the recap empty.
           or(isNull(tethrRouteRuns.sourceKey), notInArray(tethrRouteRuns.sourceKey, [...CARD_SOURCES])),
+          // A turn a usage limit kept from running said only tethr's canned line: not conversation.
+          or(isNull(tethrRouteRuns.llmProvider), ne(tethrRouteRuns.llmProvider, HOLD_PROVIDER)),
           isNotNull(tethrRouteRuns.resultText),
           ne(tethrRouteRuns.resultText, ""),
         ),
@@ -599,8 +601,11 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     }
 
     // Phase 32: which brain this turn runs on (a Claude login or the company key), or
-    // why it can't run now: nothing this person may use, or a brain that is out.
-    const picked = retry?.brain ?? (await pickTurnBrain(db, { companyId, threadId, job, choice, row, agent: member }));
+    // why it can't run now: nothing this person may use, or a brain that is out. A
+    // follow-up tethr started (not a task's turn, not scheduled work, not a private
+    // turn) that meets a hold is sent again by itself once there is room.
+    const wake = row.sourceKey === "chat-system" && !state.taskTurns.has(runId) && (job === "chat" || job === "agents");
+    const picked = retry?.brain ?? (await pickTurnBrain(db, { companyId, threadId, job, choice, row, agent: member, wake }));
     if (!picked.ok) {
       await finish(runId, { ...picked.finish, durationMs: Date.now() - started });
       return;
@@ -835,7 +840,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     // anything runs once more on the next brain, when the team chose "switch". A limit
     // and a sign-in are read from what the CLI itself said, never from the model's words.
     const ran = { picked, actorId: actor.id, result, crash, text: said, cliSaid: cliWords(turn, result?.errorMessage), events: turn.limitEvents, hadSteps: turn.hops.length > 0, stopped, failed: ranBadly };
-    const ended = await turnEnded(db, { companyId, threadId, job, choice, row, agent: member, ...ran, retried: !!retry, apiUsd: ranMeta.apiUsd });
+    const ended = await turnEnded(db, { companyId, threadId, job, choice, row, agent: member, wake, ...ran, retried: !!retry, apiUsd: ranMeta.apiUsd });
     if (ended.rerunOn) {
       await finish(runId, { resultText: "", hops: [] });
       return prepareAndRun(runId, row, router, member, started, { brain: ended.rerunOn, notes });
@@ -894,21 +899,23 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     if (style.savesSession && status === "done") indexTurnSoon(db, runId, companyId);
 
     // Spend: subscription turns record tokens at 0¢; a turn on the company key records
-    // its real cost (brains.ts), so the budgets tethr already has bind.
-    if (result?.usage) {
-      const subscription = String(result.billingType ?? "").startsWith("subscription");
+    // its real cost (brains.ts), so the budgets tethr already has bind. A key turn that
+    // was stopped or timed out has no usage from the adapter: what streamed is recorded.
+    const usage = result?.usage ?? (ended.cost ? { inputTokens: ranMeta.tokens.input, cachedInputTokens: ranMeta.tokens.cacheRead, outputTokens: ranMeta.tokens.output } : null);
+    if (usage) {
+      const subscription = String(result?.billingType ?? "").startsWith("subscription");
       await costService(db)
         .createEvent(companyId, {
           heartbeatRunId: null,
           agentId: actor.id,
-          provider: result.provider ?? "anthropic",
-          biller: result.biller ?? "anthropic",
-          billingType: ended.cost?.billingType ?? result.billingType ?? "unknown",
-          model: result.model ?? choice.model,
-          inputTokens: result.usage.inputTokens,
-          cachedInputTokens: result.usage.cachedInputTokens ?? 0,
-          outputTokens: result.usage.outputTokens,
-          costCents: ended.cost?.costCents ?? (subscription ? 0 : Math.round((result.costUsd ?? 0) * 100)),
+          provider: result?.provider ?? "anthropic",
+          biller: result?.biller ?? "anthropic",
+          billingType: ended.cost?.billingType ?? result?.billingType ?? "unknown",
+          model: result?.model ?? choice.model,
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens ?? 0,
+          outputTokens: usage.outputTokens,
+          costCents: ended.cost?.costCents ?? (subscription ? 0 : Math.round((result?.costUsd ?? 0) * 100)),
           occurredAt: new Date(),
         })
         .catch(() => {});

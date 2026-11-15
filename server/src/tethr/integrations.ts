@@ -120,6 +120,8 @@ export interface IntegrationsConfig {
   team: TeamSettings;
   /** Tool names seen per connector (filled from real turns). */
   discovered?: { at: string; connectors: Record<string, string[]> };
+  /** Health alerts also post in tethr's Slack channel (off by default: the bell rings for the admins either way). */
+  alertsToSlack?: boolean;
 }
 
 export const DEFAULT_INTEGRATIONS: IntegrationsConfig = {
@@ -155,6 +157,11 @@ export const INTEGRATIONS_STORE = storeRef("TETHR_INTEGRATIONS_FILE", "tethr-int
 
 function readFile(): FileShape {
   return readStore<Partial<IntegrationsConfig>>(INTEGRATIONS_STORE);
+}
+
+/** Has an admin of any company switched health alerts to Slack on? Read from the file, so it works with the database down. */
+export function alertsToSlackOn(): boolean {
+  return Object.values(readFile()).some((saved) => saved?.alertsToSlack === true);
 }
 
 export function getIntegrations(companyId: string): IntegrationsConfig {
@@ -304,6 +311,7 @@ export function sanitizeIntegrationsPatch(body: Record<string, unknown>): Partia
       .slice(0, 50);
   }
   if (body.shell === "off" || body.shell === "ask") patch.shell = body.shell;
+  if (typeof body.alertsToSlack === "boolean") patch.alertsToSlack = body.alertsToSlack;
   if (body.assistant && typeof body.assistant === "object") {
     const a = body.assistant as Record<string, unknown>;
     const assistant: Partial<AssistantSettings> = {};
