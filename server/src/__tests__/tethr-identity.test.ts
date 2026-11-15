@@ -159,9 +159,9 @@ describePg("identity and rights on the server", () => {
   const api = (who: keyof typeof apps) => request(apps[who]);
   const url = (p: string) => `/api/tethr/${companyId}${p}`;
 
-  async function signIn(userId: string, name: string, email: string, role = "operator") {
+  async function signIn(userId: string, name: string, email: string, role = "operator", emailVerified = false) {
     const now = new Date();
-    await db.insert(authUsers).values({ id: userId, name, email, emailVerified: false, createdAt: now, updatedAt: now });
+    await db.insert(authUsers).values({ id: userId, name, email, emailVerified, createdAt: now, updatedAt: now });
     await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: userId, status: "active", membershipRole: role });
   }
 
@@ -285,8 +285,11 @@ describePg("identity and rights on the server", () => {
     expect((await db.select().from(tethrMembers).where(eq(tethrMembers.id, dana!.id)))[0]).toMatchObject({ userId: null, status: "invited" });
     await db.delete(authUsers).where(eq(authUsers.id, "u-outsider"));
 
-    // The email core holds matches (whatever the case): linked, and active from then on.
+    // The email core holds matches but core hasn't verified it (anyone can sign up with an address): no link.
     await signIn("u-dana", "D. Okoye", "dana@example.test");
+    expect(await me(session("u-dana", "operator"))).toMatchObject({ onTeam: false, member: null });
+    // Verified, and it matches (whatever the case): linked, and active from then on.
+    await db.update(authUsers).set({ emailVerified: true }).where(eq(authUsers.id, "u-dana"));
     expect(await me(session("u-dana", "operator"))).toMatchObject({ role: "member", onTeam: true, member: { id: dana!.id } });
     expect((await db.select().from(tethrMembers).where(eq(tethrMembers.id, dana!.id)))[0]).toMatchObject({ userId: "u-dana", status: "active" });
   });

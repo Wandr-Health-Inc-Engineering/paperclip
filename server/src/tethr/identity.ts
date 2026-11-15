@@ -12,9 +12,9 @@ import { injectionReason } from "./screen.js";
 // is the admin, exactly as before.
 //
 // A sign-in is tied to a person three ways: an admin places them (placeUser), a
-// person added with an email signs in with that same email (linkByEmail), or
-// never by a display name. An admin seat is not claimed by an email alone,
-// because core doesn't verify emails: an admin places another admin by hand.
+// person added with an email signs in with that same email once core has verified
+// it (linkByEmail), or never by a display name. An admin seat is not claimed by an
+// email alone: an admin places another admin by hand.
 
 export type MemberRow = typeof tethrMembers.$inferSelect;
 
@@ -195,12 +195,14 @@ async function unlinkedByEmail(db: Db, companyId: string, email: string, field: 
 /**
  * A sign-in with access to the company and no person yet: tie it to the one
  * unlinked person with the same email. Only the email core holds for that user
- * counts, never a name, and never for an admin's seat unless the sign-in already
- * runs the instance.
+ * counts, never a name, and only once core records it as verified (security
+ * audit 2026-11-13, A6: anyone could sign up with a teammate's address). Never
+ * an admin's seat unless the sign-in already runs the instance, which may also
+ * take its own seat before its email is verified (it holds every right anyway).
  */
 async function linkByEmail(db: Db, companyId: string, userId: string, instanceAdmin: boolean): Promise<MemberRow | null> {
-  const [user] = await db.select({ email: authUsers.email }).from(authUsers).where(eq(authUsers.id, userId)).limit(1);
-  if (!user?.email?.trim()) return null;
+  const [user] = await db.select({ email: authUsers.email, verified: authUsers.emailVerified }).from(authUsers).where(eq(authUsers.id, userId)).limit(1);
+  if (!user?.email?.trim() || !(user.verified || instanceAdmin)) return null;
   const person = await unlinkedByEmail(db, companyId, user.email, "userId");
   if (!person || (person.role === "admin" && !instanceAdmin)) return null;
   const [linked] = await db

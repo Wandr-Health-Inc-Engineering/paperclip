@@ -476,4 +476,20 @@ describePg("rights hold on every path", () => {
     expect(fullMemberEmail(user, null)).toBeNull();
     expect(fullMemberEmail({ ...user, team_id: "T2", enterprise_user: { enterprise_id: "E1" } }, { teamId: "T1", enterpriseId: "E1" })).toBe("bea@example.test");
   });
+
+  // ---- A6: an email nobody verified claims no seat ------------------------------------------
+
+  it("A6: a sign-in links to a person by email only once core has verified that email", async () => {
+    const { authUsers, companyMemberships } = await import("@paperclipai/db");
+    const [cam] = await db.insert(tethrMembers).values({ companyId, name: "Cam Ortiz", email: "cam@example.test", position: "growth", title: "Growth", role: "member", status: "invited" }).returning();
+    const now = new Date();
+    await db.insert(authUsers).values({ id: "u-cam", name: "Cam", email: "cam@example.test", emailVerified: false, createdAt: now, updatedAt: now });
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "u-cam", status: "active", membershipRole: "operator" });
+    const camApp = await appFor(session("u-cam", "operator"));
+    // Anyone can sign up with a teammate's address: until it's verified it claims nothing.
+    expect((await request(camApp).get(url("/me")).expect(200)).body).toMatchObject({ onTeam: false, member: null, role: "viewer" });
+    expect((await db.select().from(tethrMembers).where(eq(tethrMembers.id, cam!.id)))[0]!.userId).toBeNull();
+    await db.update(authUsers).set({ emailVerified: true }).where(eq(authUsers.id, "u-cam"));
+    expect((await request(camApp).get(url("/me")).expect(200)).body).toMatchObject({ onTeam: true, member: { id: cam!.id }, role: "member" });
+  });
 });
