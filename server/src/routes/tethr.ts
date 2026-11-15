@@ -86,7 +86,7 @@ import { reportTethrRouteErrors } from "./tethr-errors.js";
 import { CARD_NOTE_MAX, CHAT_MESSAGE_MAX, refuseTooLong } from "../tethr/message-size.js";
 import { isCutOffTurn } from "../tethr/assistant/restart.js";
 import { spendAdapterFor } from "../tethr/spend/adapters.js";
-import { claimApprovedCall, inputHash } from "../tethr/assistant/grants.js";
+import { claimApprovedCall, committedByApprovals, inputHash } from "../tethr/assistant/grants.js";
 import { adsBackend } from "../tethr/tools/google-ads-write.js";
 import {
   interpretSlackEvent,
@@ -159,13 +159,16 @@ export function tethrRoutes(db: Db) {
   };
 
   // ---- Phase 31: who may act on a card, a question or a checklist ---------------
-  /** Approve, reject, comment on or revise a card: an admin, the asking agent's person, or (for an ordinary card) the person who asked. */
-  const mayDecide = async (caller: Caller, companyId: string, outputId: string, res: Response): Promise<boolean> => {
+  /**
+   * Approve, reject, comment on or revise a card: an admin, the asking agent's person, or (for an
+   * ordinary card) the person who asked. `approving`: a money card's budget is checked again now.
+   */
+  const mayDecide = async (caller: Caller, companyId: string, outputId: string, res: Response, opts: { approving?: boolean } = {}): Promise<boolean> => {
     if (caller.role === "admin") return true;
     const output = await gating.getOutput(companyId, outputId);
     // A card that isn't there is answered by the route itself (404 or 409).
     if (!output) return true;
-    const view = (await cardRights.decideViews(companyId, caller, [output])).get(output.id);
+    const view = (await cardRights.decideViews(companyId, caller, [output], { deciding: opts.approving })).get(output.id);
     if (view?.can) return true;
     refuse(res, `This one waits on ${view?.waitingOn ?? "an admin"}: only they or an admin can decide it.`);
     return false;
@@ -314,12 +317,16 @@ export function tethrRoutes(db: Db) {
     // An agent goes by its own settings (a sub-agent by its lead's); tethr by Integrations.
     const settings = member ? effectiveSettings(cfg, settingsOwner(member, leadOf(member)), connector) : { mode: modeFor(cfg, connector), autonomy: autonomyFor(cfg, connector) };
     const autonomy = settings.autonomy;
-    const spend = connector !== TETHR_TOOLS_LABEL && (classified.cls === "money" || classified.cls === "write") ? await checkSpend(ctx.companyId, classified, args, autonomy) : null;
+    const hash = inputHash(fullName, args);
+    // Money approved on cards and not yet run counts like money spent (audit A4).
+    const spend =
+      connector !== TETHR_TOOLS_LABEL && (classified.cls === "money" || classified.cls === "write")
+        ? await checkSpend(ctx.companyId, classified, args, autonomy, await committedByApprovals(db, ctx.companyId, connector, { threadId: ctx.threadId, hash }))
+        : null;
     if (spend) classified = spend.classified;
     // Someone else owns the account, or changed this last: it runs only on an approval, as the gate decided.
     const held = await holdFor(db, ctx.companyId, { cfg, roster, classified, toolName: fullName, toolInput: args, actor: member });
     const decision = decide(classified, { mode: settings.mode, shell: cfg.shell, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote, held });
-    const hash = inputHash(fullName, args);
     // The gate held it for a person and they approved it: the grant it just used lets it run here, once.
     const approvedCard = decision.action === "ask" && connector !== TETHR_TOOLS_LABEL ? await claimApprovedCall(db, ctx.companyId, ctx.threadId, hash) : null;
     const approved = !!approvedCard;
@@ -1612,7 +1619,7 @@ export function tethrRoutes(db: Db) {
     const caller = await requireRight(req, res, db, companyId, "work", "decide a card");
     if (!caller) return;
     if (refuseTooLong(res, req.body?.note, CARD_NOTE_MAX, "note")) return;
-    if (!(await mayDecide(caller, companyId, req.params.id as string, res))) return;
+    if (!(await mayDecide(caller, companyId, req.params.id as string, res, { approving: decision === "approve" }))) return;
     try {
       const updated = await gating.decide({
         companyId,

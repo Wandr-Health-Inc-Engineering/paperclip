@@ -2,7 +2,7 @@ import type { SlackReplyTarget } from "./gate.js";
 import crypto from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { tethrOutputs } from "@paperclipai/db";
+import { approvals, tethrOutputs } from "@paperclipai/db";
 import type { TethrSensitivity } from "@paperclipai/shared";
 import { gatingService } from "../gating.js";
 import { orgService } from "../org.js";
@@ -259,6 +259,73 @@ export async function findPending(db: Db, companyId: string, threadId: string, h
     .orderBy(desc(tethrOutputs.createdAt))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * What approved cards for a connection will commit once they run. Money that is
+ * approved and not yet run counts against the budget like money already spent
+ * (security audit 2026-11-13, A4). `exceptCall` leaves out the card for the call
+ * being checked.
+ */
+export async function committedByApprovals(db: Db, companyId: string, connector: string, exceptCall?: { threadId: string; hash: string }): Promise<number> {
+  const result = await db.execute(sql`
+    select coalesce(sum((meta->'spend'->>'amountUsd')::numeric), 0) as total
+      from tethr_outputs
+     where company_id = ${companyId}
+       and kind = 'external_action'
+       and status = 'approved'
+       and meta->>'connector' = ${connector}
+       and meta->'grant'->>'status' = 'active'
+       and (meta->'grant'->>'expiresAt')::timestamptz > now()
+       and jsonb_typeof(meta->'spend'->'amountUsd') = 'number'
+       ${exceptCall ? sql`and not (meta->>'inputHash' = ${exceptCall.hash} and meta->>'threadId' = ${exceptCall.threadId})` : sql``}
+  `);
+  const [row] = Array.from(result as Iterable<{ total: string | number | null }>);
+  return Number(row?.total ?? 0) || 0;
+}
+
+/** The approved, unused card for this exact call, if there is one. A look: nothing is used. */
+export async function approvedCardFor(db: Db, companyId: string, threadId: string, hash: string) {
+  const [row] = await db
+    .select()
+    .from(tethrOutputs)
+    .where(
+      and(
+        eq(tethrOutputs.companyId, companyId),
+        eq(tethrOutputs.kind, "external_action"),
+        eq(tethrOutputs.status, "approved"),
+        sql`${tethrOutputs.meta}->>'inputHash' = ${hash}`,
+        sql`${tethrOutputs.meta}->>'threadId' = ${threadId}`,
+        sql`${tethrOutputs.meta}->'grant'->>'status' = 'active'`,
+        sql`(${tethrOutputs.meta}->'grant'->>'expiresAt')::timestamptz > now()`,
+      ),
+    )
+    .orderBy(tethrOutputs.createdAt)
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * An approved card whose approval no longer covers it (a money card past the
+ * approved budget by the time it would run): it waits again, this time for an
+ * admin. Its grant is taken back, its budget mark cleared, and the core approval
+ * row set back to pending so nothing reads it as decided.
+ */
+export async function reopenForAdmin(db: Db, output: typeof tethrOutputs.$inferSelect, why: string): Promise<void> {
+  const { decidedBy, ...meta } = (output.meta ?? {}) as Record<string, unknown> & { decidedBy?: { name?: string } };
+  const spend = (meta.spend ?? {}) as Record<string, unknown>;
+  const now = new Date();
+  await db
+    .update(tethrOutputs)
+    .set({
+      status: "gated",
+      meta: { ...meta, grant: { status: "pending" }, spend: { ...spend, withinBudget: false }, reopened: { at: now.toISOString(), why, approvedBy: decidedBy?.name ?? null } },
+      updatedAt: now,
+    })
+    .where(and(eq(tethrOutputs.id, output.id), eq(tethrOutputs.status, "approved")));
+  if (output.approvalId) {
+    await db.update(approvals).set({ status: "pending", decidedByUserId: null, decisionNote: null, decidedAt: null, updatedAt: now }).where(eq(approvals.id, output.approvalId));
+  }
 }
 
 /** Atomically use one approved, unexpired grant for this exact call. Returns its id. */

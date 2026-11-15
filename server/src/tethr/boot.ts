@@ -134,13 +134,19 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
  * stayed "gated" and never published/applied. Re-run the decision through the
  * real path. Idempotent: a healed output leaves "gated", so it never matches
  * again. Best-effort — never blocks boot.
+ *
+ * Core's approve route asks only for access to the company, so an approved row
+ * proves nothing by itself (security audit 2026-11-13, A1). The repair applies
+ * one only when the person who approved it there may decide that card by
+ * tethr's own rights (card-rights.ts), and in their name; any other row goes
+ * back to pending and the card keeps waiting.
  */
-async function healInboxApprovedOutputs(db: Db): Promise<void> {
+export async function healInboxApprovedOutputs(db: Db): Promise<void> {
   try {
     const { approvals, tethrOutputs } = await import("@paperclipai/db");
     const { and, eq, isNotNull } = await import("drizzle-orm");
     const desynced = await db
-      .select({ id: tethrOutputs.id, companyId: tethrOutputs.companyId, title: tethrOutputs.title })
+      .select({ output: tethrOutputs, decidedByUserId: approvals.decidedByUserId })
       .from(tethrOutputs)
       .innerJoin(approvals, eq(approvals.id, tethrOutputs.approvalId))
       .where(
@@ -152,15 +158,29 @@ async function healInboxApprovedOutputs(db: Db): Promise<void> {
       );
     if (!desynced.length) return;
     const { gatingService } = await import("./gating.js");
+    const { cardRightsService } = await import("./card-rights.js");
+    const { whoIsUser } = await import("./identity.js");
     const { logger } = await import("../middleware/logger.js");
     const gating = gatingService(db);
-    for (const output of desynced) {
+    const rights = cardRightsService(db);
+    for (const { output, decidedByUserId } of desynced) {
       try {
+        const decider = decidedByUserId ? await whoIsUser(db, output.companyId, decidedByUserId) : null;
+        const may = decider ? (await rights.decideViews(output.companyId, decider.who, [output], { deciding: true })).get(output.id)?.can === true : false;
+        if (!decider || !decidedByUserId || !may) {
+          await db
+            .update(approvals)
+            .set({ status: "pending", decidedByUserId: null, decisionNote: null, decidedAt: null, updatedAt: new Date() })
+            .where(eq(approvals.id, output.approvalId!));
+          logger.warn({ outputId: output.id, title: output.title }, "tethr: a card approved through core by someone who may not decide it waits again");
+          continue;
+        }
         await gating.decide({
           companyId: output.companyId,
           outputId: output.id,
           decision: "approve",
-          reviewer: "reconciler:inbox-heal",
+          reviewer: decidedByUserId,
+          decidedBy: decider.member ? { memberId: decider.member.id, name: decider.member.name } : null,
           note: "Approved earlier via the core Inbox (which never applied); re-run through gating.",
         });
         logger.info({ outputId: output.id, title: output.title }, "tethr: healed inbox-approved output");

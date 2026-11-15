@@ -140,17 +140,33 @@ export function cardRightsService(db: Db) {
     return { ownerMemberId: agent?.owner?.memberId ?? null, askedByMemberId: asked ?? null };
   }
 
-  /** May this person decide each card, and if not, who is it waiting on? */
-  async function decideViews(companyId: string, who: Who, outputs: OutputRow[]): Promise<Map<string, OwnView>> {
+  /**
+   * A money card its agent's person would approve on the budget mark alone: that mark is
+   * from when the card was made, so at the moment of approving it is checked again
+   * (spend/approved.ts). Anything not freshly inside the budget is an admin's.
+   */
+  async function freshFacts(who: Who, output: OutputRow, facts: CardFacts): Promise<CardFacts> {
+    if (who.role === "admin" || facts.sensitivity !== "spend" || cardDeciders(facts) !== "owner") return facts;
+    const { insideBudgetNow } = await import("./spend/approved.js");
+    return { ...facts, withinBudget: await insideBudgetNow(db, output).catch(() => false) };
+  }
+
+  /**
+   * May this person decide each card, and if not, who is it waiting on? `deciding`:
+   * they are approving it now, so a money card's budget is checked again first.
+   */
+  async function decideViews(companyId: string, who: Who, outputs: OutputRow[], opts: { deciding?: boolean } = {}): Promise<Map<string, OwnView>> {
     if (!outputs.length) return new Map();
     const { roster, people, put } = await context(companyId, outputs.map((o) => o.routeRunId));
-    return new Map(
-      outputs.map((output) => {
-        const facts = factsOfOutput(output, roster, put);
+    const views = await Promise.all(
+      outputs.map(async (output): Promise<[string, OwnView]> => {
+        const stored = factsOfOutput(output, roster, put);
+        const facts = opts.deciding ? await freshFacts(who, output, stored) : stored;
         const allowed = canDecideCard(who, facts);
         return [output.id, { can: allowed, waitingOn: allowed ? null : waitingOnFor(facts, people), yours: isYours(who, allowed, cardPerson(facts), people.firstAdminId) }];
       }),
     );
+    return new Map(views);
   }
 
   /** The same for questions and checklists, by their id. */
