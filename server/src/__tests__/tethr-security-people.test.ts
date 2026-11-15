@@ -415,6 +415,22 @@ describePg("people and connections stay apart", () => {
     await clearCards();
   });
 
+  // ---- R8: implied loans need a team of one ---------------------------------------------------------
+
+  it("R8: the boot's implied loans happen only on a team of exactly one person, never because there is one admin", async () => {
+    const { healImpliedLoans } = await import("../tethr/connections/owners.ts");
+    const { impliedLoansRecorded, lentTo, recordImpliedLoans } = await import("../tethr/connections/loans.ts");
+    const { MAC_LOGIN_ID } = await import("../tethr/assistant/logins.ts");
+    // One admin (Mark) and two members: the Mac login's connectors are lent to nobody's agents by the boot.
+    expect(impliedLoansRecorded(companyId)).toBe(false);
+    await healImpliedLoans(db);
+    expect(impliedLoansRecorded(companyId)).toBe(true);
+    expect(lentTo(companyId, MAC_LOGIN_ID, "Gmail")).not.toContain(ads.tag);
+    // A team of one still keeps what its agents used, as before; a team of several gets nothing.
+    expect(await recordImpliedLoans("one-person-company", [{ tag: "@x", connectors: ["Gmail"] }], 1)).toBe(1);
+    expect(await recordImpliedLoans("three-person-company", [{ tag: "@x", connectors: ["Gmail"] }], 3)).toBe(0);
+  });
+
   // ---- R3: a loan is to an agent for a person ------------------------------------------------
 
   /** A follow-up tethr started in an agent's chat, on a login: may it use that login's Gmail? */

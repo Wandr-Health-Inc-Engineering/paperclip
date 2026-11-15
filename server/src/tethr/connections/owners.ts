@@ -22,14 +22,20 @@ import { impliedLoansRecorded, isPersonalLabel, labelsOnLogin, lentTo, loanFor, 
 //   has one of that name.
 // A team of one person has nobody to keep apart: every call passes, as before.
 
-/** Boot: record the implied loans of every company (once each). */
+/**
+ * Boot: record the implied loans of every company (once each). Only a team of exactly
+ * one person, its admin, implies them (security re-review R8): one admin among members
+ * never does. A company nobody is on yet waits until someone is.
+ */
 export async function healImpliedLoans(db: Db): Promise<void> {
   const [{ companies, tethrMembers }, { teamService }, { eq }] = await Promise.all([import("@paperclipai/db"), import("../team.js"), import("drizzle-orm")]);
   for (const { id } of await db.select({ id: companies.id }).from(companies)) {
     if (impliedLoansRecorded(id)) continue;
-    const people = await db.select({ role: tethrMembers.role, status: tethrMembers.status }).from(tethrMembers).where(eq(tethrMembers.companyId, id));
-    const admins = people.filter((p) => p.status === "active" && p.role === "admin").length;
-    await recordImpliedLoans(id, await teamService(db).list(id), admins);
+    const people = (await db.select({ role: tethrMembers.role, status: tethrMembers.status }).from(tethrMembers).where(eq(tethrMembers.companyId, id))).filter((p) => p.status === "active");
+    if (!people.length) continue;
+    // The one person of a team of one is its admin; a sole person who isn't counts as nobody to lend for.
+    const onTeam = people.length === 1 && people[0]!.role !== "admin" ? 0 : people.length;
+    await recordImpliedLoans(id, await teamService(db).list(id), onTeam);
   }
 }
 

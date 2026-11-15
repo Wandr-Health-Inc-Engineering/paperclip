@@ -170,14 +170,15 @@ export function taskAskOf(companyId: string, issue: { id: string; assigneeAgentI
 
 /**
  * Agents made before connections had owners already use the connectors of this
- * Mac's login. On an install with one admin that stays so: each such agent's
- * personal connections are recorded as lent by that login, once. Nothing is
- * lent to an agent made later, and nothing at all where several admins could
- * each have meant something else.
+ * Mac's login. On an install whose team is one person (`people`: how many are on
+ * it, that one the admin) that stays so: each such agent's personal connections
+ * are recorded as lent by that login, once. Nothing is lent to an agent made
+ * later, and nothing at all on a team of several (security re-review R8): one
+ * admin among members never lends members' agents the admin's connectors.
  */
-export async function recordImpliedLoans(companyId: string, team: Array<{ tag: string; connectors: string[] }>, admins: number): Promise<number> {
+export async function recordImpliedLoans(companyId: string, team: Array<{ tag: string; connectors: string[] }>, people: number): Promise<number> {
   if (store.get(companyId).impliedAt) return 0;
-  const loans = admins <= 1 ? team.flatMap((agent) => agent.connectors.filter((label) => isPersonalLabel(label)).map((label) => ({ tag: agent.tag, label }))) : [];
+  const loans = people === 1 ? team.flatMap((agent) => agent.connectors.filter((label) => isPersonalLabel(label)).map((label) => ({ tag: agent.tag, label }))) : [];
   await store.update(companyId, (s) => {
     if (s.impliedAt) return s;
     const mac = { ...(s.lent?.[MAC_LOGIN_ID] ?? {}) };
