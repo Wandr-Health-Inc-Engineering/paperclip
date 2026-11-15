@@ -109,15 +109,28 @@ export function tethrSetupRoutes(db: Db): Router {
     };
   };
 
-  /** A person as the app sees them: whether a sign-in is tied to them, never the sign-in's id. */
-  const personView = ({ userId, ...person }: MemberRow) => ({ ...person, signInLinked: !!userId });
-  const profileView = (profile: CompanyProfile | null) =>
-    profile ? { ...profile, admin: profile.admin ? personView(profile.admin) : null, members: profile.members.map(personView) } : null;
+  /**
+   * A person as the app sees them: whether a sign-in is tied to them, never the sign-in's id.
+   * Their email and Slack ID go only to an admin (security audit 2026-11-13, A8): everyone
+   * else, and an agent's key, sees whether Slack is linked.
+   */
+  const personView = ({ userId, ...person }: MemberRow, forAdmin = true) => ({
+    ...person,
+    ...(forAdmin ? {} : { email: null, slackUserId: null }),
+    signInLinked: !!userId,
+    slackLinked: !!person.slackUserId,
+  });
+  const profileView = (profile: CompanyProfile | null, forAdmin = true) =>
+    profile ? { ...profile, admin: profile.admin ? personView(profile.admin, forAdmin) : null, members: profile.members.map((m) => personView(m, forAdmin)) } : null;
+  /** Is an admin asking (an agent's key never is)? */
+  const adminAsks = async (req: Request, companyId: string) => getActorInfo(req).actorType === "user" && (await callerOf(req, db, companyId)).role === "admin";
 
   router.get("/tethr/:companyId/setup", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const state = getSetup(companyId);
+    const forAdmin = await adminAsks(req, companyId);
+    // The pending Slack claim is a stranger's Slack ID and name: an admin's to look at.
+    const state = forAdmin ? getSetup(companyId) : { ...getSetup(companyId), slackClaim: null };
     const profile = await companyProfileService(db).get(companyId);
     const pace = getPace(companyId, state.ideas);
     // Phase 32: the "Claude is signed in" row goes by what this Mac's login last said; ask again when that is old.
@@ -128,7 +141,7 @@ export function tethrSetupRoutes(db: Db): Router {
       checks: connectionChecks(companyId, profile?.admin?.slackUserId ?? null, await jevHealth()),
       goals: await goalsService(db).list(companyId),
       rhythms: RHYTHMS,
-      profile: profileView(profile),
+      profile: profileView(profile, forAdmin),
       mission: TETHR_MISSION,
       positions: POSITIONS,
       growthPaces: GROWTH_PACES.map((key) => ({ key, label: PACE_LABEL[key], uplift: PACE_UPLIFT[key] })),
@@ -189,8 +202,9 @@ export function tethrSetupRoutes(db: Db): Router {
     if (!requirePerson(req, res)) return;
     const caller = await callerOf(req, db, companyId);
     const profile = await companyProfileService(db).get(companyId);
+    const forAdmin = caller.role === "admin";
     res.json({
-      people: (profile?.members ?? []).map(personView),
+      people: (profile?.members ?? []).map((m) => personView(m, forAdmin)),
       positions: POSITIONS,
       // Sign-ins that can open this company and aren't anyone on the team yet: an admin places them.
       unplaced: caller.role === "admin" && !caller.local ? await unplacedUsers(db, companyId) : [],

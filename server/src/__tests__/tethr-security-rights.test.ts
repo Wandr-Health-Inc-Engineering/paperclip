@@ -15,6 +15,7 @@ import { healInboxApprovedOutputs } from "../tethr/boot.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { getIntegrations, updateIntegrations } from "../tethr/integrations.ts";
 import { ownChatsService } from "../tethr/own-chats.ts";
+import { updateSetup } from "../tethr/setup.ts";
 import { setSlackChatPosterForTests, setSlackEmailLookupForTests } from "../tethr/slack-chat.ts";
 import { fullMemberEmail, routeInboundKickoff } from "../tethr/slack.ts";
 import { slackCardCode } from "../tethr/slack-codes.ts";
@@ -539,5 +540,38 @@ describePg("rights hold on every path", () => {
     expect(capNow()).toBe(1000);
     await api("admin").put(url(`/team/${adsTag}/settings`)).send(typed).expect(200);
     expect(capNow()).toBe(800);
+  });
+
+  // ---- A8: what the app is told -------------------------------------------------------------
+
+  it("A8: emails, Slack IDs and the Slack claim go to admins only, and no response carries a sign-in id", async () => {
+    await updateSetup(companyId, (st) => ({ ...st, slackClaim: { slackUserId: "UCLAIM001", name: "Someone", at: new Date().toISOString() } }));
+    for (const who of ["bea", "viewer", "agent"] as const) {
+      const body = (await api(who).get(url("/setup")).expect(200)).body;
+      const text = JSON.stringify(body);
+      for (const secret of ["alec@example.test", "UALEC0001", "UMARK0001", "UCLAIM001"]) expect(text, `${who}: ${secret}`).not.toContain(secret);
+      expect(body.profile.members.find((m: { id: string }) => m.id === alec.id)).toMatchObject({ email: null, slackUserId: null, slackLinked: true });
+    }
+    expect(JSON.stringify((await api("bea").get(url("/people")).expect(200)).body)).not.toContain("alec@example.test");
+    const forAdmin = (await api("admin").get(url("/setup")).expect(200)).body;
+    expect(forAdmin.state.slackClaim).toMatchObject({ slackUserId: "UCLAIM001" });
+    expect(forAdmin.profile.members.find((m: { id: string }) => m.id === alec.id)).toMatchObject({ email: "alec@example.test", slackUserId: "UALEC0001" });
+    await updateSetup(companyId, (st) => ({ ...st, slackClaim: null }));
+
+    // A card Mark approved, in his chat: its run, its card and its approval name him, never "u-mark".
+    const turn = await turnIn(companyId, { member: mark });
+    const card = await cardInTurn(turn.id, companyId);
+    await api("admin").post(url(`/outputs/${card.id}/decide`)).send({ decision: "approve" }).expect(200);
+    const runs = JSON.stringify((await api("admin").get(url(`/chats/${companyId}/runs`)).expect(200)).body);
+    const one = (await api("admin").get(url(`/outputs/${card.id}`)).expect(200)).body;
+    const runOne = JSON.stringify((await api("admin").get(url(`/route-runs/${turn.id}`)).expect(200)).body);
+    for (const text of [runs, JSON.stringify(one), runOne]) expect(text).not.toContain("u-mark");
+    expect(one.output.meta.decidedBy).toMatchObject({ name: "Mark Karam" });
+    // The activity log: people only, and by name.
+    await api("agent").get(url("/audit")).expect(403);
+    const audit = (await api("admin").get(url("/audit")).expect(200)).body as Array<{ actorType: string; actorId: string }>;
+    expect(JSON.stringify(audit)).not.toContain("u-mark");
+    expect(audit.some((e) => e.actorType === "user" && e.actorId === "Mark Karam")).toBe(true);
+    await clearCards();
   });
 });

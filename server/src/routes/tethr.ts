@@ -99,9 +99,9 @@ import { toolsetForSubagent } from "../tethr/tools/index.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { isInstanceAdmin, refuse, requirePerson, requireRight } from "./tethr-people.js";
 import { chatGuards } from "./tethr-chat-access.js";
-import { actedBy, callerOf, deciderOf, meView, type Caller } from "../tethr/identity.js";
+import { actedBy, callerOf, deciderOf, meView, signInNames, type Caller } from "../tethr/identity.js";
 import { canAnswer, canChangeAgent, canChangeMessage } from "../tethr/rights.js";
-import { cardRightsService, type AskedItem } from "../tethr/card-rights.js";
+import { cardRightsService, shownReviewer, withoutSignIns, type AskedItem } from "../tethr/card-rights.js";
 import { cardVisibilityService } from "../tethr/card-visibility.js";
 import { connectionRefusal } from "../tethr/connections/owners.js";
 import { tethrSetupRoutes } from "./tethr-setup.js";
@@ -138,6 +138,25 @@ async function getPaperclipSha(): Promise<string> {
 
 /** A chat (thread) id: always a uuid. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Fields of an activity entry that hold a person's contact or sign-in, shown to an admin only by name. */
+const AUDIT_PRIVATE_DETAILS = ["slackUserId", "email", "userId"];
+
+/**
+ * The activity log as the app gets it (security audit 2026-11-13, A8): a person
+ * by name, never by sign-in id; a Slack ID or email in an entry only for an admin.
+ */
+function auditView<R extends { actorType: string; actorId: string; details: Record<string, unknown> | null }>(rows: R[], nameOf: (userId: string) => string | null, forAdmin: boolean): R[] {
+  const named = (id: unknown, byName?: unknown) => shownReviewer(id) ?? (typeof byName === "string" && byName ? byName : null) ?? (typeof id === "string" ? nameOf(id) : null) ?? "someone signed in";
+  return rows.map((row) => {
+    const details = row.details ? { ...row.details } : null;
+    if (details) {
+      if ("reviewer" in details) details.reviewer = named(details.reviewer, details.byName);
+      for (const key of AUDIT_PRIVATE_DETAILS) if (key in details && (key === "userId" || !forAdmin)) delete details[key];
+    }
+    return { ...row, actorId: row.actorType === "user" ? named(row.actorId, row.details?.byName) : row.actorId, details };
+  });
+}
 
 export function tethrRoutes(db: Db) {
   const router = Router();
@@ -629,6 +648,9 @@ export function tethrRoutes(db: Db) {
     res.json(ids);
   });
 
+  /** A run as the app gets it: who asked is on it by name (run_meta.from, the member id), never by sign-in id (audit A8). */
+  const runView = <R extends { requestedByUserId?: string | null }>({ requestedByUserId: _signIn, ...run }: R) => run;
+
   // Phase 33: a run is a turn of someone's chat. A person sees the runs of chats
   // they may open; an agent's key only the runs no person asked for.
   const visibleRuns = async <R extends { id: string; threadId: string | null; invocationSource: string; requestedByUserId: string | null }>(req: Request, companyId: string, runs: R[]): Promise<R[]> => {
@@ -641,7 +663,7 @@ export function tethrRoutes(db: Db) {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const limit = Math.min(Number(req.query.limit ?? 30), 100);
-    res.json(await visibleRuns(req, companyId, await routing.listRouteRuns(companyId, limit)));
+    res.json((await visibleRuns(req, companyId, await routing.listRouteRuns(companyId, limit))).map(runView));
   });
 
   router.get("/tethr/:companyId/route-runs/:id", async (req, res) => {
@@ -662,7 +684,7 @@ export function tethrRoutes(db: Db) {
           eq(tethrOutputs.routeRunId, run.id),
         ),
       );
-    res.json({ ...run, outputs });
+    res.json({ ...runView(run), outputs: outputs.map(withoutSignIns) });
   });
 
   // ---- Chat (phase 17): one ongoing main chat with @tethr + side chats ----------
@@ -964,7 +986,7 @@ export function tethrRoutes(db: Db) {
         // Attached files come back as their own list; the bubble shows only the words.
         const { text, files } = run.invocationSource === "chat" ? splitAttachments(run.requestText) : { text: run.requestText, files: [] };
         return {
-          ...run,
+          ...runView(run),
           requestText: text,
           attachments: files.map((f) => ({ path: f, name: f.split("/").pop() ?? f, kind: attachmentKind(f), panelPath: panelPathFor(f, ws, mirror) })),
           idea: ideas.find((i) => i.cardRunId === run.id) ?? null,
@@ -1539,11 +1561,12 @@ export function tethrRoutes(db: Db) {
     let approval = null;
     if (output.approvalId) {
       const [row] = await db
-        .select()
+        .select({ id: approvals.id, status: approvals.status, decisionNote: approvals.decisionNote, decidedByUserId: approvals.decidedByUserId, decidedAt: approvals.decidedAt, createdAt: approvals.createdAt })
         .from(approvals)
         .where(eq(approvals.id, output.approvalId))
         .limit(1);
-      approval = row ?? null;
+      // Who decided is on the card by name (meta.decidedBy); a sign-in's id stays here (audit A8).
+      approval = row ? { ...row, decidedByUserId: shownReviewer(row.decidedByUserId) } : null;
     }
     let subagent = null;
     if (output.subagentId) {
@@ -2103,6 +2126,8 @@ export function tethrRoutes(db: Db) {
   router.get("/tethr/:companyId/audit", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!requirePerson(req, res, "read the activity log")) return;
+    const caller = await callerOf(req, db, companyId);
     const limit = Math.min(Number(req.query.limit ?? 100), 300);
     const kind = req.query.kind ? String(req.query.kind) : null;
     const actorId = req.query.actor ? String(req.query.actor) : null;
@@ -2137,7 +2162,7 @@ export function tethrRoutes(db: Db) {
       .where(and(...conditions))
       .orderBy(desc(activityLog.createdAt))
       .limit(limit);
-    res.json(rows);
+    res.json(auditView(rows, await signInNames(db, companyId), caller.role === "admin"));
   });
 
   // ---- Notifications ---------------------------------------------------------

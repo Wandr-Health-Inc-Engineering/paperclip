@@ -552,7 +552,7 @@ function Detail({
         <Fact label="Agents">
           {theirs.length ? theirs.map((a) => a.name).join(", ") : "None answer to them yet"}
         </Fact>
-        <Fact label="On Slack">{m.slackUserId ? <span className="font-mono text-[12.5px]">{m.slackUserId}</span> : m.role === "admin" ? "Not linked yet" : "Not linked: their agents' Slack notes go to the admin instead"}</Fact>
+        <Fact label="On Slack">{m.slackUserId ? <span className="font-mono text-[12.5px]">{m.slackUserId}</span> : m.slackLinked ? "Linked" : m.role === "admin" ? "Not linked yet" : "Not linked: their agents' Slack notes go to the admin instead"}</Fact>
         <IfRight right="people">
         <Actions>
           <button type="button" onClick={() => onEditPerson(m)} className="tethr-btn tethr-btn-glass h-9 px-4 text-[13px]">

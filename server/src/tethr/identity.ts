@@ -164,6 +164,14 @@ export async function speakerOfTurn(db: Db, companyId: string, runId: string | n
   return { role: (await userIsAdmin(db, companyId, run.userId)) ? "admin" : "viewer", memberId: null };
 }
 
+/** Names for stored sign-in ids, for what the app is shown: the person tied to it, the first admin for a local install's user, else null. */
+export async function signInNames(db: Db, companyId: string): Promise<(userId: string) => string | null> {
+  const rows = await db.select({ userId: tethrMembers.userId, name: tethrMembers.name }).from(tethrMembers).where(eq(tethrMembers.companyId, companyId));
+  const byUser = new Map(rows.filter((r) => r.userId).map((r) => [r.userId!, r.name]));
+  const local = (await firstAdmin(db, companyId))?.name ?? null;
+  return (userId) => byUser.get(userId) ?? (userId === LOCAL_USER_ID ? local : null);
+}
+
 /** The active person with this Slack account. */
 export async function memberForSlackId(db: Db, companyId: string, slackUserId: string | null | undefined): Promise<MemberRow | null> {
   if (!slackUserId) return null;

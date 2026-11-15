@@ -35,6 +35,31 @@ const NOT_MINE: OwnView = { can: false, waitingOn: "an admin", yours: false };
 /** What the app is told about one card: may they decide it, and is it theirs. */
 const told = ({ yours, ...decide }: OwnView): { decide: DecideView; yours: boolean } => ({ decide, yours });
 
+/**
+ * A reviewer as recorded ("Sam (Slack)", "auto:@ads") can be shown; a sign-in's
+ * own id never leaves the server (security audit 2026-11-13, A8). The name of
+ * who decided is on the card already (meta.decidedBy).
+ */
+export function shownReviewer(reviewer: unknown): string | null {
+  return typeof reviewer === "string" && (/^.{1,80} \(Slack\)$/.test(reviewer) || reviewer.startsWith("auto:")) ? reviewer : null;
+}
+
+/** A card as the app gets it: the reviewer fields its meta keeps, without sign-in ids. */
+export function withoutSignIns<T extends { id: string }>(output: T): T {
+  const meta = (output as { meta?: unknown }).meta;
+  if (!meta || typeof meta !== "object") return output;
+  const m = meta as { grant?: Record<string, unknown>; closedBy?: Record<string, unknown> };
+  if (!m.grant?.approvedBy && !m.closedBy?.by) return output;
+  return {
+    ...output,
+    meta: {
+      ...m,
+      ...(m.grant ? { grant: { ...m.grant, approvedBy: shownReviewer(m.grant.approvedBy) } } : {}),
+      ...(m.closedBy ? { closedBy: { ...m.closedBy, by: shownReviewer(m.closedBy.by) } } : {}),
+    },
+  };
+}
+
 interface People {
   nameOf: (memberId: string | null) => string | null;
   firstAdmin: string | null;
@@ -218,7 +243,7 @@ export function cardRightsService(db: Db) {
     async marker(companyId: string, who: Who, outputs: OutputRow[], asks: Array<AskedItem & { id: string }>) {
       const [decide, answer] = await Promise.all([decideViews(companyId, who, outputs), answerViews(companyId, who, asks)]);
       return {
-        card: <T extends { id: string }>(output: T): T & { decide: DecideView; yours: boolean } => ({ ...output, ...told(decide.get(output.id) ?? NOT_MINE) }),
+        card: <T extends { id: string }>(output: T): T & { decide: DecideView; yours: boolean } => ({ ...withoutSignIns(output), ...told(decide.get(output.id) ?? NOT_MINE) }),
         ask: <T extends { id: string }>(item: T): T & { decide: DecideView; yours: boolean } => ({ ...item, ...told(answer.get(item.id) ?? NOT_MINE) }),
       };
     },
