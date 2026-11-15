@@ -671,9 +671,12 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         character_maximum_length: number | null;
         numeric_precision: number | null;
         numeric_scale: number | null;
+        is_generated: string;
+        generation_expression: string | null;
       }[]>`
         SELECT column_name, data_type, udt_schema, udt_name, is_nullable, column_default,
-               character_maximum_length, numeric_precision, numeric_scale
+               character_maximum_length, numeric_precision, numeric_scale,
+               is_generated, generation_expression
         FROM information_schema.columns
         WHERE table_schema = ${schema_name} AND table_name = ${tablename}
         ORDER BY ordinal_position
@@ -706,7 +709,9 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         }
 
         let def = `  "${col.column_name}" ${typeStr}`;
-        if (col.column_default != null) def += ` DEFAULT ${col.column_default}`;
+        // A generated column is computed by Postgres: restore it as one, never as plain data.
+        if (col.is_generated === "ALWAYS" && col.generation_expression) def += ` GENERATED ALWAYS AS (${col.generation_expression}) STORED`;
+        else if (col.column_default != null) def += ` DEFAULT ${col.column_default}`;
         if (col.is_nullable === "NO") def += " NOT NULL";
         colDefs.push(def);
       }
@@ -857,12 +862,14 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
       if (excludedTableNames.has(currentTableKey) || (count[0]?.n ?? 0) === 0) continue;
 
       // Get column info for this table
-      const cols = await sql<{ column_name: string; data_type: string }[]>`
-        SELECT column_name, data_type
+      const allCols = await sql<{ column_name: string; data_type: string; is_generated: string }[]>`
+        SELECT column_name, data_type, is_generated
         FROM information_schema.columns
         WHERE table_schema = ${schema_name} AND table_name = ${tablename}
         ORDER BY ordinal_position
       `;
+      // Generated columns are left out: Postgres computes them again on restore.
+      const cols = allCols.filter((c) => c.is_generated !== "ALWAYS");
       const colNames = cols.map((c) => `"${c.column_name}"`).join(", ");
 
       emit(`-- Data for: ${schema_name}.${tablename} (${count[0]!.n} rows)`);
@@ -889,7 +896,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
       }
 
       const rowCursor = sql
-        .unsafe(`SELECT * FROM ${qualifiedTableName}`)
+        .unsafe(`SELECT ${colNames} FROM ${qualifiedTableName}`)
         .values()
         .cursor(BACKUP_DATA_CURSOR_ROWS) as AsyncIterable<unknown[][]>;
       for await (const rows of rowCursor) {

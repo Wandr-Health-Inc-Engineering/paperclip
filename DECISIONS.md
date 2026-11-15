@@ -1032,6 +1032,7 @@ Every core file touched, with reason. Everything else Tethr lives in new files.
 
 | File | Change | Why |
 |------|--------|-----|
+| `packages/db/src/backup-lib.ts` | 2026-11-15: a generated column is written back as `GENERATED ALWAYS AS (...) STORED` and left out of the copied rows (the row copy names its columns instead of `SELECT *`) | every database backup failed from 2026-11-10, when migration 0099 added the generated `tethr_memory_notes.search` column ("column search is a generated column"); test in `backup-lib.test.ts`. Upstreamable. Still open, upstream's: `runDatabaseRestore` can't read the default engine's COPY blocks (psql can) |
 | `packages/db/src/schema/index.ts` | + exports for `tethr_*` schema files | barrel is the only registration point |
 | `ui/src/main.tsx` | Imports `tethr-theme.css`. 2026-11-08: the service worker registers in production only; in dev it's unregistered and its cache cleared (a request that failed during a dev-server restart made it serve hours-old source modules, e.g. the old intro) | app entry is the only place both happen |
 | `packages/shared/src/index.ts` | + `export * from "./tethr.js"` (tethr's constants live in new `tethr*.ts` files; `constants.ts` itself was never changed, as this row once said it might be) | the package's one export point |

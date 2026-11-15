@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import postgres from "postgres";
 import { createBufferedTextFileWriter, runDatabaseBackup, runDatabaseRestore } from "./backup-lib.js";
@@ -353,4 +354,66 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
     },
     20_000,
   );
+
+  for (const backupEngine of ["javascript", "auto"] as const) {
+    it(
+      `backs up and restores a table with a generated column (${backupEngine} engine)`,
+      async () => {
+        const sourceConnectionString = await createTempDatabase();
+        const restoreConnectionString = await createSiblingDatabase(
+          sourceConnectionString,
+          `paperclip_generated_restore_${backupEngine}`,
+        );
+        const backupDir = createTempDir("paperclip-db-generated-backup-");
+        const sourceSql = postgres(sourceConnectionString, { max: 1, onnotice: () => {} });
+        const restoreSql = postgres(restoreConnectionString, { max: 1, onnotice: () => {} });
+
+        try {
+          // The shape of tethr_memory_notes (migration 0099): a search column Postgres computes.
+          await sourceSql.unsafe(`
+            CREATE TABLE "public"."backup_test_notes" (
+              "id" serial PRIMARY KEY,
+              "text" text NOT NULL,
+              "search" tsvector GENERATED ALWAYS AS (to_tsvector('english', "text")) STORED
+            );
+          `);
+          await sourceSql`INSERT INTO "public"."backup_test_notes" ("text") VALUES ('Paid search runs at thirty dollars a day')`;
+
+          const result = await runDatabaseBackup({
+            connectionString: sourceConnectionString,
+            backupDir,
+            retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1 },
+            filenamePrefix: "paperclip-test",
+            backupEngine,
+          });
+          if (backupEngine === "auto") {
+            // The default engine writes rows as COPY blocks, which runDatabaseRestore can't read
+            // back (psql can). Check the file instead: the column is defined as generated and is
+            // left out of the copied rows.
+            const dump = zlib.gunzipSync(fs.readFileSync(result.backupFile)).toString("utf8");
+            expect(dump).toContain(`"search" tsvector GENERATED ALWAYS AS (to_tsvector('english'::regconfig, text)) STORED`);
+            expect(dump).toContain(`COPY "public"."backup_test_notes" ("id", "text") FROM stdin;`);
+            return;
+          }
+          await runDatabaseRestore({ connectionString: restoreConnectionString, backupFile: result.backupFile });
+
+          const rows = await restoreSql.unsafe<{ text: string; matches: boolean }[]>(`
+            SELECT "text", "search" @@ to_tsquery('english', 'dollars') AS matches
+            FROM "public"."backup_test_notes"
+          `);
+          expect(rows).toEqual([{ text: "Paid search runs at thirty dollars a day", matches: true }]);
+          // Restored as a generated column, so new rows keep getting their search value.
+          const generated = await restoreSql.unsafe<{ is_generated: string }[]>(`
+            SELECT is_generated FROM information_schema.columns
+            WHERE table_name = 'backup_test_notes' AND column_name = 'search'
+          `);
+          expect(generated[0]?.is_generated).toBe("ALWAYS");
+        } finally {
+          await sourceSql.end();
+          await restoreSql.end();
+        }
+      },
+      30_000,
+    );
+  }
 });
