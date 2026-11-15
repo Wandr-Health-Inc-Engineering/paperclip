@@ -507,17 +507,18 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
  * lead's chat, whoever asked for the task the lead is on, else the person writing.
  */
 async function askerOfAssign(ctx: Scoped, caller: Caller, parentIssueId: string | null): Promise<string | null> {
-  if (caller.kind === "tethr") return ctx.threadId ? ((await ownChatsService(ctx.db).turnPerson(ctx.companyId, ctx.threadId, ctx.runId ?? null))?.memberId ?? null) : null;
-  if (parentIssueId) {
+  if (caller.kind === "lead" && parentIssueId) {
     const [parent] = await ctx.db.select().from(issues).where(and(eq(issues.id, parentIssueId), eq(issues.companyId, ctx.companyId)));
     return parent ? (taskAskOf(ctx.companyId, parent)?.memberId ?? null) : null;
   }
-  if (!ctx.runId) return null;
+  if (!ctx.runId || !ctx.threadId) return null;
   const [run] = await ctx.db
     .select({ sourceKey: tethrRouteRuns.sourceKey, memberId: tethrRouteRuns.requestedByMemberId })
     .from(tethrRouteRuns)
     .where(and(eq(tethrRouteRuns.id, ctx.runId), eq(tethrRouteRuns.companyId, ctx.companyId)));
-  return run && isTethrPersonTurn(run.sourceKey) ? run.memberId : null;
+  if (run?.memberId && isTethrPersonTurn(run.sourceKey)) return run.memberId;
+  // A turn tethr started in tethr's chats is the chat's person's (own-chats.ts turnPerson); in a lead's chat, nobody's.
+  return caller.kind === "tethr" && run ? ((await ownChatsService(ctx.db).turnPerson(ctx.companyId, ctx.threadId, ctx.runId))?.memberId ?? null) : null;
 }
 
 /** Someone who may not change the agent asked for this task: a card its person decides. */
@@ -546,12 +547,13 @@ async function assignTask(ctx: Scoped, caller: Caller, args: Record<string, unkn
   if (!tag.trim()) return { text: "assign_task: give agent (its @tag).", isError: true };
   const task = validateTask(args, "task");
   const team = teamService(ctx.db);
-  const target = await team.get(ctx.companyId, tag);
-  if (caller.kind === "lead" && (!target || target.leadTag !== caller.agent.tag)) {
-    return { text: `assign_task: ${tag} isn't on your sub-team. Check team_list.`, isError: true };
+  if (caller.kind === "lead") {
+    const target = await team.get(ctx.companyId, tag);
+    if (!target || target.leadTag !== caller.agent.tag) return { text: `assign_task: ${tag} isn't on your sub-team. Check team_list.`, isError: true };
   }
   // A person who may not change this agent doesn't hand it work (and its borrowed connections) at once: its person decides.
   const speaker = await speakerOf(ctx);
+  const target = speaker && speaker.role !== "admin" ? await team.get(ctx.companyId, tag) : null;
   if (target && speaker && !canChangeAgent(speaker, { ownerMemberId: target.owner?.memberId ?? null })) {
     return stageTaskCard(ctx, target, task, speaker.memberId, await peopleOf(ctx));
   }
