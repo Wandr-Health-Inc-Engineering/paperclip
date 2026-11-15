@@ -14,7 +14,7 @@ How:
 - Every fix came with a regression test that failed on the old code first.
 - Each fix round was merged and the full suites run before the next.
 
-Result: **6 High, 16 Medium, 13 Low found. All High and Medium are fixed.** The Low items are fixed
+Result: **6 High, 16 Medium, 10 Low found. All High and Medium are fixed.** The Low items are fixed
 or listed under "Still open". On a single-user install (the owner alone) most of these could not be
 reached: they matter once a second person signs in, and they are closed before that.
 
