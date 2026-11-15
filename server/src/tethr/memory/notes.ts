@@ -10,7 +10,7 @@ import { isUuid } from "../ids.js";
 import { overlap } from "../learn/lessons.js";
 import { HEALTH_REFUSAL, injectionReason, personalHealthReason } from "../screen.js";
 import { NO_EVIDENCE, type TurnEvidence } from "./evidence.js";
-import { areasAgree, conflictingFigure, differingFigure, figuresIn, noteMarks, RATE_SIGNAL, sameThing, STATE_SIGNAL } from "./truth.js";
+import { aboutChange, conflictingFigure, differingFigure, figuresIn, noteMarks, RATE_SIGNAL, STATE_SIGNAL, wordsBack, type ChangeStated } from "./truth.js";
 
 // tethr's memory without a ceiling (2026-11-10). Every note lives in
 // tethr_memory_notes for good, searchable with Postgres full-text search. The
@@ -203,6 +203,12 @@ export interface SaveInput {
   why?: string | null;
   /** What the turn saving it holds (evidence.ts). Without it, replacing someone else's note waits for a person. */
   evidence?: TurnEvidence;
+  /**
+   * Why a card to replace `older` can't be asked for now (the memory tool caps
+   * how many of one saver's replacements wait), or null. Asked before anything
+   * is saved: a replacement that would need a card is refused whole.
+   */
+  cardRefusal?: (older: Note, text: string) => Promise<string | null>;
 }
 
 /**
@@ -220,8 +226,12 @@ export interface SaveResult {
   duplicate: boolean;
   /** Older notes this one replaced (retired, still searchable). */
   replaced: Note[];
-  /** A replacement the saver asked for that waits for a person: the older note stays, marked, until then. */
-  needsApproval: { older: Note; why: string } | null;
+  /**
+   * A replacement the saver asked for that waits for a person. Until then it
+   * changes nothing: the older note stays as it was, unless it states a
+   * different figure for the same thing (`marked`, as any newer note would).
+   */
+  needsApproval: { older: Note; why: string; marked?: boolean } | null;
   /** Someone else's near-identical note, left as it is and marked (no replacement was asked for). */
   besideOf: Note | null;
   /** Older notes that state a different figure for the same thing, marked as possibly out of date (and still kept). */
@@ -231,18 +241,24 @@ export interface SaveResult {
 /** A note saved by a person (the Memory page, a name) rather than tethr or an agent. */
 export const isPersonNote = (note: Pick<Note, "savedBy">): boolean => !note.savedBy.startsWith("@");
 
-export interface ConflictInput {
-  /** The growth-map area the change is about; unset = any area. */
-  area?: string | null;
-  /** What changed, in a line. It's shown on each marked note as the reason. */
-  reason: string;
-  /** The figure now, e.g. "$30/day". Without it, figures are read from `reason`. */
-  figure?: string | null;
-  /** What it's about: a campaign id, a connection or a name a note must mention to be about it. */
-  subject?: string | null;
+/** A rule the team keeps: "Rule: …", "How we do it: …", "Not for us: …" (what applying a lesson saves). */
+export const isRuleNote = (note: Pick<Note, "text">): boolean => /^(?:rule|how we do it|not for us):/i.test(note.text.trim());
+
+/**
+ * A person's call to change (security audit C1, 2026-11-13): a person's note, a
+ * pinned note or a rule. From an agent's chat it is replaced only on a card, and
+ * a change recorded in a turn never stands in for a person's word on it.
+ */
+const personsCall = (note: Note): boolean => isPersonNote(note) || note.pinned || isRuleNote(note);
+
+/** A recorded change, as notes are checked against it. Its `reason` is shown on each marked note. */
+export interface ConflictInput extends ChangeStated {
   /** When it changed (default now). */
   since?: Date;
 }
+
+/** The notes a note may speak to: a shared note to shared ones, a person's own note to that person's. */
+const sameScope = (a: Pick<Note, "memberId">, b: Pick<Note, "memberId">): boolean => (a.memberId ?? null) === (b.memberId ?? null);
 
 const NOT_STALE = { staleSince: null, staleReason: null, staleNoteId: null } as const;
 const STALE_REASON_MAX = 160;
@@ -393,29 +409,23 @@ export function notesService(db: Db) {
    */
   async function flagOlder(companyId: string, note: Note, skip: Array<string | undefined>): Promise<Note[]> {
     if (!figuresIn(note.text).length) return [];
-    const others = (await activeOf(companyId, note.target as MemoryTarget)).filter((o) => o.id !== note.id && !skip.includes(o.id) && !o.staleSince);
+    const others = (await activeOf(companyId, note.target as MemoryTarget)).filter((o) => o.id !== note.id && !skip.includes(o.id) && !o.staleSince && sameScope(o, note));
     const outdated = others.filter((o) => conflictingFigure(o, note));
     return markStale(outdated, { since: new Date(), reason: `${note.savedBy} saved a newer note with a different figure`, noteId: note.id });
   }
 
   /**
-   * Mark notes that a recorded change may have made out of date: active notes
-   * whose area doesn't differ from the change's, that are about the same thing
-   * (they mention `subject`, or share an id or two subject words with what
-   * changed) and state a figure the change states differently. The mark shows
-   * wherever the note is rendered and clears when the note is changed, replaced,
-   * retired or confirmed. Returns the notes marked.
+   * Mark notes that a recorded change may have made out of date: shared active
+   * notes about what changed (truth.ts aboutChange: in its area, naming its
+   * subject or sharing an id or two subject words) that state a figure the
+   * change states differently. A note about one person is theirs: no change
+   * marks it. The mark shows wherever the note is rendered and clears when the
+   * note is changed, replaced, retired or confirmed. Returns the notes marked.
    */
   async function flagConflicts(companyId: string, input: ConflictInput): Promise<Note[]> {
-    const stated = [input.subject, input.figure, input.reason].filter(Boolean).join(" ");
     const figures = input.figure?.trim() || input.reason;
-    const subject = input.subject?.trim().toLowerCase();
-    const rows = await db.select().from(notes).where(and(eq(notes.companyId, companyId), eq(notes.status, "active"), isNull(notes.staleSince)));
-    const outdated = rows.filter((n) => {
-      if (!areasAgree(n.area, input.area)) return false;
-      const about = (subject ? n.text.toLowerCase().includes(subject) : false) || sameThing(n.text, stated);
-      return about && differingFigure(n.text, figures) !== null;
-    });
+    const rows = await db.select().from(notes).where(and(eq(notes.companyId, companyId), eq(notes.status, "active"), isNull(notes.staleSince), isNull(notes.memberId)));
+    const outdated = rows.filter((n) => aboutChange(n, input) && differingFigure(n.text, figures) !== null);
     return markStale(outdated, { since: input.since ?? new Date(), reason: safeLine(input.reason, STALE_REASON_MAX, "a recorded change"), noteId: null });
   }
 
@@ -431,7 +441,7 @@ export function notesService(db: Db) {
       let marked = 0;
       for (const [i, older] of rows.entries()) {
         if (older.staleSince) continue;
-        const newer = rows.slice(0, i).find((n) => n.updatedAt.getTime() > older.updatedAt.getTime() && conflictingFigure(older, n));
+        const newer = rows.slice(0, i).find((n) => n.updatedAt.getTime() > older.updatedAt.getTime() && sameScope(older, n) && conflictingFigure(older, n));
         if (!newer) continue;
         marked += (await markStale([older], { since: newer.updatedAt, reason: `${newer.savedBy} saved a newer note with a different figure`, noteId: newer.id })).length;
       }
@@ -463,8 +473,9 @@ export function notesService(db: Db) {
 
   /**
    * Retire `older` as replaced by `newer` (no curation; callers curate once).
-   * The newer note takes over what a person gave the older one: its pin and its
-   * growth-map area. Notes the older one had marked now point at the newer one.
+   * The newer note takes the older one's growth-map area, never its pin: a pin
+   * is a person's choice about that note. Notes the older one had marked now
+   * point at the newer one.
    */
   async function retireAsReplaced(older: Note, newer: Note, by: string, why: string): Promise<Note> {
     if (older.inCore) await changeMemory(older.companyId, older.target as MemoryTarget, [{ action: "remove", old_text: older.text }], { by: "replaced" });
@@ -474,9 +485,7 @@ export function notesService(db: Db) {
       .set({ status: "retired", inCore: false, pinned: false, updatedAt: now, replacedBy: by, replacedByNoteId: newer.id, replacedAt: now, replacedReason: why, ...NOT_STALE })
       .where(eq(notes.id, older.id))
       .returning();
-    if ((older.pinned && !newer.pinned) || (older.area && !newer.area)) {
-      await db.update(notes).set({ pinned: newer.pinned || older.pinned, area: newer.area ?? older.area }).where(eq(notes.id, newer.id));
-    }
+    if (older.area && !newer.area) await db.update(notes).set({ area: older.area }).where(eq(notes.id, newer.id));
     await db.update(notes).set({ staleNoteId: newer.id }).where(eq(notes.staleNoteId, older.id));
     return retired!;
   }
@@ -501,14 +510,20 @@ export function notesService(db: Db) {
 
   /**
    * May `input`'s saver replace `older` at once? Its own note: yes. Someone
-   * else's: only on evidence in the same turn. A person's message covers any
-   * note; a recorded change covers notes tethr or an agent saved, never a person's.
+   * else's only on evidence in the same turn, about that note:
+   * - a message the person typed in that chat that backs it (truth.ts
+   *   wordsBack: about what both notes say, or stating the newer figure); from
+   *   an agent's chat, never for a person's call (their note, a pinned note, a rule);
+   * - a change recorded in that turn about what the older note says, never
+   *   for a person's call.
+   * A card a person answered is no evidence: tethr wrote its words.
    */
   function replaceBasis(older: Note, input: SaveInput): string | null {
     const evidence = input.evidence ?? NO_EVIDENCE;
     if (older.savedBy === (input.agentTag ?? input.by)) return "its own newer note";
-    if (evidence.person) return "in a turn a person started in that chat";
-    if (evidence.change && !isPersonNote(older)) return "a change was recorded in that turn";
+    const theirs = personsCall(older);
+    if (evidence.said !== null && !(input.agentTag && theirs) && wordsBack(evidence.said, older.text, input.text)) return "in a turn a person started in that chat";
+    if (!theirs && evidence.changes.some((c) => aboutChange(older, c))) return "a change was recorded in that turn";
     return null;
   }
 
@@ -535,8 +550,12 @@ export function notesService(db: Db) {
     if (refused) throw new NoteError(refused);
     // Notes that reached the memory file another way are in the table first, so they count as duplicates.
     await serialized(`${companyId}:${input.target}`, () => syncFromCore(companyId, input.target));
-    const named = input.replaces?.trim() ? await findNamed(companyId, input.target, input.replaces, { memberId: input.memberId ?? null }) : null;
     const about = input.memberId ?? null;
+    const named = input.replaces?.trim() ? await findNamed(companyId, input.target, input.replaces, { memberId: about }) : null;
+    if (named && !sameScope(named, { memberId: about })) throw new NoteError("A note about one person and a shared note never take each other's place.");
+    // A replacement that would wait for a person is refused whole when no card can be asked for now.
+    const refusedCard = named && named.text !== text && !replaceBasis(named, { ...input, text }) && input.cardRefusal ? await input.cardRefusal(named, text) : null;
+    if (refusedCard) throw new NoteError(refusedCard);
     const similar = await search(companyId, text, { target: input.target, limit: 8, includeCore: true, view: { memberId: about } });
     // A person's own note and a shared one never stand in for each other.
     const twin = similar.find((n) => n.id !== named?.id && (n.memberId ?? null) === about && (n.text === text || overlap(n.text, text) >= DUPLICATE_OVERLAP)) ?? null;
@@ -579,15 +598,19 @@ export function notesService(db: Db) {
     let needsApproval: SaveResult["needsApproval"] = null;
     let besideOf: Note | null = null;
     if (older) {
-      const basis = replaceBasis(older, input);
+      const basis = replaceBasis(older, { ...input, text });
       const given = input.why ? safeLine(input.why, REPLACE_WHY_MAX, "") : "";
       const why = [basis ?? "approved on a card", given].filter(Boolean).join("; ");
       if (basis) {
         replaced.push(await retireAsReplaced(older, saved, input.by, why));
       } else if (named) {
-        await markStale([older], { since: new Date(), reason: `${input.by} saved a newer note and asked to replace this one`, noteId: saved.id });
-        needsApproval = { older, why };
-      } else {
+        // Asking changes nothing until a person says yes (security audit C3): the older note is
+        // marked only as any newer note would mark it, for a different figure about the same thing.
+        const marked = conflictingFigure(older, saved)
+          ? (await markStale([older], { since: new Date(), reason: `${input.by} saved a newer note with a different figure`, noteId: saved.id })).length > 0
+          : false;
+        needsApproval = { older, why, marked };
+      } else if (!(input.agentTag && personsCall(older))) {
         await markStale([older], { since: new Date(), reason: `${input.by} saved a newer version of this note`, noteId: saved.id });
         besideOf = older;
       }
@@ -598,7 +621,7 @@ export function notesService(db: Db) {
     const crowded = outdated.some((n) => n.inCore) && crowds(companyId, input.target, saved);
     const flagged: Note[] = [];
     for (const n of outdated) {
-      const basis = crowded && n.inCore ? replaceBasis(n, input) : null;
+      const basis = crowded && n.inCore ? replaceBasis(n, { ...input, text }) : null;
       if (basis) replaced.push(await retireAsReplaced(n, saved, input.by, `${basis}; it states the newer figure`));
       else flagged.push(n);
     }
@@ -905,8 +928,10 @@ export interface ReplaceChange {
   /** Who saved the newer note. */
   by: string;
   why: string;
-  /** The chat that asked: it hears once the card is approved. */
+  /** The chat that asked: it hears once the card is decided. */
   threadId?: string;
+  /** The newer note was saved by this request (false: it was already kept). Turned down, a note saved for it is retired. */
+  newNote?: boolean;
 }
 
 /** An approved replacement card: the older note is retired as replaced, and the chat that asked hears. */
@@ -917,6 +942,30 @@ export async function applyReplaceChange(db: Db, companyId: string, change: Repl
   if (typeof change.threadId === "string" && change.threadId) {
     const said = retired.text.length > 80 ? `${retired.text.slice(0, 80)}…` : retired.text;
     await addNote(companyId, change.threadId, `Approved: your newer note took the place of "${said}" in memory. The old note is retired.`).catch(logFailure("telling a chat its note replacement was approved", { companyId }));
+  }
+}
+
+/**
+ * A replacement card turned down (or closed by a comment): the older note stands
+ * as it was, without any mark the newer note put on it, and a newer note saved
+ * for this request is retired (kept and searchable, out of every turn). The
+ * chat that asked hears it, unless a comment closed the card (it hears the
+ * comment). A note that's already gone is left as it is.
+ */
+export async function refuseReplaceChange(db: Db, companyId: string, change: ReplaceChange, opts: { tellChat: boolean }): Promise<void> {
+  const olderId = change.ids?.[0];
+  if (typeof olderId !== "string" || !isUuid(olderId) || typeof change.newId !== "string" || !isUuid(change.newId)) return;
+  const svc = notesService(db);
+  const [older, newer] = await Promise.all([svc.get(companyId, olderId), svc.get(companyId, change.newId)]);
+  if (older?.staleNoteId === change.newId) await db.update(tethrMemoryNotes).set(NOT_STALE).where(eq(tethrMemoryNotes.id, olderId));
+  if (newer?.status === "active" && change.newNote !== false) await svc.retire(companyId, newer.id);
+  if (opts.tellChat && typeof change.threadId === "string" && change.threadId && older) {
+    const said = older.text.length > 80 ? `${older.text.slice(0, 80)}…` : older.text;
+    await addNote(
+      companyId,
+      change.threadId,
+      `Not approved: your newer note did not take the place of "${said}", which stands as it was.${change.newNote !== false ? " Your newer note is retired." : ""} Don't ask again unless someone does.`,
+    ).catch(logFailure("telling a chat its note replacement was turned down", { companyId }));
   }
 }
 

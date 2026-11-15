@@ -1,6 +1,5 @@
 import type { Db } from "@paperclipai/db";
 import { approverOf } from "../assistant/grants.js";
-import { maskPrivate, personalHealthReason } from "../screen.js";
 import { recordChange as logConnectorChange, recordChangeOutcome, type ConnectorChange } from "../spend/log.js";
 import { recordChangeSafely } from "./changes.js";
 import { byTag, personName } from "./who.js";
@@ -52,21 +51,27 @@ export async function actionRan(db: Db, companyId: string, entry: ActionEntry, c
   if (entry.ok) await feedAction(db, companyId, logged, change);
 }
 
+/** A tool's own words: "mcp__claude_ai_Gmail__send_message" is "send message" (a Slack tool's "slack_" left off). */
+function toolWords(tool: string): string {
+  return tool.replace(/^mcp__.+?__/, "").replace(/^slack_/, "").replace(/[-_]+/g, " ").trim();
+}
+
 /**
- * The feed's line for a call to an outside connector: the gate's own summary,
- * with addresses and long numbers masked, and nothing at all when it names a
- * person's health detail. It's read in every chat, so it carries no more than
- * what happened.
+ * The feed's line for a call to an outside connector (security audit C5,
+ * 2026-11-13): the connection, the kind of action in the tool's own words, and
+ * whether it went to someone outside the company. Names only: nothing from the
+ * call's input (no subject, title, file name, address, channel or body), since
+ * every chat and the live map read it.
  */
-export function outsideSummary(connector: string, summary: string): string {
-  return personalHealthReason(summary) ? `${connector}: an action (details left out)` : maskPrivate(summary);
+export function outsideSummary(connector: string, tool: string, cls: string): string {
+  return `${connector}: ${toolWords(tool) || "an action"}${cls === "public" ? " to someone outside the company" : ""}`;
 }
 
 async function feedAction(db: Db, companyId: string, entry: ConnectorChange, change: ToolChange | null): Promise<void> {
   await recordChangeSafely(db, companyId, {
     by: byTag(entry.by),
     kind: entry.cls === "money" ? "spend" : "action",
-    summary: change?.summary ?? outsideSummary(entry.connector, entry.summary),
+    summary: change?.summary ?? outsideSummary(entry.connector, entry.tool, entry.cls),
     how: entry.how,
     approvedBy: entry.approvedBy ?? null,
     threadId: entry.threadId ?? null,

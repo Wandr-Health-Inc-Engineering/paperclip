@@ -94,11 +94,25 @@ interface StoredToolSetting {
   autonomy?: { spend?: { mode?: string; monthlyCapUsd?: number | null } };
 }
 
+/** Connections whose approved budget was ever set or cleared (the feed keeps every budget change). */
+async function budgetsDecided(db: Db, companyId: string): Promise<Set<string>> {
+  const rows = await db
+    .selectDistinct({ connector: tethrChanges.connector })
+    .from(tethrChanges)
+    .where(and(eq(tethrChanges.companyId, companyId), eq(tethrChanges.kind, "budget")));
+  return new Set(rows.map((r) => r.connector).filter((c): c is string => !!c));
+}
+
 /**
  * Before there was one budget per connection, an agent's own settings could
- * carry a cap a person had set there. Where a connection has no approved
- * budget yet, the lowest such cap (so nobody is let loose further than a
- * person allowed) becomes the connection's. Idempotent. Returns how many moved.
+ * carry a cap a person had set there. Where a connection has never had an
+ * approved budget, the lowest such cap (so nobody is let loose further than a
+ * person allowed) becomes the connection's, once, and the feed says so. A
+ * connection whose budget was ever set or cleared is a person's decision and is
+ * never filled again from an agent's settings: a budget an admin cleared stays
+ * cleared (security audit Q1, 2026-11-13). Each agent stays held to the lower of
+ * its own cap and the budget (agent-settings.ts underBudget), so this never lets
+ * an agent spend more on its own than a person gave it. Returns how many moved.
  */
 export async function healBudgets(db: Db): Promise<number> {
   const rows = await db
@@ -120,8 +134,9 @@ export async function healBudgets(db: Db): Promise<number> {
   }
   let moved = 0;
   for (const [companyId, caps] of lowest) {
+    const decided = await budgetsDecided(db, companyId);
     for (const [connector, cap] of caps) {
-      if (approvedBudget(getIntegrations(companyId), connector) !== null) continue;
+      if (decided.has(connector) || approvedBudget(getIntegrations(companyId), connector) !== null) continue;
       await setApprovedBudget(db, companyId, connector, cap, { by: TETHR, how: "auto", why: "Carried over from an agent's own settings: there is one budget per connection now." });
       moved += 1;
     }

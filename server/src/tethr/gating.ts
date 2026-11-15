@@ -13,6 +13,7 @@ import { logger } from "../middleware/logger.js";
 import { driveService } from "./drive.js";
 import { instantiateAgentFromSpec } from "./factory.js";
 import type { Decider } from "./identity.js";
+import type { ReplaceChange } from "./memory/notes.js";
 import { notificationService } from "./notify.js";
 import { trackerService, type TrackerName } from "./state.js";
 
@@ -572,6 +573,14 @@ export function gatingService(db: Db) {
       .returning();
     if (output.kind === "memory_change") {
       const meta = (output.meta ?? {}) as Record<string, unknown>;
+      // A replacement nobody approved leaves nothing behind (security audit C3).
+      const change = meta.change as ReplaceChange | undefined;
+      if (input.decision === "reject" && change?.action === "replace") {
+        const { refuseReplaceChange } = await import("./memory/notes.js");
+        await refuseReplaceChange(db, input.companyId, change, { tellChat: !byComment }).catch((err: unknown) =>
+          logger.warn({ err, outputId: output.id }, "[tethr] undoing a turned-down memory replacement failed"),
+        );
+      }
       if (typeof meta.studyId === "string") {
         const { updateStudy } = await import("./learn/studies.js");
         await updateStudy(input.companyId, meta.studyId, (st) => ({
@@ -656,7 +665,7 @@ export function gatingService(db: Db) {
     const asker = typeof meta.agentTag === "string" && meta.agentTag !== "@tethr" ? meta.agentTag : null;
     // A call to an outside connector can name people; tethr's own tools (Google Ads) name campaigns.
     const ownTool = typeof meta.toolName === "string" && meta.toolName.startsWith("mcp__tethr__");
-    const title = output.kind === "external_action" && !ownTool ? outsideSummary(String(meta.connector ?? "A connector"), output.title) : output.title;
+    const title = output.kind === "external_action" && !ownTool ? outsideSummary(String(meta.connector ?? "A connector"), String(meta.toolName ?? ""), String(meta.cls ?? "")) : output.title;
     await recordChangeSafely(db, input.companyId, {
       by: input.decidedBy ? { kind: "person", name: input.decidedBy.name } : await reviewerBy(db, input.companyId, input.reviewer),
       kind: "approval",

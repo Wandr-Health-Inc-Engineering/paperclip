@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { Router, type Request, type Response } from "express";
 import { and, desc, eq, gte, inArray, like, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import {
   activityLog,
   agents,
@@ -1070,6 +1071,7 @@ export function tethrRoutes(db: Db) {
       companyId,
       threadId: question.threadId,
       text: answerText(question),
+      kind: "card",
       requestedByUserId: userId,
       fromMemberId: caller.memberId,
     });
@@ -1108,6 +1110,7 @@ export function tethrRoutes(db: Db) {
       companyId,
       threadId: result.checklist.threadId,
       text: checklistDoneText(result.checklist),
+      kind: "card",
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
       fromMemberId: caller.memberId,
     });
@@ -1153,7 +1156,7 @@ export function tethrRoutes(db: Db) {
       return null;
     }
     // Only a person's own message: a turn tethr started (a task, a check-in) isn't theirs to rewrite.
-    if (run.invocationSource !== "chat" || run.sourceKey !== null) {
+    if (run.invocationSource !== "chat" || !isTethrPersonTurn(run.sourceKey)) {
       res.status(409).json({ error: "Only a message you sent can be changed." });
       return null;
     }
@@ -1669,6 +1672,7 @@ export function tethrRoutes(db: Db) {
         companyId,
         threadId: closed.threadId,
         text: cardCommentText(closed.output?.title ?? "", comment),
+        kind: "card",
         requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
         fromMemberId: caller.memberId,
       });

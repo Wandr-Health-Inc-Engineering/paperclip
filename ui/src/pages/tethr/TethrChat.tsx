@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import {
   ArrowRight,
   ArrowUp,
@@ -384,7 +385,7 @@ export function TethrChat() {
   const empty = !isLoading && !allRuns.length && !pendingHere && !looseCards.length && !looseChecklists.length;
 
   // The newest turn a person or tethr took here: only its limit or sign-in card offers buttons.
-  const newestTurnId = [...conversation].reverse().find((r) => r.invocationSource === "chat" && (!r.sourceKey || r.sourceKey === "chat-system"))?.id ?? null;
+  const newestTurnId = [...conversation].reverse().find((r) => r.invocationSource === "chat" && (isTethrPersonTurn(r.sourceKey) || r.sourceKey === "chat-system"))?.id ?? null;
   // One turn of the chat (agents' reports are grouped separately, in TeamUpdates).
   const renderRun = (run: TethrChatRun) => (
     <div key={run.id} data-run-id={run.id}>

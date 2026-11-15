@@ -9,6 +9,7 @@
 import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companies, heartbeatRuns, tethrRouteRuns } from "@paperclipai/db";
+import { TETHR_CARD_ANSWER_SOURCE } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
 import { raiseAlert, serverErrorAlert, shouldAlert, __resetAlertThrottle } from "./health/alerts.js";
 import {
@@ -92,7 +93,7 @@ export function checksFrom(facts: HealthFacts, now: Date = new Date()): HealthCh
 }
 
 /** The sources a model turn runs under (a card in a chat is a row too, and isn't a turn). */
-const MODEL_TURN_SOURCES = ["chat-system", "tethr-study"];
+const MODEL_TURN_SOURCES = ["chat-system", "tethr-study", TETHR_CARD_ANSWER_SOURCE];
 
 /**
  * Chat turns that finished in the last `minutes`, in every company, and how

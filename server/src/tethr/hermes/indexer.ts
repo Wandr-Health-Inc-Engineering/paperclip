@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companies, tethrRouteRuns } from "@paperclipai/db";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import { listSideChats, mainThreadId } from "../chats.js";
 import { stableThreadId } from "../ids.js";
 import { logFailure } from "../best-effort.js";
@@ -49,14 +50,15 @@ export const TETHR_SOURCE = "tethr";
 
 /**
  * Turns worth remembering: finished turns the chat runner ran (a person's
- * message, or a turn tethr started), with an answer, outside the Ideas chat.
+ * message or a card they answered, or a turn tethr started), with an answer,
+ * outside the Ideas chat.
  * Cards written straight into a chat (ideas, agent reports) are not turns: an
  * idea comes out of a private turn, and a report is already in its agent's chat.
  */
 export function indexable(row: Pick<RunRow, "companyId" | "invocationSource" | "status" | "resultText" | "llmProvider" | "threadId" | "sourceKey">): boolean {
   return (
     row.invocationSource === "chat" &&
-    (row.sourceKey === null || row.sourceKey === "chat-system") &&
+    (isTethrPersonTurn(row.sourceKey) || row.sourceKey === "chat-system") &&
     row.status === "done" &&
     Boolean(row.resultText?.trim()) &&
     row.llmProvider !== "throttle" &&

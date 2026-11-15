@@ -212,6 +212,44 @@ export function areasAgree(a: string | null | undefined, b: string | null | unde
   return !a || !b || a === b;
 }
 
+/** A recorded change as memory checks it: what changed, in a line, and what it's about. */
+export interface ChangeStated {
+  /** The growth-map area the change is about; unset = any area. */
+  area?: string | null;
+  /** What changed, in a line. */
+  reason: string;
+  /** The figure now, e.g. "$30/day". */
+  figure?: string | null;
+  /** What it's about: a campaign id, a connection or a name a note must mention to be about it. */
+  subject?: string | null;
+}
+
+/** Is a note about what a recorded change changed: in its area, and naming its subject or sharing what it's about? */
+export function aboutChange(note: Stated, change: ChangeStated): boolean {
+  if (!areasAgree(note.area, change.area)) return false;
+  const subject = change.subject?.trim().toLowerCase();
+  if (subject && note.text.toLowerCase().includes(subject)) return true;
+  return sameThing(note.text, [change.subject, change.figure, change.reason].filter(Boolean).join(" "));
+}
+
+function sameFigure(a: Figure, b: Figure): boolean {
+  if (a.kind !== b.kind) return false;
+  return a.kind === "money" ? sameMoney(a, b) : a.noun === b.noun && a.value === b.value;
+}
+
+/**
+ * Does what a person wrote back a newer note taking an older one's place
+ * (security audit C1, 2026-11-13)? Only when it's about what both notes say, or
+ * it states the newer note's figure where the older note states another. "Yes",
+ * "thanks" or a message about something else is no backing.
+ */
+export function wordsBack(said: string, older: string, newer: string): boolean {
+  if (sameThing(said, older) && sameThing(said, newer)) return true;
+  if (!differingFigure(older, newer)) return false;
+  const stated = figuresIn(said);
+  return figuresIn(newer).some((f) => stated.some((s) => sameFigure(f, s)));
+}
+
 export interface Stated {
   text: string;
   area?: string | null;

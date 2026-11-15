@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Paperclip, Pencil, X } from "lucide-react";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import { tethrApi, tethrKeys, type TethrChatRun } from "@/api/tethr";
 import { enterSends } from "@/lib/tethr-composer";
 
@@ -10,11 +11,11 @@ import { enterSends } from "@/lib/tethr-composer";
 // order when tethr finishes; until one starts you can change its words or take
 // it back. The transcript shows only what tethr has started on.
 
-/** A person's messages still waiting behind a turn that's running in the same chat. */
+/** A person's messages (typed, or a card they answered) still waiting behind a turn that's running in the same chat. */
 export function waitingBehind(runs: TethrChatRun[], terminal: Set<string>): TethrChatRun[] {
   const firstActive = runs.findIndex((r) => !terminal.has(r.status));
   if (firstActive < 0) return [];
-  return runs.slice(firstActive + 1).filter((r) => r.status === "queued" && r.invocationSource === "chat" && r.sourceKey === null);
+  return runs.slice(firstActive + 1).filter((r) => r.status === "queued" && r.invocationSource === "chat" && isTethrPersonTurn(r.sourceKey));
 }
 
 export function QueuedTray({

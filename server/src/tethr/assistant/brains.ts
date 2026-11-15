@@ -2,7 +2,7 @@ import { and, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companies, tethrRouteRuns } from "@paperclipai/db";
 import type { AdapterExecutionResult } from "@paperclipai/adapter-utils";
-import { tethrLighterModel, type TethrModelChoice, type TethrModelJob, type TethrRunBrain, type TethrRunLimit, type TethrRunMeta } from "@paperclipai/shared";
+import { isTethrPersonTurn, tethrLighterModel, type TethrModelChoice, type TethrModelJob, type TethrRunBrain, type TethrRunLimit, type TethrRunMeta } from "@paperclipai/shared";
 import { logFailure } from "../best-effort.js";
 import * as chats from "../chats.js";
 import { firstAdmin } from "../identity.js";
@@ -376,7 +376,7 @@ function turnOf(input: TurnBrainInput): BrainTurn {
   const session = chats.getSession(input.companyId, input.threadId);
   return {
     job: input.job,
-    personTurn: input.row.sourceKey === null,
+    personTurn: isTethrPersonTurn(input.row.sourceKey),
     senderMemberId: input.row.requestedByMemberId,
     agent: input.agent,
     // A session saved before brains were recorded was made on this Mac's login.

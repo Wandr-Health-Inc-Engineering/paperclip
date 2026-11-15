@@ -17,7 +17,7 @@ import { runTethrTool, TETHR_TOOL_DEFS } from "../tethr/assistant/tethr-tools.ts
 import * as chats from "../tethr/chats.ts";
 import { outsideSummary } from "../tethr/facts/actions.ts";
 import { budgetSummary, healBudgets } from "../tethr/facts/budget.ts";
-import { byImportance, changedInRun, changeLine, changeNote, DESCRIPTION_LEFT_OUT, isMaterial, recentChanges, recentChangesContextText, recordChange, type Change } from "../tethr/facts/changes.ts";
+import { byImportance, changeLine, changeNote, DESCRIPTION_LEFT_OUT, isMaterial, recentChanges, recentChangesContextText, recordChange, type Change } from "../tethr/facts/changes.ts";
 import { clearLiveCache, rightNowContextText } from "../tethr/facts/live.ts";
 import { connectionOwner, ownerHold, type OwnerCandidate } from "../tethr/facts/owners.ts";
 import { agentChanges, integrationsChanges, type AgentFacts } from "../tethr/facts/settings-feed.ts";
@@ -79,11 +79,11 @@ describe("one truth: the change feed in words", () => {
     const approved = change({ summary: `set "Malaria test"'s daily budget from $40 to $30 in Google Ads`, how: "approved", approvedBy: "Sam Rivera" });
     expect(changeLine(approved, "America/New_York")).toBe(`@paid-ads: set "Malaria test"'s daily budget from $40 to $30 in Google Ads (approved by Sam Rivera) · Nov 11, 2:00 am`);
     expect(changeLine(change({}), "America/New_York")).toMatch(/\(on its own\) · Nov 11, 2:00 am$/);
-    // A person's decision is their own word: no "how".
-    expect(changeLine(change({ actorKind: "person", actor: "Sam Rivera", kind: "decision", how: "by_hand", summary: "decided in @paid-ads's chat: Daily budget: $30 a day" }), "UTC")).toBe(
-      "Sam Rivera: decided in @paid-ads's chat: Daily budget: $30 a day · Nov 11, 7:00 am",
-    );
+    // A decision is the agent's record of a person's message: no "how", and (security audit C2) never "go by this".
+    const decision = change({ kind: "decision", how: "auto", summary: "recorded from Sam Rivera's message in its chat: Daily budget: $30 a day" });
+    expect(changeLine(decision, "UTC")).toBe("@paid-ads: recorded from Sam Rivera's message in its chat: Daily budget: $30 a day · Nov 11, 7:00 am");
     expect(changeNote(approved, "America/New_York")).toMatch(/^Changed since your last turn, from tethr's own record: @paid-ads: set .* Go by this over anything said earlier in this chat\.$/);
+    expect(changeNote(decision, "UTC")).toBe("Changed since your last turn, from tethr's own record: @paid-ads: recorded from Sam Rivera's message in its chat: Daily budget: $30 a day · Nov 11, 7:00 am.");
     expect(budgetSummary("Google Ads", null, 1200)).toBe("set the approved Google Ads budget to $1,200 a month");
     expect(budgetSummary("Google Ads", 1200, 900)).toBe("lowered the approved Google Ads budget from $1,200 to $900 a month");
     expect(budgetSummary("Google Ads", 900, null)).toBe("cleared the approved Google Ads budget (it was $900 a month)");
@@ -107,9 +107,11 @@ describe("one truth: the change feed in words", () => {
     expect(recentChangesContextText([], "UTC")).toBeNull();
   });
 
-  it("masks what an outside connector's call names, and drops a person's health detail", () => {
-    expect(outsideSummary("Gmail", "Email to jane@partner.com — “Intro”")).toBe("Email to [email] — “Intro”");
-    expect(outsideSummary("Gmail", "Email — “Jane Doe has malaria and needs a refill”")).toBe("Gmail: an action (details left out)");
+  it("names an outside connector's call by the connection and the tool only, never what it carried (security audit C5)", () => {
+    expect(outsideSummary("Gmail", "mcp__claude_ai_Gmail__send_message", "public")).toBe("Gmail: send message to someone outside the company");
+    expect(outsideSummary("Gmail", "mcp__claude_ai_Gmail__send_message", "write")).toBe("Gmail: send message");
+    expect(outsideSummary("Slack", "mcp__claude_ai_Slack__slack_send_message", "write")).toBe("Slack: send message");
+    expect(outsideSummary("Stripe", "", "money")).toBe("Stripe: an action");
   });
 
   it("reads what a Google Ads call touches", () => {
@@ -300,10 +302,10 @@ describePg("one truth: the budget incident, end to end", () => {
   };
   const mainThread = () => chats.mainThreadId(companyId);
   /** A turn in a chat, for the gate and the tools endpoint: a person's own message unless `system`. */
-  async function turnIn(threadId: string, opts: { system?: boolean } = {}) {
+  async function turnIn(threadId: string, opts: { system?: boolean; said?: string } = {}) {
     const [row] = await db
       .insert(tethrRouteRuns)
-      .values({ companyId, requestText: "x", invocationSource: "chat", threadId, status: "done", hops: [], sourceKey: opts.system ? "chat-system" : null, requestedByUserId: opts.system ? null : "local-board" })
+      .values({ companyId, requestText: opts.said ?? "x", invocationSource: "chat", threadId, status: "done", hops: [], sourceKey: opts.system ? "chat-system" : null, requestedByUserId: opts.system ? null : "local-board" })
       .returning();
     return row!;
   }
@@ -460,8 +462,9 @@ describePg("one truth: the budget incident, end to end", () => {
       fromValue: "$40 a day",
       toValue: "$30 a day",
     });
-    expect(await changedInRun(companyId, again.run.id)).toBe(true);
-    expect(await changedInRun(companyId, first.run.id)).toBe(false);
+    // The turn that made it is known by its run (memory's evidence seam reads the feed by run).
+    expect((await recentChanges(db, companyId, { runId: again.run.id })).map((c) => c.id)).toEqual([recorded!.id]);
+    expect(await recentChanges(db, companyId, { runId: first.run.id })).toEqual([]);
 
     // The main chat has a note about it; the agent's own chat has none about its own change.
     const line = `@paid-ads: set "Malaria test"'s daily budget from $40 to $30 in Google Ads (approved by Sam Rivera)`;
@@ -685,31 +688,34 @@ describePg("one truth: the budget incident, end to end", () => {
     await request(app).put(`/api/tethr/${companyId}/integrations`).send({ connectors: { "Google Ads": { owner: lead.tag } } }).expect(200);
   });
 
-  it("records a decision only in a turn a person started in that chat, and tells the other chats", async () => {
+  it("records a decision only in a person's typed words in that chat, as the agent's record, and tells the other chats", async () => {
     await chats.takeNotes(companyId, mainThread());
     await chats.takeNotes(companyId, lead.threadId);
-    const personTurn = await turnIn(lead.threadId);
+    const personTurn = await turnIn(lead.threadId, { said: "Daily budget for the malaria test: $30 a day, two ad groups." });
     const said = await callTool(lead.threadId, personTurn.id, "record_decision", { what: "Daily budget for the malaria test", value: "$30 a day, two ad groups" });
     expect(said.isError).toBe(false);
     expect(said.content[0]!.text).toMatch(/^Recorded: Daily budget for the malaria test: \$30 a day, two ad groups\./);
     const [decision] = await feed(["decision"]);
     expect(decision).toMatchObject({
-      actorKind: "person",
-      actor: "Sam Rivera",
-      summary: "decided in @paid-ads's chat: Daily budget for the malaria test: $30 a day, two ad groups",
-      how: "by_hand",
+      actorKind: "agent",
+      actor: "@paid-ads",
+      summary: "recorded from Sam Rivera's message in its chat: Daily budget for the malaria test: $30 a day, two ad groups",
+      how: "auto",
       threadId: lead.threadId,
       runId: personTurn.id,
-      meta: { recordedBy: "@paid-ads" },
+      meta: { recordedBy: "@paid-ads", saidBy: "Sam Rivera" },
     });
-    expect(waitingNotes(mainThread()).some((n) => n.includes("Sam Rivera: decided in @paid-ads's chat: Daily budget for the malaria test: $30 a day, two ad groups · "))).toBe(true);
+    expect(waitingNotes(mainThread()).some((n) => n.includes("@paid-ads: recorded from Sam Rivera's message in its chat: Daily budget for the malaria test: $30 a day, two ad groups · "))).toBe(true);
     expect(waitingNotes(lead.threadId)).toEqual([]);
+    // A figure the person didn't write is refused (security audit C2).
+    const other = await callTool(lead.threadId, personTurn.id, "record_decision", { what: "Daily budget", value: "$500 a day" });
+    expect(other.content[0]!.text).toMatch(/nothing was recorded\. "500" isn't in what the person wrote/);
 
     // Refused in a turn tethr started (a task, a check-in, an approval's follow-up), and without a turn at all.
     const systemTurn = await turnIn(lead.threadId, { system: true });
     const refused = await callTool(lead.threadId, systemTurn.id, "record_decision", { what: "Daily budget", value: "$500 a day" });
     expect(refused.isError).toBe(true);
-    expect(refused.content[0]!.text).toMatch(/nothing was recorded\. It only records a decision the person made in their own message in this chat/);
+    expect(refused.content[0]!.text).toMatch(/nothing was recorded\. It only records a decision the person typed in this chat/);
     expect((await runTethrTool("record_decision", { what: "Daily budget", value: "$500 a day" }, { workspaceDir: workspaceDir().dir, db, companyId, threadId: lead.threadId })).isError).toBe(true);
     // A turn from another chat doesn't count for this one.
     const elsewhere = await turnIn(mainThread());
