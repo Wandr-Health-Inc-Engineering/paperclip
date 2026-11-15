@@ -186,10 +186,6 @@ export function isTethrEffort(value: unknown): value is TethrEffort {
   return typeof value === "string" && (TETHR_EFFORTS as readonly string[]).includes(value);
 }
 
-export function isTethrModelJob(value: unknown): value is TethrModelJob {
-  return typeof value === "string" && (TETHR_MODEL_JOBS as readonly string[]).includes(value);
-}
-
 const LONG_CONTEXT = "[1m]";
 
 function bareModelId(id: string): string {

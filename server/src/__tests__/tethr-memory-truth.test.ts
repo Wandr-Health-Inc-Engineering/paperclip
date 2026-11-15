@@ -72,14 +72,14 @@ describe("memory that stays true: the text rules", () => {
   it("shows a note with its date, who saved it, a live-source stamp and an out-of-date mark, on one line", () => {
     const now = new Date("2026-11-12T20:00:00Z");
     const zone = "America/Los_Angeles";
-    expect(shortDate("2026-11-11T07:16:00Z", zone, now)).toBe("11/10"); // 11:16 pm on the 10th, where the company is
-    expect(shortDate("2025-03-02T12:00:00Z", zone, now)).toBe("3/2/25");
-    expect(shortDate("2026-11-11T07:16:00Z", "Not/AZone", now)).toMatch(/^11\/1[01]$/);
-    expect(noteMarks({ text: "The founder prefers short answers.", savedBy: "@tethr", savedAt: "2026-11-11T07:16:00Z" }, zone, now)).toBe(" (11/10, @tethr)");
+    expect(shortDate("2026-11-11T07:16:00Z", zone, now)).toBe("Nov 10"); // 11:16 pm on the 10th, where the company is
+    expect(shortDate("2025-03-02T12:00:00Z", zone, now)).toBe("Mar 2, 2025");
+    expect(shortDate("2026-11-11T07:16:00Z", "Not/AZone", now)).toMatch(/^Nov 1[01]$/);
+    expect(noteMarks({ text: "The founder prefers short answers.", savedBy: "@tethr", savedAt: "2026-11-11T07:16:00Z" }, zone, now)).toBe(" (Nov 10, @tethr)");
     expect(noteMarks({ text: OLD, savedBy: "@tethr", savedAt: "2026-11-11T07:16:00Z", stale: { since: "2026-11-11T10:47:00Z", reason: "@paid-ads saved a newer note with a different figure" } }, zone, now)).toBe(
-      " (11/10, @tethr) (figure as of 11/10; the live numbers win) (may be out of date since 11/11: @paid-ads saved a newer note with a different figure)",
+      " (Nov 10, @tethr) (figure as of Nov 10; the live numbers win) (may be out of date since Nov 11: @paid-ads saved a newer note with a different figure)",
     );
-    expect(noteMarks({ text: "A note a person typed.", savedBy: "Memory page", savedAt: "2026-11-12T12:00:00Z" }, zone, now)).toBe(" (11/12, a person)");
+    expect(noteMarks({ text: "A note a person typed.", savedBy: "Memory page", savedAt: "2026-11-12T12:00:00Z" }, zone, now)).toBe(" (Nov 12, a person)");
     // Nothing known about a note: nothing is claimed.
     expect(noteMarks({ text: "An old note." })).toBe("");
     expect(noteMarks({ text: "An old note.", savedBy: "earlier", savedAt: "2026-11-12T12:00:00Z" })).toBe("");
@@ -100,8 +100,8 @@ describe("memory that stays true: the text rules", () => {
       skills: [],
     };
     const block = renderMemoryBlock(snapshot, { tools: true, timeZone: zone });
-    expect(block).toContain(`- ${OLD} (11/10, @tethr) (figure as of 11/10; the live numbers win) (may be out of date since 11/11: @paid-ads saved a newer note with a different figure)`);
-    expect(block).toMatch(/- Line one \/ Line two \(11\/12, @paid-ads\)\n/);
+    expect(block).toContain(`- ${OLD} (Nov 10, @tethr) (figure as of Nov 10; the live numbers win) (may be out of date since Nov 11: @paid-ads saved a newer note with a different figure)`);
+    expect(block).toMatch(/- Line one \/ Line two \(Nov 12, @paid-ads\)\n/);
     expect(block).toContain("### People\n- The founder prefers short answers.");
     expect(block).toMatch(/add the new note with `replaces`/);
     expect(renderMemoryBlock(snapshot, { tools: false })).not.toMatch(/replaces|memory tool/);
@@ -492,9 +492,9 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect(flagged).toMatchObject({ staleReason: `${agent.tag} set the daily budget to $55/day`, staleNoteId: null, text: ads.text });
     expect(flagged.staleSince!.toISOString()).toBe(since.toISOString());
     // The mark shows in both places a turn reads notes.
-    expect(noteLine(flagged, "America/New_York")).toMatch(/\(may be out of date since 11\/11: @paid-ads set the daily budget to \$55\/day\)$/);
+    expect(noteLine(flagged, "America/New_York")).toMatch(/\(may be out of date since Nov 11: @paid-ads set the daily budget to \$55\/day\)$/);
     expect(flagged.inCore).toBe(true);
-    expect(await block()).toContain(`${ads.text} (${today()}, @tethr) (figure as of ${today()}; the live numbers win) (may be out of date since 11/11: ${agent.tag} set the daily budget to $55/day)`);
+    expect(await block()).toContain(`${ads.text} (${today()}, @tethr) (figure as of ${today()}; the live numbers win) (may be out of date since Nov 11: ${agent.tag} set the daily budget to $55/day)`);
     // The same figure again marks nothing.
     expect(await flagConflicts(db, companyId, { area: "paid_ads", reason: "budget confirmed at $40/day", figure: "$40/day", subject: "77001122" })).toEqual([]);
 
