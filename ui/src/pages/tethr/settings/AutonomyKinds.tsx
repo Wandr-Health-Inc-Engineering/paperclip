@@ -64,6 +64,15 @@ const ASK_AUTO = (autoDisabledWhy?: string | null): Array<{ value: TethrKindMode
   { value: "auto", label: "Automatic", disabledWhy: autoDisabledWhy },
 ];
 
+/** Why someone who isn't an admin can't switch a kind on: they can only narrow what an admin set. */
+export const ONLY_ADMIN_WIDENS = "Only an admin can let it do more";
+
+/** The Automatic option's reason to be off: only an admin turns a kind on (narrowOnly), and spending needs a budget first. */
+function autoWhy(current: TethrKindMode, narrowOnly: boolean, extra: string | null = null): string | null {
+  if (narrowOnly && current !== "auto") return ONLY_ADMIN_WIDENS;
+  return extra;
+}
+
 /** The rows for the kinds a connector can do, saved as they change. */
 export function AutonomyKinds({
   label,
@@ -72,6 +81,7 @@ export function AutonomyKinds({
   autonomy,
   onSave,
   disabled,
+  narrowOnly = false,
   budgetNote,
 }: {
   /** The connector's name, for labels. */
@@ -81,6 +91,11 @@ export function AutonomyKinds({
   autonomy: TethrConnectorAutonomy;
   onSave: (autonomy: TethrConnectorAutonomy) => void;
   disabled?: boolean;
+  /**
+   * The person looking isn't an admin (an agent's own person): they may take a
+   * kind back to asking, but not switch one on or change the approved budget.
+   */
+  narrowOnly?: boolean;
   /** Shown by the approved budget's field while none is set ("No approved budget. The account is planned at $500 a month."). */
   budgetNote?: string | null;
 }) {
@@ -113,7 +128,8 @@ export function AutonomyKinds({
                 <span className="tethr-text-3">$</span>
                 <input
                   value={cap}
-                  disabled={disabled}
+                  disabled={disabled || narrowOnly}
+                  title={narrowOnly ? "Only an admin changes the approved budget" : undefined}
                   onChange={(e) => setCap(e.target.value)}
                   onBlur={saveCap}
                   onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
@@ -129,7 +145,7 @@ export function AutonomyKinds({
               label={`${label} spending`}
               value={autonomy.spend.mode}
               disabled={disabled}
-              options={ASK_AUTO(autonomy.spend.monthlyCapUsd === null ? "Set an approved budget first" : null)}
+              options={ASK_AUTO(autoWhy(autonomy.spend.mode, narrowOnly, autonomy.spend.monthlyCapUsd === null ? "Set an approved budget first" : null))}
               onChange={(mode) => save({ spend: { ...autonomy.spend, mode } })}
             />
           </div>
@@ -137,12 +153,12 @@ export function AutonomyKinds({
       ) : null}
       {kinds.includes("outside") ? (
         <Row title="Reaching people outside the company" help="Email, invites, sharing and public posts to anyone outside the company.">
-          <Pills label={`${label} outside people`} value={autonomy.outside} disabled={disabled} options={ASK_AUTO()} onChange={(outside) => save({ outside })} />
+          <Pills label={`${label} outside people`} value={autonomy.outside} disabled={disabled} options={ASK_AUTO(autoWhy(autonomy.outside, narrowOnly))} onChange={(outside) => save({ outside })} />
         </Row>
       ) : null}
       {kinds.includes("deletes") ? (
         <Row title="Deleting or overwriting" help="Anything that deletes or overwrites. (In an ad account nothing is deleted on its own; tethr pauses instead.)">
-          <Pills label={`${label} deletes`} value={autonomy.deletes} disabled={disabled} options={ASK_AUTO()} onChange={(deletes) => save({ deletes })} />
+          <Pills label={`${label} deletes`} value={autonomy.deletes} disabled={disabled} options={ASK_AUTO(autoWhy(autonomy.deletes, narrowOnly))} onChange={(deletes) => save({ deletes })} />
         </Row>
       ) : null}
       {problem ? <p className="py-2 text-[12px] text-[var(--tethr-bad)]">{problem}</p> : null}
