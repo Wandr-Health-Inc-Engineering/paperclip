@@ -19,7 +19,7 @@ export function ErrorLine({ error }: { error: unknown }) {
   return <p className="text-[12px] text-[var(--tethr-bad)]">{error instanceof Error ? error.message : "Something went wrong."}</p>;
 }
 
-export function Toggle({ on, onChange, label }: { on: boolean; onChange: (on: boolean) => void; label: string }) {
+export function Toggle({ on, onChange, label, disabled }: { on: boolean; onChange: (on: boolean) => void; label: string; disabled?: boolean }) {
   return (
     <button
       type="button"
@@ -28,9 +28,10 @@ export function Toggle({ on, onChange, label }: { on: boolean; onChange: (on: bo
       data-slot="toggle"
       aria-checked={on}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!on)}
       className={cn(
-        "relative h-6 w-10 shrink-0 rounded-full transition-colors",
+        "relative h-6 w-10 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40",
         on ? "bg-foreground" : "bg-[var(--tethr-frost-strong)] shadow-[inset_0_0_0_1px_var(--tethr-rim-strong)]",
       )}
     >

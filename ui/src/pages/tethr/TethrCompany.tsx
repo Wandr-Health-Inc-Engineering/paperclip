@@ -12,7 +12,8 @@ import { cn } from "@/lib/utils";
 import { cadenceWords, reportLead } from "@/lib/tethr-cards";
 import { skillTitle } from "@/lib/tethr-skills";
 import { dollars } from "@/lib/tethr-team";
-import { LEVEL_NAMES, edgeOf, initials, orgChart, orgLine, orgStatus, ownerWords, type Edge, type OrgChart, type OrgLevel } from "@/lib/tethr-org";
+import { LEVEL_NAMES, edgeOf, initials, liveLine, orgChart, orgLine, orgStatus, ownerWords, type Edge, type OrgChart, type OrgLevel } from "@/lib/tethr-org";
+import { demoTeamSize } from "@/lib/tethr-live-demo";
 import type { TeamView } from "@/lib/tethr-live-events";
 import { AgentSettingsSheet } from "./chat/agent-settings";
 import { TeamLive } from "./team/LiveView";
@@ -95,10 +96,7 @@ export function TethrCompany() {
         {view === "live" ? (
           <div className="min-w-0 flex-1 basis-80 space-y-1">
             <h1 className="text-[19px] font-medium leading-tight tracking-[-0.015em]">What the team is doing now</h1>
-            <p className="max-w-[68ch] text-[13.5px] leading-snug text-muted-foreground">
-              tethr, your people and {working.length === 1 ? "one agent" : `${working.length} agents`}, live. A pulse is work moving: out when it starts, back when a report lands. Select anyone to
-              see what they're doing.
-            </p>
+            <p className="max-w-[68ch] text-[13.5px] leading-snug text-muted-foreground">{liveLine(working.length, preview ? demoTeamSize() : null)}</p>
           </div>
         ) : (
           <div className="min-w-0 flex-1 basis-80 space-y-1">
@@ -153,16 +151,19 @@ export function TethrCompany() {
         />
       )}
 
-      {working.length ? null : <EmptyTeam companyId={selectedCompanyId} />}
+      {/* The preview's map shows a made-up team: nothing under it speaks for the real one. */}
+      {preview || working.length ? null : <EmptyTeam companyId={selectedCompanyId} />}
 
-      <footer className="space-y-3 border-t tethr-rule pt-5 text-[13px] text-muted-foreground">
-        {working.length ? (
-          <p className="tabular-nums">
-            {spent ? `${dollars(spent)} spent this month, of ${dollars(budget)} the team may spend.` : `Nothing spent this month; the team may spend up to ${dollars(budget)}.`}
-          </p>
-        ) : null}
-        <ArchivedLine companyId={selectedCompanyId} />
-      </footer>
+      {preview ? null : (
+        <footer className="space-y-3 border-t tethr-rule pt-5 text-[13px] text-muted-foreground">
+          {working.length ? (
+            <p className="tabular-nums">
+              {spent ? `${dollars(spent)} spent this month, of ${dollars(budget)} the team may spend.` : `Nothing spent this month; the team may spend up to ${dollars(budget)}.`}
+            </p>
+          ) : null}
+          <ArchivedLine companyId={selectedCompanyId} />
+        </footer>
+      )}
 
       {settingsTag ? <AgentSettingsSheet companyId={selectedCompanyId} tag={settingsTag} onClose={() => setSettingsTag(null)} /> : null}
       {personSheet ? (

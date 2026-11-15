@@ -71,6 +71,7 @@ export function HealthCard({ slackAlerts }: { slackAlerts?: SlackAlertsSetting }
             Health
           </p>
           <p className="mt-1.5 text-sm text-muted-foreground">{healthSummary(health)}</p>
+          {isError ? <p className="mt-1 text-[12px] text-[var(--tethr-bad)]">Couldn't check again just now. This is the last reading.</p> : null}
         </div>
         <button type="button" onClick={() => void refetch()} disabled={isFetching} className="tethr-btn tethr-btn-glass h-8 shrink-0 px-3.5 text-[12.5px]">
           {isFetching ? "Checking" : "Check again"}

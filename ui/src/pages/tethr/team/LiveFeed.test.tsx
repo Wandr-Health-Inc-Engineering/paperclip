@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityEvent } from "@paperclipai/shared/tethr-activity";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 vi.mock("@/lib/router", () => ({
   Link: ({ to, children, ...rest }: { to: string; children: unknown }) => (
@@ -79,6 +81,24 @@ describe("the live map's feed", () => {
     expect(rows()[0]!.className).toContain("tethr-live-row");
   });
 
+  it("reads nothing out while a replay plays, nor the rows that come back when it ends", () => {
+    render({ events: [event("a")] });
+    const live = host.querySelector("ol")!;
+    render({ events: [event("r2"), event("r1")], quiet: true });
+    const replaying = host.querySelector("ol")!;
+    expect(replaying.getAttribute("aria-live")).toBe("off");
+    // Each replayed event is a row, none of them announced.
+    render({ events: [event("r3"), event("r2"), event("r1")], quiet: true });
+    expect(host.querySelector("ol")).toBe(replaying);
+    expect(replaying.getAttribute("aria-live")).toBe("off");
+    // Back to live: a new list, so the rows it starts with aren't additions to read out.
+    render({ events: [event("b"), event("a")] });
+    const back = host.querySelector("ol")!;
+    expect(back).not.toBe(replaying);
+    expect(back).not.toBe(live);
+    expect(back.getAttribute("aria-live")).toBe("polite");
+  });
+
   it("shows the time once for rows in the same minute, and keeps the column", () => {
     render({
       events: [event("c", { at: "2026-11-12T15:00:50.000Z" }), event("b", { at: "2026-11-12T15:00:10.000Z" }), event("a", { at: "2026-11-12T14:59:30.000Z" })],
@@ -124,6 +144,22 @@ describe("the live map's feed", () => {
     expect(host.querySelector("ol")!.className).not.toContain("tethr-live-rows");
   });
 
+  it("scrolls beside the map with no track drawn: a thin thumb only while the rows are pointed at or focused", () => {
+    // The brand's stylesheet as written (the test runner doesn't load CSS).
+    const theme = readFileSync(join(import.meta.dirname, "../../../styles/tethr-theme.css"), "utf8");
+    const rule = (selector: string) => {
+      const at = theme.indexOf(`${selector} {`);
+      expect(at).toBeGreaterThan(-1);
+      // Outside any @layer: index.css's dark-mode scrollbar track is unlayered, and a layered rule never beats it.
+      const before = theme.slice(0, at);
+      expect(before.split("{").length - before.split("}").length).toBe(0);
+      return theme.slice(at, theme.indexOf("}", at));
+    };
+    expect(rule(".tethr-live .tethr-live-rows")).toContain("scrollbar-color: transparent transparent;");
+    expect(rule(".tethr-live .tethr-live-rows::-webkit-scrollbar-track")).toContain("background: transparent;");
+    expect(rule(".tethr-live .tethr-live-rows::-webkit-scrollbar-thumb")).toContain("background: transparent;");
+  });
+
   it("tells a run of the same step once, with how many more", () => {
     render({ events: [step("s3"), step("s2"), step("s1"), event("a")] });
     expect(rows()).toHaveLength(2);
@@ -163,6 +199,8 @@ describe("the live map's feed", () => {
     expect(card!.tagName).toBe("A");
     expect(card!.getAttribute("href")).toBe("/queue/card-9");
     expect(plain!.tagName).toBe("DIV");
+    // With no path to light either (a chat's own map), a row is only words: no tab stop.
+    expect(plain!.getAttribute("tabindex")).toBeNull();
   });
 
   it("says so when nothing has happened", () => {

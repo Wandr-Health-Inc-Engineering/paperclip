@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightLeft, Hourglass, LogIn } from "lucide-react";
 import type { TethrRunLimit, TethrRunMeta, TethrRunSignIn } from "@paperclipai/shared";
@@ -12,7 +13,9 @@ import { Link } from "../../../lib/router";
 // working sign-in, in the look of the decision cards. Never raw error text:
 // what ran out, until when, and the buttons the person looking may use.
 
-const CARD = "tethr-glass flex max-w-[var(--tethr-card-max,42rem)] flex-col gap-2.5 p-4";
+const CARD = "tethr-glass flex max-w-[var(--tethr-card-max,42rem)] flex-col gap-2.5 p-4 outline-none";
+/** A wait is checked again at least once a day (a browser timer can't wait a month). */
+const LONGEST_WAIT_MS = 24 * 60 * 60_000;
 const PRIMARY = "tethr-btn tethr-btn-primary h-8 px-4 text-[12.5px]";
 const GLASS = "tethr-btn tethr-btn-glass h-8 px-3.5 text-[12.5px]";
 
@@ -40,14 +43,33 @@ function useRetry(companyId: string, runId: string, threadId: string) {
   });
 }
 
+/** Draws the card again when its reset time comes, so an open card never still says "out" after it. */
+function useRedrawAt(until: string) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const wait = Date.parse(until) - Date.now();
+    if (!(wait > 0)) return;
+    const timer = window.setTimeout(() => setTick((n) => n + 1), Math.min(wait + 250, LONGEST_WAIT_MS));
+    return () => window.clearTimeout(timer);
+  }, [until, tick]);
+}
+
+/** A tap that sends the message again takes the card's buttons away: the keyboard moves to the card, which says it was sent. */
+function useFocusAfterSend() {
+  const card = useRef<HTMLDivElement>(null);
+  return { card, onSent: () => card.current?.focus() };
+}
+
 /** A turn that ran into a usage limit: what ran out, until when, and what to do. */
 export function LimitCard({ limit, ...card }: CardProps & { limit: TethrRunLimit }) {
   const me = useMe(card.companyId);
   const retry = useRetry(card.companyId, card.runId, card.threadId);
+  const focus = useFocusAfterSend();
+  useRedrawAt(limit.until);
   const sent = !!card.meta.sentAgain || retry.isSuccess;
   const buttons = card.newest && !sent ? limitButtons(limit, { mayRetry: mayRetry(me, card.meta), agentChat: card.agentChat }) : [];
   return (
-    <div className={CARD} role="status">
+    <div ref={focus.card} tabIndex={-1} className={CARD} role="status">
       <span className="tethr-eyebrow inline-flex items-center gap-1.5">
         <Hourglass className="h-3 w-3" />
         usage limit
@@ -60,7 +82,7 @@ export function LimitCard({ limit, ...card }: CardProps & { limit: TethrRunLimit
       {buttons.length ? (
         <div className="mt-1 flex flex-wrap items-center gap-2">
           {buttons.map((button, i) => (
-            <RetryButton key={button.key} button={button} primary={i === 0} pending={retry.isPending} onPress={() => retry.mutate(button.key)} />
+            <RetryButton key={button.key} button={button} primary={i === 0} pending={retry.isPending} onPress={() => retry.mutate(button.key, { onSuccess: focus.onSent })} />
           ))}
         </div>
       ) : null}
@@ -88,11 +110,12 @@ export function SignInCard({ signIn, ...card }: CardProps & { signIn: TethrRunSi
     mutationFn: () => tethrApi.checkLogin(card.companyId, signIn.loginId!),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: tethrKeys.usage(card.companyId) }),
   });
+  const focus = useFocusAfterSend();
   const signedIn = check.data?.login.status?.signedIn === true;
   const sent = !!card.meta.sentAgain || retry.isSuccess;
   const canAct = card.newest && !sent && mayRetry(me, card.meta);
   return (
-    <div className={CARD} role="status">
+    <div ref={focus.card} tabIndex={-1} className={CARD} role="status">
       <span className="tethr-eyebrow inline-flex items-center gap-1.5">
         <LogIn className="h-3 w-3" />
         sign-in
@@ -111,18 +134,18 @@ export function SignInCard({ signIn, ...card }: CardProps & { signIn: TethrRunSi
             </button>
           ) : null}
           {signIn.reason !== "no_brain" ? (
-            <button type="button" onClick={() => retry.mutate("again")} disabled={retry.isPending} className={signedIn ? PRIMARY : GLASS}>
-              Run it again
+            <button type="button" onClick={() => retry.mutate("again", { onSuccess: focus.onSent })} disabled={retry.isPending} className={signedIn ? PRIMARY : GLASS}>
+              Send again
             </button>
           ) : null}
           <Link to="/tethr-settings" className={GLASS}>
-            Accounts and usage
+            Logins and usage
           </Link>
         </div>
       ) : null}
       {sent ? <p className="text-[12px] tethr-text-3">{SENT_AGAIN_LINE}</p> : null}
       {check.data && !check.isPending ? (
-        <p className="text-[12px] tethr-text-3">{signedIn ? "Signed in. Run the message again." : (check.data.login.status?.error ?? "Still not signed in. Run the command, then check again.")}</p>
+        <p className="text-[12px] tethr-text-3">{signedIn ? "Signed in. Send the message again." : (check.data.login.status?.error ?? "Still not signed in. Run the command, then check again.")}</p>
       ) : null}
       {check.error || retry.error ? <p className="text-[12px] text-[var(--tethr-bad)]">That didn't work. Try again.</p> : null}
     </div>

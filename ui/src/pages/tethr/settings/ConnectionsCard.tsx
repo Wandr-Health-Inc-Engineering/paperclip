@@ -78,7 +78,7 @@ export function ConnectionsCard({ companyId, integrations }: { companyId: string
         <div className="space-y-1 px-4 py-3">
           <p className="tethr-eyebrow text-[10px]">company</p>
           <p className="text-[13px] leading-relaxed">
-            {groups.company.length ? groups.company.map((c) => (c.viaCompanyKey ? `${c.label} (the company's own key)` : c.label)).join(" · ") : "None yet."}
+            {groups.company.length ? groups.company.map((c) => (c.viaCompanyKey ? `${c.label} (the company key)` : c.label)).join(" · ") : "None yet."}
           </p>
         </div>
         <div>

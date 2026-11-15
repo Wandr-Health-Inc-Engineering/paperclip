@@ -30,6 +30,18 @@ export interface OrgChart<A extends OrgAgent> {
   hasSubs: boolean;
 }
 
+const agentsWords = (n: number) => (n === 1 ? "one agent" : `${n} agents`);
+const LIVE_HOW = "A pulse is work moving: out when it starts, back when a report lands. Select anyone to see what they're doing.";
+
+/**
+ * The Live view's line under its title. In the preview (`?demo`) the map shows a
+ * made-up team, so the line counts that team, not the real one.
+ */
+export function liveLine(agents: number, preview: { people: number; agents: number } | null = null): string {
+  if (preview) return `A preview with made-up names: tethr, ${preview.people === 1 ? "one person" : `${preview.people} people`} and ${agentsWords(preview.agents)}. ${LIVE_HOW}`;
+  return `tethr, your people and ${agentsWords(agents)}, live. ${LIVE_HOW}`;
+}
+
 /**
  * Who sits where. A sub-agent whose lead isn't on the roster any more (removed on the
  * Agents page) reports straight to tethr, as in the chat's drawer.

@@ -15,7 +15,7 @@ vi.mock("@/api/tethr", async (importOriginal) => {
 const { ConnectionsCard } = await import("./ConnectionsCard");
 
 const connector = (over: Partial<TethrIntegrationConnector>): TethrIntegrationConnector => ({ label: "Gmail", provider: "personal", logins: [], usedBy: [], ...over }) as TethrIntegrationConnector;
-const mine = { loginId: "mac", login: "This Mac's login", owner: { memberId: "m1", name: "Mark Karam" }, mine: true, seen: true, lentTo: ["@ads"] };
+const mine = { loginId: "mac", login: "This computer's login", owner: { memberId: "m1", name: "Mark Karam" }, mine: true, seen: true, lentTo: ["@ads"] };
 const integrations = (connectors: TethrIntegrationConnector[], people: TethrIntegrations["people"] = []) => ({ connectors, people }) as unknown as TethrIntegrations;
 
 describe("whose connections, on Integrations", () => {
@@ -50,8 +50,8 @@ describe("whose connections, on Integrations", () => {
         connector({ label: "Gmail", logins: [mine], usedBy: ["@ads", "@scout"] }),
       ]),
     );
-    expect(host.textContent).toContain("Tethr tools · Stripe (the company's own key)");
-    expect(host.textContent).toContain("This Mac's login");
+    expect(host.textContent).toContain("Tethr tools · Stripe (the company key)");
+    expect(host.textContent).toContain("This computer's login");
     // Lent to @ads already; @scout has it as a tool and can be lent it.
     expect(lendButton("@ads").getAttribute("aria-pressed")).toBe("true");
     expect(lendButton("@scout").getAttribute("aria-pressed")).toBe("false");

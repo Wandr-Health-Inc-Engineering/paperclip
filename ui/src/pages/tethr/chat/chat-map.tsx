@@ -72,7 +72,11 @@ export function ChatMapToggle({ open, onToggle }: { open: boolean; onToggle: () 
   );
 }
 
-/** How a chat map's node looks: the chat's own mark at the centre, an icon per station, a plug per connection. */
+/**
+ * How a chat map's node looks: the chat's own mark at the centre, an icon per
+ * station, a plug per connection. Nothing on this map is a control (there are no
+ * details to open), so no node takes the keyboard: each is read as an image.
+ */
 function chatNodeView(centre: { id: string; name: string; agent?: TethrTeamAgent }, states: LiveStates, context: string, now: number): (node: PlacedNode) => NodeView {
   return (node) => {
     const state = states[node.id];
@@ -80,15 +84,15 @@ function chatNodeView(centre: { id: string; name: string; agent?: TethrTeamAgent
     if (node.id === centre.id) {
       const doing = working ? `working for ${elapsedShort(state?.since ?? null, now) || "a moment"}` : "idle";
       const aria = `${centre.name}, ${doing}${context ? `, ${context}` : ""}`;
-      if (!centre.agent) return { look: "tethr", face: <Nebula still={!working} className="text-[40px] text-foreground" />, dot: null, working, sub: null, aria };
+      if (!centre.agent) return { look: "tethr", face: <Nebula still={!working} className="text-[40px] text-foreground" />, dot: null, working, sub: null, aria, inert: true };
       const Icon = tethrIcon(centre.agent.icon);
-      return { look: "agent", face: <Icon className="h-5 w-5" />, dot: null, working, sub: null, aria };
+      return { look: "agent", face: <Icon className="h-5 w-5" />, dot: null, working, sub: null, aria, inert: true };
     }
     const Icon = STATION_ICONS[node.id] ?? Plug;
     const touched = (state?.count ?? 0) > 0;
     const words = working ? "in use now" : state?.state === "held" ? "stopped here" : touched ? `touched ${state!.count} ${state!.count === 1 ? "time" : "times"}` : "not touched";
     const size = Math.round(Math.min(16, node.r * 0.82));
-    return { look: "station", face: <Icon style={{ width: size, height: size }} />, dot: dotOf(state), working, sub: null, aria: `${node.name}, ${words}`, dim: !touched };
+    return { look: "station", face: <Icon style={{ width: size, height: size }} />, dot: dotOf(state), working, sub: null, aria: `${node.name}, ${words}`, dim: !touched, inert: true };
   };
 }
 

@@ -18,10 +18,10 @@ export function autonomySummary(kinds: Array<"spend" | "outside" | "deletes">, a
   return parts.join(" · ");
 }
 
-/** Why a typed cap can't be saved, or null. */
+/** Why a typed approved budget can't be saved, or null. */
 export function capProblem(cap: number | null): string | null {
   if (cap === null) return null;
-  if (!Number.isFinite(cap) || cap < 1) return "The cap is an amount of at least $1 a month.";
+  if (!Number.isFinite(cap) || cap < 1) return "An approved budget is at least $1 a month.";
   if (cap > 1_000_000) return "That's above the most tethr can be set to.";
   return null;
 }
@@ -40,7 +40,7 @@ export function spendLine(activity: TethrConnectorActivity): string {
   return `Approved budget: ${money(activity.cap, activity.planned?.currency)} a month${setBy}. ${standing(activity)}`;
 }
 
-/** Beside the cap field while no budget is approved: what the account plans anyway. Null once one is set. */
+/** Beside the approved budget's field while none is set: what the account plans anyway. Null once one is set. */
 export function noBudgetNote(activity: TethrConnectorActivity | undefined): string | null {
   return activity && activity.cap === null ? spendLine(activity) : null;
 }

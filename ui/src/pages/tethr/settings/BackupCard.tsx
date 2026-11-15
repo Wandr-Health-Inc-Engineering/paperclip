@@ -2,13 +2,19 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { StatusDot } from "@/components/tethr/primitives";
 import { tethrApi, tethrKeys, type TethrLostStore } from "@/api/tethr";
+import { ApiError } from "@/api/client";
 import { backupTone, lastBackupLine, lastCopyLine, lostStoreLine } from "@/lib/tethr-backup";
 
 // Backups on the Integrations page (phase 34): when and where tethr's own files
 // (its stores, memory files and learned skills) were last backed up, a plain
 // warning while nothing has been copied off this computer, and any store that
 // couldn't be read and still fails safe. Instance admins only: for anyone else
-// the routes answer 403 and the card isn't shown.
+// the routes answer 403 and the card isn't shown. Any other failure says so.
+
+const FAILED = "text-[12px] text-[var(--tethr-bad)]";
+
+/** The routes answer 403 to anyone who isn't an instance admin: the card isn't theirs, so it isn't shown. */
+const notAnAdmin = (error: unknown) => error instanceof ApiError && error.status === 403;
 
 function LostStoreRow({ companyId, store }: { companyId: string; store: TethrLostStore }) {
   const queryClient = useQueryClient();
@@ -38,19 +44,31 @@ function LostStoreRow({ companyId, store }: { companyId: string; store: TethrLos
           I've checked, carry on
         </button>
       )}
+      {clear.isError ? <p className={FAILED}>That didn't clear: {clear.error.message}</p> : null}
     </li>
   );
 }
 
 export function BackupCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
-  const { data: status } = useQuery({ queryKey: tethrKeys.backup(), queryFn: () => tethrApi.backupStatus(), retry: false });
-  const { data: lostData } = useQuery({ queryKey: tethrKeys.lostStores(companyId), queryFn: () => tethrApi.lostStores(companyId), retry: false });
+  const { data: status, error: statusError } = useQuery({ queryKey: tethrKeys.backup(), queryFn: () => tethrApi.backupStatus(), retry: false });
+  const { data: lostData, error: lostError } = useQuery({ queryKey: tethrKeys.lostStores(companyId), queryFn: () => tethrApi.lostStores(companyId), retry: false });
   const run = useMutation({
     mutationFn: () => tethrApi.runBackup(),
     onSuccess: (next) => queryClient.setQueryData(tethrKeys.backup(), next),
   });
-  if (!status) return null;
+  if (!status) {
+    if (!statusError || notAnAdmin(statusError)) return null;
+    return (
+      <section className="tethr-panel p-4">
+        <p className="flex items-center gap-2 text-[15px] font-medium tracking-[-0.01em]">
+          <StatusDot tone="bad" />
+          Backups
+        </p>
+        <p className="mt-1.5 text-sm text-muted-foreground">When tethr last backed up couldn't be read. The page tries again when it opens.</p>
+      </section>
+    );
+  }
   const lost = lostData?.lost ?? [];
   const copied = lastCopyLine(status);
   return (
@@ -69,7 +87,8 @@ export function BackupCard({ companyId }: { companyId: string }) {
           {run.isPending ? "Backing up" : "Back up now"}
         </button>
       </div>
-      {run.isError ? <p className="text-[12px] text-[var(--tethr-bad)]">The backup didn't run: {(run.error as Error).message}</p> : null}
+      {run.isError ? <p className={FAILED}>The backup didn't run: {(run.error as Error).message}</p> : null}
+      {lostError && !lostData && !notAnAdmin(lostError) ? <p className={FAILED}>Couldn't check for a store tethr failed to read.</p> : null}
       {lost.length ? (
         <ul className="space-y-2">
           {lost.map((store) => (

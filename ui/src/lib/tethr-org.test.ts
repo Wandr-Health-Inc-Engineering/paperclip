@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { edgeOf, initials, orgChart, orgLine, ownerWords } from "./tethr-org";
+import { edgeOf, initials, liveLine, orgChart, orgLine, ownerWords } from "./tethr-org";
+import { demoScript, demoTeamSize } from "./tethr-live-demo";
 
 const agent = (tag: string, leadTag: string | null = null, sandbox = false) => ({ tag, leadTag, sandbox });
 
@@ -30,6 +31,16 @@ describe("the Team page's org chart", () => {
     expect(orgLine({ ...quiet, running: true })).toEqual({ tone: "live", words: "Working now" });
     expect(ownerWords({ ownerRole: "growth", ownerName: "Growth & Ops" })).toBe("Growth & Ops");
     expect(ownerWords({ ownerRole: "tech", ownerName: null })).toBe("the tech lead");
+  });
+
+  it("counts the team the Live view shows: the real one, or in the preview the made-up one", () => {
+    expect(liveLine(0)).toMatch(/^tethr, your people and 0 agents, live\. /);
+    expect(liveLine(1)).toMatch(/^tethr, your people and one agent, live\. /);
+    // The preview's map has its own people and agents (the learner isn't counted, as on the real page).
+    const script = demoScript().nodes;
+    expect(demoTeamSize()).toEqual({ people: script.people.length, agents: script.agents.filter((a) => !a.learner).length });
+    expect(liveLine(0, demoTeamSize())).toMatch(/^A preview with made-up names: tethr, 3 people and 6 agents\. A pulse is work moving/);
+    expect(liveLine(0, demoTeamSize())).not.toContain("0 agents");
   });
 
   it("makes initials for a person's avatar", () => {

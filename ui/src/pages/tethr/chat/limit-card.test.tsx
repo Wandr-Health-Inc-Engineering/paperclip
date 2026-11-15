@@ -63,8 +63,8 @@ describe("the limit and sign-in cards", () => {
 
   it("says what ran out and until when, and switches when asked", async () => {
     const text = await render(<LimitCard limit={limit()} meta={meta()} {...base} />);
-    expect(text).toContain("Alec is out of usage");
-    expect(text).toContain("It reached its session limit. It has room again");
+    expect(text).toMatch(/Alec is out of usage until \d/);
+    expect(text).toContain("It reached its session limit. Nothing was lost: your message is kept.");
     // Never raw error text.
     expect(text).not.toMatch(/subtype|Claude run failed/);
     await act(async () => button("Switch to The company key")!.click());
@@ -74,7 +74,7 @@ describe("the limit and sign-in cards", () => {
   it("offers a lighter model when only one model ran out, except in an agent's chat", async () => {
     const opus = limit({ kind: "model", model: "opus", lighterModel: "sonnet", switchTo: null });
     await render(<LimitCard limit={opus} meta={meta()} {...base} />);
-    expect(host.textContent).toContain("Alec is out of Opus for the week");
+    expect(host.textContent).toMatch(/Alec is out of Opus until \d/);
     await act(async () => button("Use Sonnet")!.click());
     expect(retryTurn).toHaveBeenCalledWith("c1", "r1", true);
     act(() => root?.unmount());
@@ -101,17 +101,34 @@ describe("the limit and sign-in cards", () => {
 
   it("tries now once: the buttons go away after a tap, and a message already sent again shows none", async () => {
     await render(<LimitCard limit={limit()} meta={meta()} {...base} />);
-    await act(async () => button("Try now")!.click());
+    const tryNow = button("Try now")!;
+    tryNow.focus();
+    await act(async () => tryNow.click());
     await act(async () => new Promise((r) => setTimeout(r, 0)));
     expect(tryTurnNow).toHaveBeenCalledWith("c1", "r1");
     expect(host.querySelectorAll("button")).toHaveLength(0);
     expect(host.textContent).toContain("Sent again. It runs as a new message below.");
+    // The button the keyboard was on is gone: the keyboard moves to the card, which says it was sent.
+    expect(document.activeElement).toBe(host.querySelector('[role="status"]'));
     act(() => root?.unmount());
     host.remove();
     // Sent again earlier (here or on another device): the card is a record.
     await render(<LimitCard limit={limit()} meta={{ ...meta(), sentAgain: new Date().toISOString() }} {...base} />);
     expect(host.querySelectorAll("button")).toHaveLength(0);
     expect(host.textContent).toContain("Sent again.");
+  });
+
+  it("says it should have room again once the reset time passes while the card is open, and keeps Try now", async () => {
+    await render(<LimitCard limit={limit({ until: new Date(Date.now() + 60).toISOString(), switchTo: null })} meta={meta()} {...base} />);
+    expect(host.textContent).toMatch(/Alec is out of usage until/);
+    expect(host.querySelector(".tethr-dot")!.className).toContain("tethr-dot-warn");
+    await act(async () => new Promise((r) => setTimeout(r, 450)));
+    expect(host.textContent).toContain("Alec should have room again");
+    expect(host.textContent).not.toContain("out of usage");
+    expect(host.textContent).toContain("Try now to send your message.");
+    expect(host.querySelector(".tethr-dot")!.className).toContain("tethr-dot-ok");
+    await act(async () => button("Try now")!.click());
+    expect(tryTurnNow).toHaveBeenCalledWith("c1", "r1");
   });
 
   it("names the login and its command when a sign-in expired, and checks it", async () => {
@@ -123,8 +140,8 @@ describe("the limit and sign-in cards", () => {
     await act(async () => button("Check")!.click());
     await act(async () => new Promise((r) => setTimeout(r, 0)));
     expect(checkLogin).toHaveBeenCalledWith("c1", "a1");
-    expect(host.textContent).toContain("Signed in. Run the message again.");
-    await act(async () => button("Run it again")!.click());
+    expect(host.textContent).toContain("Signed in. Send the message again.");
+    await act(async () => button("Send again")!.click());
     expect(retryTurn).toHaveBeenCalledWith("c1", "r1", false);
   });
 
@@ -132,13 +149,13 @@ describe("the limit and sign-in cards", () => {
     const text = await render(<SignInCard signIn={{ reason: "no_brain" }} meta={meta()} {...base} />);
     expect(text).toContain("There is no Claude login you can use yet");
     expect(text).toContain("Ask an admin to set up a company key, or link your own Claude login");
-    expect(button("Run it again")).toBeUndefined();
+    expect(button("Send again")).toBeUndefined();
     expect(button("Check")).toBeUndefined();
   });
 
   it("writes the switched line above an answer, and nothing when it didn't switch", async () => {
     const text = await render(<SwitchedLine meta={{ brain: { kind: "company_key", label: "Team" }, switchedFrom: { label: "Personal", until: soon() } }} />);
-    expect(text).toMatch(/^Switched to Team: Personal is out until .+\.$/);
+    expect(text).toMatch(/^Switched to Team: Personal is out of usage until .+\.$/);
     act(() => root?.unmount());
     host.remove();
     expect(await render(<SwitchedLine meta={{}} />)).toBe("");

@@ -137,6 +137,11 @@ export function demoScript(): DemoScript {
   return { nodes: NODES, beats: BEATS, loopMs: 56 * S, holds: { [SEARCH]: "Waiting on Search Console" } };
 }
 
+/** The preview's team in numbers, counted as the page counts the real one (the learner isn't one of the agents). */
+export function demoTeamSize(): { people: number; agents: number } {
+  return { people: NODES.people.length, agents: NODES.agents.filter((a) => !a.learner).length };
+}
+
 const eventOf = (beat: Beat, id: string, at: number): ActivityEvent => ({ id, at: new Date(at).toISOString(), kind: beat.kind, from: beat.from, to: beat.to, tone: beat.tone, text: beat.text });
 
 /** The states this loop's beats so far leave everyone in. A report ends the reporter's turn. */

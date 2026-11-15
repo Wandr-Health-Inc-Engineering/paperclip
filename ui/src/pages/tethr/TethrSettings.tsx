@@ -15,6 +15,7 @@ import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { cn } from "@/lib/utils";
 import { ConnectorAutonomy } from "./settings/ConnectorAutonomy";
+import { Toggle } from "./setup/controls";
 import { ConnectionsCard } from "./settings/ConnectionsCard";
 import { groupConnectors } from "@/lib/tethr-own-chats";
 import { CostCard } from "./settings/CostCard";
@@ -70,12 +71,12 @@ export function TethrSettings() {
     setBreadcrumbs([{ label: "Integrations" }]);
   }, [setBreadcrumbs]);
 
-  const { data, isLoading } = useQuery({
+  const { data, isError: statusFailed } = useQuery({
     queryKey: tethrKeys.status(selectedCompanyId!),
     queryFn: () => tethrApi.status(selectedCompanyId!),
     enabled: !!selectedCompanyId,
   });
-  const { data: integrations } = useQuery({
+  const { data: integrations, isError: integrationsFailed } = useQuery({
     queryKey: tethrKeys.integrations(selectedCompanyId!),
     queryFn: () => tethrApi.integrations(selectedCompanyId!),
     enabled: !!selectedCompanyId,
@@ -105,8 +106,17 @@ export function TethrSettings() {
   if (!selectedCompanyId) {
     return <EmptyState icon={Cog} message="Select a company first." />;
   }
-  if (isLoading || !integrations) return <PageSkeleton variant="detail" />;
-  if (!data) return null;
+  if (!integrations) {
+    return integrationsFailed ? (
+      <p className="tethr-panel mx-auto max-w-3xl px-4 py-3 text-[13px] text-[var(--tethr-bad)]" role="alert">
+        Integrations couldn't be read. The page tries again on its own.
+      </p>
+    ) : (
+      <PageSkeleton variant="detail" />
+    );
+  }
+  // One line for any change on this page that didn't save (each shows at once, then goes back if the server refuses it).
+  const saveError = update.error ?? moveWork.error;
 
   const setAutonomy = (label: string, autonomy: TethrConnectorAutonomy) => {
     queryClient.setQueryData<TethrIntegrations>(tethrKeys.integrations(selectedCompanyId), (prev) =>
@@ -159,7 +169,7 @@ export function TethrSettings() {
       <section className="space-y-2">
         <div className="flex items-baseline justify-between gap-3 px-1">
           <MonoTag>connectors</MonoTag>
-          <span className="text-[11.5px] tethr-text-3">From your Claude account on this Mac</span>
+          <span className="text-[11.5px] tethr-text-3">From a Claude login, or the company's own</span>
         </div>
         <p className="px-1 text-[12px] leading-snug tethr-text-3">
           These are tethr's own settings, for your chats with it. Each agent has its own in its chat (tap its avatar, then Settings); a lead's cover its team. Off here turns a connector off for everyone.
@@ -201,7 +211,7 @@ export function TethrSettings() {
               onSave={(list) => update.mutate({ internalAddresses: list })}
             />
           </SettingRow>
-          <SettingRow title="Shell commands on this Mac" help="Off by default. Ask lets Tethr run a command after you approve it.">
+          <SettingRow title="Shell commands on this computer" help="Off by default. Ask lets Tethr run a command after you approve it.">
             <PillChoice
               value={integrations.shell}
               options={[
@@ -273,7 +283,10 @@ export function TethrSettings() {
           {classicOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
           Classic engine and infrastructure
         </button>
-        {classicOpen ? (
+        {classicOpen && !data ? (
+          statusFailed ? <FailedLine>The classic engine's details couldn't be read.</FailedLine> : <p className="text-[12.5px] tethr-text-3">Reading…</p>
+        ) : null}
+        {classicOpen && data ? (
           <div className="space-y-3">
             <LlmModeCard companyId={selectedCompanyId} llm={data.llm} />
             <ProviderCard
@@ -336,6 +349,37 @@ export function TethrSettings() {
         ) : null}
       </section>
       </fieldset>
+      {saveError ? (
+        <SaveFailed
+          error={saveError}
+          onDismiss={() => {
+            update.reset();
+            moveWork.reset();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** A plain line where a card's own read or save failed. */
+function FailedLine({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <p className={cn("text-[12.5px] text-[var(--tethr-bad)]", className)}>{children}</p>;
+}
+
+/**
+ * A change on this page that didn't save. It stays in view at the foot of the
+ * screen until dismissed (the change shows at once and goes back when the
+ * server refuses it, so without this line it would just quietly undo itself).
+ */
+function SaveFailed({ error, onDismiss }: { error: Error; onDismiss: () => void }) {
+  return (
+    <div role="alert" className="tethr-glass sticky bottom-4 z-10 flex items-center gap-2.5 px-4 py-2.5 text-[12.5px] leading-snug">
+      <StatusDot tone="bad" />
+      <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">That change didn't save, so it's back as it was. {error.message}</p>
+      <button type="button" onClick={onDismiss} className="tethr-btn tethr-btn-ghost tethr-touch-sized h-7 shrink-0 px-2.5 text-[12px]">
+        Dismiss
+      </button>
     </div>
   );
 }
@@ -588,21 +632,17 @@ function AddressesField({ value, onSave }: { value: string[]; onSave: (list: str
   );
 }
 
-// The usage throttle: one switch that pauses EVERY agent — heartbeats and
-// requests both stop doing LLM work until resumed. The kill switch for
-// subscription usage. Paused gets the active-panel treatment + a warn dot so
-// it can't be missed (calm, not alarming).
 // Phase 25: where tethr's memory lives. With Hermes on, tethr's notes, every
 // past conversation (searchable with recall) and the skills it learns are kept
 // in Hermes, in tethr's own profile. Hermes only stores and searches there; the
 // thinking stays on Claude (your subscription), so Hermes never calls a model.
 function MemoryCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
-  const { data } = useQuery({ queryKey: tethrKeys.memory(companyId), queryFn: () => tethrApi.memory(companyId) });
+  const { data, isError } = useQuery({ queryKey: tethrKeys.memory(companyId), queryFn: () => tethrApi.memory(companyId) });
   const refresh = () => void queryClient.invalidateQueries({ queryKey: tethrKeys.memory(companyId) });
   const toggle = useMutation({ mutationFn: (on: boolean) => tethrApi.setHermesMemory(companyId, on), onSettled: refresh });
   const wake = useMutation({ mutationFn: (allowed: boolean) => tethrApi.setHermesWakeGateway(companyId, allowed), onSettled: refresh });
-  if (!data) return null;
+  if (!data) return isError ? <FailedLine className="tethr-panel px-4 py-3">Where tethr's memory lives couldn't be read.</FailedLine> : null;
   const h = data.hermes;
   // "On" is only healthy when the profile folder is really there and still locked down.
   const missing = h.on && !h.ready;
@@ -673,9 +713,12 @@ function MemoryCard({ companyId }: { companyId: string }) {
   );
 }
 
+// The usage throttle: one switch that pauses every agent, so nothing scheduled
+// runs and no message is worked on until it's resumed. Paused gets the active
+// panel and a warn dot so it can't be missed (calm, not alarming).
 function ThrottleCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: tethrKeys.throttle(companyId),
     queryFn: () => tethrApi.throttle(companyId),
   });
@@ -688,8 +731,8 @@ function ThrottleCard({ companyId }: { companyId: string }) {
   const paused = data?.paused === true;
 
   return (
-    <div className={cn("tethr-panel p-4", paused && "tethr-panel-active")}>
-      <div className="flex items-center justify-between gap-3">
+    <section className={cn("tethr-panel space-y-3 p-4", paused && "tethr-panel-active")}>
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="flex items-center gap-2 text-[15px] font-medium tracking-[-0.01em]">
             <StatusDot tone={paused ? "warn" : "ok"} />
@@ -697,26 +740,16 @@ function ThrottleCard({ companyId }: { companyId: string }) {
           </p>
           <p className="mt-1.5 text-sm text-muted-foreground">
             {paused
-              ? "Every agent is paused — no heartbeats, no requests, no LLM usage. Resume when you're ready."
-              : "Pause every agent instantly (usage throttle) when you're near your Claude limits. Heartbeats + requests both stop."}
+              ? "Every agent is paused: nothing scheduled runs and no message is worked on, so no Claude usage is spent. Switch them back on when you're ready."
+              : "Switching this off pauses every agent at once: nothing scheduled runs and no message is worked on until they're back on. Use it when you're near your Claude limits."}
           </p>
+          <p className="mt-1 text-[12.5px] tethr-text-3">An admin can also tell tethr in Slack to pause agents or resume agents.</p>
         </div>
-        <div className="flex shrink-0 flex-col items-center gap-1.5">
-          <Switch
-            on={!paused}
-            disabled={mutation.isPending}
-            onToggle={() => mutation.mutate(!paused)}
-            label={paused ? "Paused" : "Active"}
-          />
-          <span className="tethr-eyebrow text-[10px]">
-            {paused ? "paused" : "active"}
-          </span>
-        </div>
+        <Toggle on={!paused} disabled={mutation.isPending} onChange={(on) => mutation.mutate(!on)} label={paused ? "Agents paused" : "Agents active"} />
       </div>
-      <p className="tethr-eyebrow mt-3 text-[10px]">
-        also toggle from Slack — say “pause agents” / “resume agents”
-      </p>
-    </div>
+      {isError && !data ? <FailedLine>Couldn't read whether the agents are paused.</FailedLine> : null}
+      {mutation.isError ? <FailedLine>That didn't switch: {mutation.error.message}</FailedLine> : null}
+    </section>
   );
 }
 
@@ -862,7 +895,7 @@ const ROSTER_ROLES: { role: TethrOverseerRole; label: string; hint: string }[] =
 // these three roles; a new tech agent alerts the Tech person automatically.
 function OverseerRosterCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ["tethr", companyId, "overseers"],
     queryFn: () => tethrApi.overseers(companyId),
   });
@@ -915,6 +948,8 @@ function OverseerRosterCard({ companyId }: { companyId: string }) {
             />
           </div>
         ))}
+        {isError && !data ? <FailedLine>The roster couldn't be read.</FailedLine> : null}
+        {save.isError ? <FailedLine>The roster didn't save: {save.error.message}</FailedLine> : null}
         <div className="flex justify-end">
           <Button size="sm" disabled={save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate(draft)}>
             {save.isPending ? "Saving…" : "Save roster"}

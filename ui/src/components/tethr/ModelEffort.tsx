@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { TETHR_EFFORT_LABELS, TETHR_EFFORTS, type TethrEffort } from "@paperclipai/shared";
 import { CHIP_HOVER, CHIP_SURFACE } from "@/components/tethr/Chip";
 import { effortHint, modelIdProblem, modelOptions } from "@/lib/tethr-model-choice";
@@ -115,9 +115,17 @@ function TypedModel({ onUse }: { onUse: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  // Use folds the field away: the keyboard goes back to the button that opened it.
+  const opener = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (open || !refocus.current) return;
+    refocus.current = false;
+    opener.current?.focus();
+  }, [open]);
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)} className="text-[11.5px] tethr-text-3 underline-offset-2 transition-colors hover:text-foreground hover:underline">
+      <button ref={opener} type="button" onClick={() => setOpen(true)} className="text-[11.5px] tethr-text-3 underline-offset-2 transition-colors hover:text-foreground hover:underline">
         Another model
       </button>
     );
@@ -128,6 +136,7 @@ function TypedModel({ onUse }: { onUse: (id: string) => void }) {
     if (found) return;
     onUse(text.trim());
     setText("");
+    refocus.current = true;
     setOpen(false);
   };
   return (

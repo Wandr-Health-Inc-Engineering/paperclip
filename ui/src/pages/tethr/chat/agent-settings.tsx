@@ -10,8 +10,10 @@ import { tethrApi, tethrKeys, type TethrAgentSettings, type TethrAgentSettingsPa
 import { ChoiceChip } from "@/components/tethr/Chip";
 import { ModelEffortFields } from "@/components/tethr/ModelEffort";
 import { followsLabel, followsSettings, isModelChoiceQuery, whyLine } from "@/lib/tethr-model-choice";
+import { lacksRight } from "@/lib/tethr-rights";
+import { useMe } from "@/components/tethr/useMe";
 import { cn } from "@/lib/utils";
-import { AutonomyKinds, Pills } from "../settings/AutonomyKinds";
+import { AutonomyKinds, ONLY_ADMIN_WIDENS, Pills } from "../settings/AutonomyKinds";
 import { LearningPaceControls } from "../settings/LearningPace";
 
 // An agent's own settings, in its pane (Mark, 2026-11-10: "nesting settings for
@@ -29,6 +31,13 @@ const MODE_OPTIONS: Array<{ value: ToolMode; label: string }> = [
   { value: "ask", label: "Approval needed" },
   { value: "auto", label: "Automatic" },
 ];
+/** How much a mode lets it do: someone who isn't an admin may only move down this list. */
+const MODE_RANK: Record<ToolMode, number> = { read: 1, ask: 2, auto: 3 };
+
+/** The modes a person may pick: an admin any, anyone else only as wide as it is now (the server refuses more). */
+function modeOptions(current: ToolMode, narrowOnly: boolean) {
+  return MODE_OPTIONS.map((o) => ({ ...o, disabledWhy: narrowOnly && MODE_RANK[o.value] > MODE_RANK[current] ? ONLY_ADMIN_WIDENS : null }));
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "That didn't save.";
@@ -66,12 +75,13 @@ function SummaryList({ title, tone, items }: { title: string; tone: "ok" | "warn
   );
 }
 
-function NumberField({ label, prefix, suffix, value, min, onSave }: { label: string; prefix?: string; suffix: string; value: number; min: number; onSave: (n: number) => void }) {
+/** A number saved when the field is left. With `max` (someone who may only lower it), a bigger one goes back to what it was. */
+function NumberField({ label, prefix, suffix, value, min, max, onSave }: { label: string; prefix?: string; suffix: string; value: number; min: number; max?: number; onSave: (n: number) => void }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
   const commit = () => {
     const n = Number(text.replace(/[$,\s]/g, ""));
-    if (Number.isFinite(n) && n >= min && n !== value) onSave(n);
+    if (Number.isFinite(n) && n >= min && n !== value && (max === undefined || n <= max)) onSave(n);
     else setText(String(value));
   };
   return (
@@ -97,6 +107,7 @@ function NumberField({ label, prefix, suffix, value, min, onSave }: { label: str
 function ToolRow({
   tool,
   locked,
+  narrowOnly,
   onMode,
   onAutonomy,
   onRemove,
@@ -104,6 +115,8 @@ function ToolRow({
   tool: TethrAgentTool;
   /** A sub-agent's settings live on its lead. */
   locked: boolean;
+  /** Not an admin: it may be narrowed, never widened. */
+  narrowOnly: boolean;
   onMode: (mode: ToolMode) => void;
   onAutonomy: (autonomy: TethrAgentTool["autonomy"]) => void;
   onRemove: () => void;
@@ -124,10 +137,10 @@ function ToolRow({
         <p className="text-[12px] text-muted-foreground">Off in Integrations, so it's off for everyone. Switch it on there first.</p>
       ) : (
         <>
-          <Pills label={`${tool.connector} mode`} value={mode} disabled={locked} options={MODE_OPTIONS} onChange={onMode} />
+          <Pills label={`${tool.connector} mode`} value={mode} disabled={locked} options={modeOptions(mode, narrowOnly)} onChange={onMode} />
           {!tool.own && !locked ? <p className="text-[11.5px] tethr-text-3">Follows tethr's settings until you change it here.</p> : null}
           {mode === "auto" && tool.kinds.length ? (
-            <AutonomyKinds label={tool.connector} kinds={tool.kinds} readsAccount={tool.readsAccount} autonomy={tool.autonomy} onSave={onAutonomy} disabled={locked} />
+            <AutonomyKinds label={tool.connector} kinds={tool.kinds} readsAccount={tool.readsAccount} autonomy={tool.autonomy} onSave={onAutonomy} disabled={locked} narrowOnly={narrowOnly} />
           ) : null}
         </>
       )}
@@ -144,9 +157,19 @@ const ICON_CHOICES = AGENT_ICON_NAMES.filter((name) => name !== "bot");
  * Whom it answers to: a person on the leadership (its approval cards and questions go to them,
  * and its instructions name them), or whoever's position fits its job. A sub-agent's is its lead's.
  */
-function AnswersTo({ data, saving, onPick, onOpenLead }: { data: TethrAgentSettings; saving: boolean; onPick: (memberId: string | null) => void; onOpenLead: () => void }) {
+function AnswersTo({ data, saving, adminOnly, onPick, onOpenLead }: { data: TethrAgentSettings; saving: boolean; adminOnly: boolean; onPick: (memberId: string | null) => void; onOpenLead: () => void }) {
   const people = data.people ?? [];
   if (!data.owner && !people.length) return null;
+  // Who it answers to is an admin's: anyone else reads it.
+  if (adminOnly && !data.ownerFrom) {
+    return (
+      <Section title="answers to">
+        <p className="text-[12.5px] text-muted-foreground">
+          {data.owner ? data.owner.name : "Whoever fits its job"}. Only an admin changes who it answers to.
+        </p>
+      </Section>
+    );
+  }
   if (data.ownerFrom) {
     return (
       <Section title="answers to">
@@ -231,6 +254,10 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
   });
   // The learner's sheet also holds its pace and whether its skills save on their own.
   const { data: learning } = useQuery({ queryKey: tethrKeys.learning(companyId), queryFn: () => tethrApi.learning(companyId) });
+  // Phase 31 (audit A3): who it answers to, the approved budget and letting it do more are an admin's.
+  // Its own person sees those controls as an admin's instead of trying them and being refused.
+  const me = useMe(companyId);
+  const notAdmin = lacksRight(me, "team");
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["tethr", companyId, "team"] });
     // The sidebar draws agents from core's list (a new icon shows there too).
@@ -291,7 +318,7 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
               ) : null}
               <IconPicker current={data.icon} saving={save.isPending} onPick={(icon) => save.mutate({ icon })} />
 
-              <AnswersTo data={data} saving={save.isPending} onPick={(ownerMemberId) => save.mutate({ ownerMemberId })} onOpenLead={() => setCurrent(data.ownerFrom!)} />
+              <AnswersTo data={data} saving={save.isPending} adminOnly={notAdmin} onPick={(ownerMemberId) => save.mutate({ ownerMemberId })} onOpenLead={() => setCurrent(data.ownerFrom!)} />
 
               {locked ? (
                 <div className="tethr-inset flex flex-wrap items-center gap-2 px-3 py-2.5 text-[12.5px]">
@@ -318,6 +345,7 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                       key={tool.connector}
                       tool={tool}
                       locked={locked}
+                      narrowOnly={notAdmin}
                       onMode={(mode) => setTool(tool.connector, { mode })}
                       onAutonomy={(autonomy) => setTool(tool.connector, { mode: "auto", autonomy })}
                       onRemove={() => save.mutate({ connectors: data.connectors.filter((c) => c !== tool.connector) })}
@@ -326,7 +354,7 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                 ) : (
                   <p className="text-[12.5px] tethr-text-3">Only web search and its files.</p>
                 )}
-                {data.canAdd.length ? (
+                {data.canAdd.length && !notAdmin ? (
                   <div className="flex items-center gap-2">
                     <select
                       value={adding}
@@ -355,12 +383,18 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                     </button>
                   </div>
                 ) : null}
-                <p className="text-[11.5px] tethr-text-3">A new tool starts on Approval needed. Anything medical always asks.</p>
+                <p className="text-[11.5px] tethr-text-3">
+                  {notAdmin ? "Only an admin gives it a new tool. " : "A new tool starts on Approval needed. "}Anything medical always asks.
+                </p>
               </Section>
 
               {learning?.learner.agent?.tag === current ? (
                 <Section title="learning">
-                  <LearningPaceControls companyId={companyId} learner={learning.learner} />
+                  {lacksRight(me, "learning") ? (
+                    <p className="text-[12.5px] text-muted-foreground">Only an admin changes how Sage learns.</p>
+                  ) : (
+                    <LearningPaceControls companyId={companyId} learner={learning.learner} />
+                  )}
                 </Section>
               ) : null}
 
@@ -404,9 +438,26 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
 
               <Section title="limits">
                 <div className="space-y-2">
-                  <NumberField label="Monthly budget" prefix="$" suffix="a month" value={data.limits.budgetMonthlyUsd} min={1} onSave={(n) => save.mutate({ budgetMonthlyUsd: n })} />
-                  <NumberField label="Runs" suffix="a day" value={data.limits.maxRunsPerDay} min={1} onSave={(n) => save.mutate({ maxRunsPerDay: Math.round(n) })} />
-                  <p className="text-[11.5px] tethr-text-3">${data.limits.spentMonthlyUsd.toFixed(2)} spent this month. It stops at the budget.</p>
+                  <NumberField
+                    label="Monthly budget"
+                    prefix="$"
+                    suffix="a month"
+                    value={data.limits.budgetMonthlyUsd}
+                    min={1}
+                    max={notAdmin ? data.limits.budgetMonthlyUsd : undefined}
+                    onSave={(n) => save.mutate({ budgetMonthlyUsd: n })}
+                  />
+                  <NumberField
+                    label="Runs"
+                    suffix="a day"
+                    value={data.limits.maxRunsPerDay}
+                    min={1}
+                    max={notAdmin ? data.limits.maxRunsPerDay : undefined}
+                    onSave={(n) => save.mutate({ maxRunsPerDay: Math.round(n) })}
+                  />
+                  <p className="text-[11.5px] tethr-text-3">
+                    ${data.limits.spentMonthlyUsd.toFixed(2)} spent this month. It stops at the budget.{notAdmin ? " You can lower either; only an admin raises them." : ""}
+                  </p>
                 </div>
               </Section>
 

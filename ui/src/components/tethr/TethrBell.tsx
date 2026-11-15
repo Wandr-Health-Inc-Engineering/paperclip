@@ -118,7 +118,7 @@ export function TethrBell() {
       {limit?.out && stillOut(limit.out.until) ? (
         <button
           onClick={() => navigate("/tethr-settings")}
-          title="Every Claude login tethr can use is out of usage until then. Click to see accounts and usage."
+          title="Every Claude login tethr can use is out of usage until then. Click to see logins and usage."
           className="tethr-pill tethr-pill-solid mr-1 h-6 px-2.5 text-[10px]"
         >
           <span className="tethr-dot bg-primary-foreground" />

@@ -53,18 +53,27 @@ describe("the limit card's words", () => {
   });
 
   it("says what ran out and until when", () => {
-    expect(limitHeading(limit())).toBe("Personal is out of usage");
-    expect(limitBody(limit(), NOW)).toBe("It reached its session limit. It has room again at 3:45 pm. Nothing was lost: your message is kept.");
-    expect(limitBody(limit({ kind: "weekly", until: monday }), NOW)).toBe("It reached its weekly limit. It has room again on Mon 12:00 am. Nothing was lost: your message is kept.");
-    expect(limitHeading(limit({ kind: "model", model: "opus", until: monday }))).toBe("Personal is out of Opus for the week");
-    expect(limitBody(limit({ kind: "model", model: "opus", until: monday }), NOW)).toBe("It reached its weekly limit for Opus, until Mon 12:00 am. Other models still run on it.");
+    expect(limitHeading(limit(), NOW)).toBe("Personal is out of usage until 3:45 pm");
+    expect(limitBody(limit(), NOW)).toBe("It reached its session limit. Nothing was lost: your message is kept.");
+    expect(limitHeading(limit({ kind: "weekly", until: monday }), NOW)).toBe("Personal is out of usage until Mon 12:00 am");
+    expect(limitBody(limit({ kind: "weekly", until: monday }), NOW)).toBe("It reached its weekly limit. Nothing was lost: your message is kept.");
+    expect(limitHeading(limit({ kind: "model", model: "opus", until: monday }), NOW)).toBe("Personal is out of Opus until Mon 12:00 am");
+    expect(limitBody(limit({ kind: "model", model: "opus", until: monday }), NOW)).toBe("It reached its weekly limit for Opus. Other models still run on it.");
     expect(limitWhat({ kind: "key_budget" })).toBe("its spending limit");
     // A person's own share of the company key.
     const share = limit({ kind: "key_budget", brain: "The company key", until: december, personal: true });
-    expect(limitHeading(share)).toBe("Your share of the company key is used for this month");
+    expect(limitHeading(share, NOW)).toBe("Your share of the company key is used for this month");
     expect(limitBody(share, NOW)).toBe("It starts over Dec 1. An admin can raise your share in Integrations.");
-    // Once the limit has reset, the card says so.
-    expect(limitBody(limit({ until: today(9, 0) }), NOW)).toBe("It reached its session limit. That has reset now, so this can run again.");
+  });
+
+  it("says it should have room again once the reset time has passed", () => {
+    const reset = limit({ until: today(9, 0) });
+    expect(limitHeading(reset, NOW)).toBe("Personal should have room again");
+    expect(limitBody(reset, NOW)).toBe("It reached its session limit, which reset at 9:00 am. Try now to send your message.");
+    expect(limitBody(limit({ until: today(9, 0), runsWhenFree: true }), NOW)).toBe("It reached its session limit, which reset at 9:00 am. This runs by itself once there is room.");
+    const share = limit({ kind: "key_budget", brain: "The company key", until: today(0, 0), personal: true });
+    expect(limitHeading(share, NOW)).toBe("Your share of the company key has started over");
+    expect(limitBody(share, NOW)).toBe("It started over at 12:00 am. Send your message again.");
   });
 
   it("offers only the buttons the person may use", () => {
@@ -89,11 +98,13 @@ describe("the limit card's words", () => {
     // A follow-up tethr started runs by itself once there is room: no buttons, and the card says so.
     const followUp = limit({ runsWhenFree: true });
     expect(limitButtons(followUp, opts)).toEqual([]);
-    expect(limitBody(followUp, NOW)).toBe("It reached its session limit. This runs by itself when it has room again, at 3:45 pm.");
+    expect(limitBody(followUp, NOW)).toBe("It reached its session limit. This runs by itself when it has room again.");
     // A person's own share of the company key starts over with the month: nothing to try now.
     expect(limitButtons(limit({ kind: "key_budget", personal: true }), opts)).toEqual([]);
-    // The limit reset: it can simply run again.
-    expect(limitButtons(limit({ until: today(9, 0), switchTo: "Team" }), opts)).toEqual([{ key: "again", label: "Run it again" }]);
+    // The reset time has passed: Try now stays (the hold may stand until tethr's next minute lifts it).
+    expect(limitButtons(limit({ until: today(9, 0), switchTo: "Team" }), opts)).toEqual([{ key: "now", label: "Try now" }]);
+    // A person's share started over with the month: simply send it again.
+    expect(limitButtons(limit({ kind: "key_budget", personal: true, until: today(0, 0) }), opts)).toEqual([{ key: "again", label: "Send again" }]);
     // Someone else's message: no buttons.
     expect(limitButtons(opus, { ...opts, mayRetry: false })).toEqual([]);
   });
@@ -110,9 +121,9 @@ describe("the limit card's words", () => {
   });
 
   it("writes the line above an answer that ran on another brain", () => {
-    expect(switchedLine({ brain: { kind: "company_key", label: "Team" }, switchedFrom: { label: "Personal", until: today(15, 45) } }, NOW)).toBe("Switched to Team: Personal is out until 3:45 pm.");
-    // Back on this Mac's login, which a run doesn't name.
-    expect(switchedLine({ switchedFrom: { label: "Alec", until: monday } }, NOW)).toBe("Switched to this Mac's login: Alec is out until Mon 12:00 am.");
+    expect(switchedLine({ brain: { kind: "company_key", label: "Team" }, switchedFrom: { label: "Personal", until: today(15, 45) } }, NOW)).toBe("Switched to Team: Personal is out of usage until 3:45 pm.");
+    // Back on this computer's login, which a run doesn't name.
+    expect(switchedLine({ switchedFrom: { label: "Alec", until: monday } }, NOW)).toBe("Switched to this computer's login: Alec is out of usage until Mon 12:00 am.");
     expect(switchedLine({ brain: { kind: "company_key", label: "Team" } }, NOW)).toBeNull();
   });
 
@@ -174,8 +185,8 @@ describe("meters and accounts", () => {
     // A hold whose time has come no longer counts.
     expect(loginTone({ status, holds: [{ kind: "session", model: null, until: today(9, 0) }] }, NOW)).toBe("ok");
     expect(loginTone({ status: { ...status, signedIn: false }, holds: [] }, NOW)).toBe("bad");
-    expect(holdLine({ kind: "session", model: null, until: today(15, 45) }, NOW)).toBe("Out until 3:45 pm (session limit)");
-    expect(holdLine({ kind: "weekly", model: null, until: monday }, NOW)).toBe("Out until Mon 12:00 am (weekly limit)");
+    expect(holdLine({ kind: "session", model: null, until: today(15, 45) }, NOW)).toBe("Out of usage until 3:45 pm (session limit)");
+    expect(holdLine({ kind: "weekly", model: null, until: monday }, NOW)).toBe("Out of usage until Mon 12:00 am (weekly limit)");
     expect(holdLine({ kind: "model", model: "opus", until: monday }, NOW)).toBe("Out of Opus until Mon 12:00 am");
   });
 

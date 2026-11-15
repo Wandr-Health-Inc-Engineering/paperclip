@@ -29,7 +29,7 @@ export interface NodeView {
   count?: number;
   /** Paused, or a station nothing has touched yet. */
   dim?: boolean;
-  /** Not something to select (the "+n more" port). */
+  /** Not something to select (the "+n more" port, a chat map's stations): read as an image, never a tab stop. */
   inert?: boolean;
 }
 
@@ -167,7 +167,7 @@ function boxOf(node: PlacedNode): CSSProperties {
 }
 
 function NodeButton({ node, view, selected, lit, onSelect }: { node: PlacedNode; view: NodeView; selected: boolean; lit: boolean; onSelect: (id: string | null) => void }) {
-  const shared = { className: "tethr-live-node tethr-touch-sized", style: boxOf(node), "data-kind": view.look, "data-dim": view.dim ? "true" : undefined };
+  const shared = { className: "tethr-live-node tethr-touch-sized", style: boxOf(node), "data-node": node.id, "data-kind": view.look, "data-dim": view.dim ? "true" : undefined };
   const inside = (
     <>
       {view.face}
@@ -184,7 +184,7 @@ function NodeButton({ node, view, selected, lit, onSelect }: { node: PlacedNode;
   );
   if (view.inert) {
     return (
-      <span {...shared} role="img" aria-label={view.aria}>
+      <span {...shared} role="img" aria-label={view.aria} data-inert="true">
         {inside}
       </span>
     );
