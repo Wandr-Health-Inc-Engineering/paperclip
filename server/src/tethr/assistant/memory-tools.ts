@@ -52,7 +52,7 @@ export const MEMORY_TOOL_DEFS: McpToolDef[] = [
   {
     name: "memory",
     description:
-      "Save, change or remove what tethr remembers between conversations. Memory has no ceiling: every note is kept and searchable; the most useful ones are in every turn, and the rest come back when a message is about them. target \"company\" = facts about the business (decisions, how things work, who handles what, products, partners, budgets); \"people\" = each person's preferences and style (name them); with `personal: true` the notes are about the person writing to you in this turn, only they and the admins see them, and you get them only in that person's own turns. One or more changes: add {content}, patch {old_text, content} (the note containing that text), remove {old_text}. Give `area` when the note is about one growth-map area. One fact per note, in a sentence or two; saying a known fact again updates that note. When a fact changed (a new budget, a new plan), add the new note with `replaces` (a quoted part of the old note, or its id) and `why` in a line: the old note is retired, not deleted. That applies at once when the person said so in this turn or the change was made in this turn; otherwise a person approves it on a card. The reply says what happened to each change; read it. Never passwords, keys, card numbers or anyone's health information.",
+      "Save, change or remove what tethr remembers between conversations. Memory has no ceiling: every note is kept and searchable; the most useful ones are in every turn, and the rest come back when a message is about them. target \"company\" = facts about the business (decisions, how things work, who handles what, products, partners, budgets); \"people\" = each person's preferences and style (name them); with `personal: true` the notes are about the person writing to you in this turn, only they and the admins see them, and you get them only in that person's own turns. One or more changes: add {content}, patch {old_text, content} (the note containing that text), remove {old_text}. Give `area` when the note is about one growth-map area. One fact per note, in a sentence or two; saying a known fact again updates that note. When a fact changed (a new budget, a new plan), add the new note with `replaces` (a quoted part of the old note, or its id) and `why` in a line: the old note is retired, not deleted. That applies at once when the person typed the change in the message that started this turn (an answer to a card doesn't count), or the change to that same thing was made in this turn; otherwise a person approves it on a card, and until then both notes stay as they are. From an agent's chat, a person's note, a pinned note or a rule always goes to a card. The reply says what happened to each change; read it. Never passwords, keys, card numbers or anyone's health information.",
     inputSchema: {
       type: "object",
       properties: {
@@ -168,6 +168,9 @@ const ownerOf = (note: Pick<Note, "savedBy">): string => (isPersonNote(note) ? "
 /** A replacement that needs a person: its card was made now, was already waiting, or couldn't be made here. */
 type ReplaceCard = "made" | "waiting" | "unavailable";
 
+/** How many of one saver's replacement cards may wait for a person at once (security audit C3). */
+export const REPLACEMENTS_WAITING_MAX = 3;
+
 /** What one `add` did, said plainly: never "updated" unless a note was. */
 export function addReply(r: SaveResult, card: ReplaceCard | null): string {
   const where = r.note.inCore ? "it's in every turn" : "kept; it comes back when a message is about it";
@@ -183,12 +186,15 @@ export function addReply(r: SaveResult, card: ReplaceCard | null): string {
   for (const older of r.replaced) said.push(`it replaced ${ownerOf(older)} note "${clip(older.text)}", which is retired and still searchable`);
   if (r.needsApproval) {
     const older = `${ownerOf(r.needsApproval.older)} note "${clip(r.needsApproval.older.text)}"`;
+    const until = r.needsApproval.marked
+      ? "until then it is marked as possibly out of date, since yours states a different figure"
+      : "until then it stays as it is and yours is kept beside it";
     said.push(
       card === "made"
-        ? `replacing ${older} needs a person's yes: the card is under your reply, and until then that note is marked as possibly out of date`
+        ? `replacing ${older} needs a person's yes: the card is under your reply; ${until}`
         : card === "waiting"
           ? `replacing ${older} still needs a person's yes: the card for it is already waiting, so no second one was made`
-          : `${older} was NOT replaced (that needs a person's yes, and a card couldn't be made here); it is marked as possibly out of date`,
+          : `${older} was NOT replaced (that needs a person's yes, and a card couldn't be made here); ${until.replace("until then ", "")}`,
     );
   }
   if (r.besideOf) said.push(`${ownerOf(r.besideOf)} near-identical note "${clip(r.besideOf.text)}" was left as it is and marked as possibly out of date`);
@@ -220,7 +226,16 @@ async function stageReplaceCard(
     return change?.action === "replace" && change.ids?.[0] === older.id && change.newId === r.note.id;
   };
   if (waiting.some((o) => same(o.meta))) return "waiting";
-  const change: ReplaceChange = { action: "replace", ids: [older.id], text: null, newId: r.note.id, by: who.tag, why, ...(ctx.threadId ? { threadId: ctx.threadId } : {}) };
+  const change: ReplaceChange = {
+    action: "replace",
+    ids: [older.id],
+    text: null,
+    newId: r.note.id,
+    by: who.tag,
+    why,
+    newNote: r.outcome === "saved" || r.outcome === "beside",
+    ...(ctx.threadId ? { threadId: ctx.threadId } : {}),
+  };
   const zone = getSetup(ctx.companyId).timezone;
   const { gatingService } = await import("../gating.js");
   await gatingService(ctx.db).createOutput({
@@ -235,6 +250,28 @@ async function stageReplaceCard(
     meta: { change, ...(ctx.threadId ? { threadId: ctx.threadId } : {}) },
   });
   return "made";
+}
+
+/**
+ * The cap on one saver's replacement cards: past it, a replacement that would
+ * need a card is refused, in words. Asking again for one that already waits
+ * (the same older note, the same words) is not a new card, so it passes.
+ */
+function replacementCap(ctx: TethrToolContext & { db: Db; companyId: string }, by: string) {
+  return async (older: Note, text: string): Promise<string | null> => {
+    const waiting = await ctx.db
+      .select({ meta: tethrOutputs.meta })
+      .from(tethrOutputs)
+      .where(and(eq(tethrOutputs.companyId, ctx.companyId), eq(tethrOutputs.kind, "memory_change"), eq(tethrOutputs.status, "gated")));
+    const mine = waiting.map((o) => (o.meta as { change?: Partial<ReplaceChange> } | null)?.change).filter((c): c is Partial<ReplaceChange> => c?.action === "replace" && c.by === by);
+    if (mine.length < REPLACEMENTS_WAITING_MAX) return null;
+    const notes = notesService(ctx.db);
+    for (const c of mine) {
+      if (c.ids?.[0] !== older.id || typeof c.newId !== "string") continue;
+      if ((await notes.get(ctx.companyId, c.newId))?.text === text) return null;
+    }
+    return `"${clip(older.text)}" was NOT replaced: ${REPLACEMENTS_WAITING_MAX} replacements of yours already wait for a person, so nothing was saved. Wait until they are decided, or say in your reply what changed`;
+  };
 }
 
 /** An error that means "that change wasn't made" (anything else is a fault and is thrown). */
@@ -276,6 +313,7 @@ async function changeNote(
     replaces: op.replaces,
     why: op.why,
     evidence: input.evidence,
+    cardRefusal: replacementCap(ctx, by),
   });
   if (!r.needsApproval) return addReply(r, null);
   const router = member ? null : await orgService(ctx.db).getRouterProfile(ctx.companyId);

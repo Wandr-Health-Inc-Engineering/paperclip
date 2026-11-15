@@ -27,4 +27,9 @@ describe("which messages wait in the tray", () => {
     expect(waitingBehind(runs, TERMINAL).map((r) => r.id)).toEqual(["d"]);
     expect(waitingBehind([run("a", "done"), run("b", "done")], TERMINAL)).toEqual([]);
   });
+
+  it("a card the person answered waits there too: it's their turn (security audit C1 gave it its own source key)", () => {
+    const runs = [run("a", "running"), run("b", "queued", { sourceKey: "chat-card" }), run("c", "queued")];
+    expect(waitingBehind(runs, TERMINAL).map((r) => r.id)).toEqual(["b", "c"]);
+  });
 });

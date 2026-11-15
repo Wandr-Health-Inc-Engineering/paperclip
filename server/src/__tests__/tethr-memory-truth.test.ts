@@ -193,14 +193,17 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     const { runTethrTool } = await import("../tethr/assistant/tethr-tools.ts");
     return runTethrTool("memory", { target: "company", operations }, { workspaceDir: path.join(dir, "workspace"), db, companyId, threadId: turn.threadId, runId: turn.runId });
   };
-  /** A turn in a chat, started by a person's message or by tethr, in which the stand-in Claude calls the memory tool. */
-  const turnThatSaves = async (threadId: string, kind: "user" | "system", operations: unknown[]) => {
+  /**
+   * A turn in a chat, started by a person's message or by tethr, in which the stand-in Claude calls the memory tool.
+   * A person's message is evidence only for what it says (security audit C1), so the tests that replace on it type the change.
+   */
+  const turnThatSaves = async (threadId: string, kind: "user" | "system", operations: unknown[], said = "The plan changed, please update what you remember.") => {
     const { getAssistantRunner } = await import("../tethr/assistant/runner.ts");
     let reply: Awaited<ReturnType<typeof memory>> | null = null;
     during = async (turn) => {
       reply = await memory(operations, turn);
     };
-    const { routeRunId } = await getAssistantRunner(db).send({ companyId, threadId, text: kind === "user" ? "The plan changed, please update what you remember." : "Check in on your work.", kind });
+    const { routeRunId } = await getAssistantRunner(db).send({ companyId, threadId, text: kind === "user" ? said : "Check in on your work.", kind });
     expect((await settle(routeRunId)).status).toBe("done");
     return { reply: reply as unknown as Awaited<ReturnType<typeof memory>>, runId: routeRunId };
   };
@@ -288,8 +291,13 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect(before).toContain(`- ${NEW} (${today()}, ${agent.tag}) (figure as of ${today()}; the live numbers win)`);
     expect(before).toContain(`- ${OLD} (${today()}, @tethr) (figure as of ${today()}; the live numbers win) (may be out of date since ${today()}: ${agent.tag} saved a newer note with a different figure)`);
 
-    // The person says so in the agent's chat: the same note now takes the old one's place, at once.
-    const said = await turnThatSaves(agent.threadId, "user", [{ action: "add", content: NEW, replaces: "one approved ~$1,200/mo budget", why: "The plan was cut to two ad groups at $30 a day." }]);
+    // The person types the change in the agent's chat: the same note now takes the old one's place, at once.
+    const said = await turnThatSaves(
+      agent.threadId,
+      "user",
+      [{ action: "add", content: NEW, replaces: "one approved ~$1,200/mo budget", why: "The plan was cut to two ad groups at $30 a day." }],
+      "We cut the plan to two ad groups at $30 a day.",
+    );
     expect(said.reply.isError).toBeFalsy();
     expect(said.reply.text).toMatch(/already kept word for word, so nothing changed; it replaced @tethr's note "Paid search plan/);
     const retired = (await notes.get(companyId, old.id))!;
@@ -317,8 +325,8 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect(older.inCore).toBe(true);
     expect(store().used).toBeLessThanOrEqual(store().limit * 0.85);
 
-    // No `replaces`, but the person started this turn and memory is full: the older figure is retired, not kept beside.
-    const { reply } = await turnThatSaves(agent.threadId, "user", [{ action: "add", content: update }]);
+    // No `replaces`, but the person typed the new figure in this turn and memory is full: the older figure is retired, not kept beside.
+    const { reply } = await turnThatSaves(agent.threadId, "user", [{ action: "add", content: update }], "The Wayfarer placement now costs $350 a month.");
     expect(reply.text).toMatch(/saved \(it's in every turn\); it replaced @tethr's note "Newsletter sponsorship/);
     expect((await notes.get(companyId, older.id))!).toMatchObject({ status: "retired", replacedBy: agent.tag, replacedReason: "in a turn a person started in that chat; it states the newer figure" });
     const loaded = await block();
@@ -361,10 +369,10 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     await db.update(tethrAgentProfiles).set({ autoApprove: false }).where(eq(tethrAgentProfiles.agentId, agent.agentId));
     expect(reply.text).toMatch(/saved \(/);
     expect(reply.text).toMatch(/replacing @tethr's note "Blog posts go out twice a week.* needs a person's yes: the card is under your reply/);
-    // The newer note is kept; the older one stays, marked, until a person decides.
+    // The newer note is kept; asking changes nothing about the older one until a person decides (security audit C3).
     const [newer] = await db.select().from(tethrMemoryNotes).where(eq(tethrMemoryNotes.text, "The blog now publishes one post each week, Tuesdays only."));
     expect(newer).toMatchObject({ savedBy: agent.tag, status: "active" });
-    expect((await notes.get(companyId, older.id))!).toMatchObject({ status: "active", staleNoteId: newer!.id, staleReason: `${agent.tag} saved a newer note and asked to replace this one` });
+    expect((await notes.get(companyId, older.id))!).toMatchObject({ status: "active", staleSince: null, staleNoteId: null });
     const [card] = await pendingCards();
     expect(card).toMatchObject({ kind: "memory_change", status: "gated", sensitivity: "destructive", agentId: agent.agentId });
     expect(card!.body).toContain("Blog posts go out twice a week");
@@ -393,12 +401,12 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect((closed!.meta as { applyError: string }).applyError).toMatch(/isn't there any more/);
   }, 90_000);
 
-  it("replaces a person's note at once only when a person's message is in the turn", async () => {
+  it("replaces a person's note at once only when that person types it in tethr's chat", async () => {
     const notes = await svc();
     const persons = (await notes.add(companyId, { target: "company", text: "Support replies to customers within one working day, weekdays only.", by: "Memory page" })).note;
     // A recorded change is evidence for tethr's and agents' notes, never for a person's.
     const { setTurnChangeLookup } = await import("../tethr/memory/evidence.ts");
-    setTurnChangeLookup(async () => true);
+    setTurnChangeLookup(async () => [{ reason: "@paid-ads moved support to answering customers within four hours", subject: "support" }]);
     const system = await turnThatSaves(agent.threadId, "system", [{ action: "add", content: "Support now answers customers within four hours, every day.", replaces: "within one working day" }]);
     expect(system.reply.text).toMatch(/replacing a person's note .* needs a person's yes/);
     expect((await notes.get(companyId, persons.id))!.status).toBe("active");
@@ -408,10 +416,18 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     await gatingService(db).decide({ companyId, outputId: card!.id, decision: "reject", reviewer: "founder" } as never);
     expect((await notes.get(companyId, persons.id))!.status).toBe("active");
 
-    // The person's own message in that chat: at once.
-    const said = await turnThatSaves(agent.threadId, "user", [{ action: "add", content: "Support now answers customers within four hours, every day.", replaces: persons.id, why: "They said so." }]);
+    // A person's typed message in the agent's chat: still a card (security audit C1). A person's note is theirs to change.
+    const typed = "Support now answers customers within four hours, every day.";
+    const inAgentChat = await turnThatSaves(agent.threadId, "user", [{ action: "add", content: typed, replaces: persons.id, why: "They said so." }], typed);
+    expect(inAgentChat.reply.text).toMatch(/replacing a person's note .* needs a person's yes/);
+    expect((await notes.get(companyId, persons.id))!.status).toBe("active");
+    const [second] = await pendingCards();
+    await gatingService(db).decide({ companyId, outputId: second!.id, decision: "reject", reviewer: "founder" } as never);
+
+    // The person types it in tethr's own chat: at once.
+    const said = await turnThatSaves(companyId, "user", [{ action: "add", content: typed, replaces: persons.id, why: "They said so." }], typed);
     expect(said.reply.text).toMatch(/it replaced a person's note "Support replies to customers within one working day/);
-    expect((await notes.get(companyId, persons.id))!).toMatchObject({ status: "retired", replacedBy: agent.tag, replacedReason: "in a turn a person started in that chat; They said so." });
+    expect((await notes.get(companyId, persons.id))!).toMatchObject({ status: "retired", replacedBy: "@tethr", replacedReason: "in a turn a person started in that chat; They said so." });
     expect(await pendingCards()).toHaveLength(0);
   }, 90_000);
 
@@ -420,12 +436,13 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     const { setTurnChangeLookup } = await import("../tethr/memory/evidence.ts");
     const first = (await notes.add(companyId, { target: "company", text: "The referral reward for clinics is a flat credit per completed visit.", by: "@tethr" })).note;
     const second = (await notes.add(companyId, { target: "company", text: "Webinars for travel agents happen on the last Thursday of the quarter.", by: "@tethr" })).note;
-    // The lookup is asked about this company and this turn; it grants evidence only for the turn it names.
+    // The lookup is asked about this company and this turn; it grants evidence only for the turn it names,
+    // and only for a note about what changed (security audit C1).
     const asked: Array<[string, string]> = [];
     let changedRun: string | null = null;
     setTurnChangeLookup(async (company, runId) => {
       asked.push([company, runId]);
-      return runId === changedRun;
+      return runId === changedRun ? [{ reason: `${agent.tag} moved the travel agent webinars to the first Tuesday of every month` }] : [];
     });
     const without = await turnThatSaves(agent.threadId, "system", [{ action: "add", content: "Clinics now earn a percentage of each referred order instead.", replaces: "flat credit per completed visit" }]);
     expect(without.reply.text).toMatch(/needs a person's yes/);
@@ -612,8 +629,11 @@ describePg("memory that stays true: saving, replacing and marking", () => {
     expect(marked.staleReason).toContain("$1,500 a month");
     // A note about something else with the same amount is left alone.
     expect((await notes.get(companyId, other.id))!.staleSince).toBeNull();
-    // The turn that made the change holds "change" evidence, though no person started it.
-    expect(await turnEvidence(db, { companyId, threadId: agent.threadId, runId: run!.id })).toEqual({ person: false, change: true });
+    // The turn that made the change holds it as evidence, though no person started it (no typed words).
+    expect(await turnEvidence(db, { companyId, threadId: agent.threadId, runId: run!.id })).toMatchObject({
+      said: null,
+      changes: [expect.objectContaining({ subject: "Google Ads", figure: "$1,500 a month" })],
+    });
     // A plain action in a tool that can't spend says nothing a note could contradict.
     expect(conflictInputFor({ ...change, kind: "action", connector: "Tethr tools", meta: {} })).toBeNull();
   }, 60_000);

@@ -3,7 +3,7 @@ import { and, count, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray, o
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
-import type { TethrModelChoice, TethrModelJob } from "@paperclipai/shared";
+import { isTethrPersonTurn, TETHR_CARD_ANSWER_SOURCE, type TethrModelChoice, type TethrModelJob } from "@paperclipai/shared";
 import { getServerAdapter } from "../../adapters/registry.js";
 import { runningProcesses } from "../../adapters/utils.js";
 import { logActivity } from "../../services/activity-log.js";
@@ -56,6 +56,7 @@ import { keyTurnRecorded, pickTurnBrain, sessionOnBrain, turnEnded, type PickedB
 import { brainKey } from "./logins.js";
 import { fromLine, memberById, memberForUserId, type MemberRow } from "../identity.js";
 import { changesForContext, recentChangesContextText } from "../facts/changes.js";
+import { personTurnSql } from "../person-turns.js";
 import { rightNowContextText } from "../facts/live.js";
 
 // The chat assistant runner (phase 18). Each Chat thread drives ONE Claude Code
@@ -101,8 +102,11 @@ export interface SendInput {
   /** null = start a new thread (its id becomes the first run's id). */
   threadId: string | null;
   text: string;
-  /** "system" = a turn Tethr starts (e.g. after an approval); shown as a status line. */
-  kind?: "user" | "system";
+  /** "system" = a turn Tethr starts (e.g. after an approval); shown as a status line.
+   * "card" = a person's turn that tethr wrote for them when they answered a card (a
+   * tap on a question, a finished checklist, a comment on a card): theirs, but not
+   * words they typed, so it is no evidence of what they said. */
+  kind?: "user" | "system" | "card";
   requestedByUserId?: string | null;
   /** Phase 31: the person on the team this message is from (the app's caller, or the Slack
    * sender). Left out, it's worked out from `requestedByUserId`. Never set for a system turn. */
@@ -253,7 +257,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         requestedByMemberId: sender?.id ?? null,
         invocationSource: "chat",
         threadId: input.threadId,
-        sourceKey: study ? STUDY_TURN_SOURCE : input.kind === "system" ? "chat-system" : null,
+        sourceKey: study ? STUDY_TURN_SOURCE : input.kind === "system" ? "chat-system" : input.kind === "card" ? TETHR_CARD_ANSWER_SOURCE : null,
         status: "queued",
         hops: [],
         agentId: member?.agentId ?? router?.agent.id ?? null,
@@ -359,7 +363,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           eq(tethrRouteRuns.threadId, threadId),
           ne(tethrRouteRuns.id, excludeRunId),
           ...(since ? [gt(tethrRouteRuns.createdAt, since)] : []),
-          ...(ideas ? [isNull(tethrRouteRuns.sourceKey)] : []),
+          ...(ideas ? [personTurnSql()] : []),
           // Cards tethr posted on its own (agent reports, lessons, Inbox files, ideas)
           // aren't conversation: their text can come from outside (a web page the
           // learner read), so they're never replayed as what tethr said. Filtered
@@ -384,7 +388,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     const [r] = await db
       .select({ n: count() })
       .from(tethrRouteRuns)
-      .where(and(eq(tethrRouteRuns.threadId, threadId), eq(tethrRouteRuns.invocationSource, "chat"), isNull(tethrRouteRuns.sourceKey)));
+      .where(and(eq(tethrRouteRuns.threadId, threadId), eq(tethrRouteRuns.invocationSource, "chat"), personTurnSql()));
     return Number(r?.n ?? 0);
   }
 
@@ -648,11 +652,12 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     // Like Hermes: every 10 messages from a person, a reminder to save what's durable.
     const hasMemoryTool = !sandboxed && modeFor(cfg, TETHR_TOOLS_LABEL) !== "off" && (!member || member.connectors.includes(TETHR_TOOLS_LABEL));
     const canRecall = hasMemoryTool && hermesMemory;
-    if (!retry && style.carriesContext && hasMemoryTool && row.sourceKey === null && (await personTurns(threadId)) % MEMORY_NUDGE_EVERY === 0) {
+    const personTurn = isTethrPersonTurn(row.sourceKey);
+    if (!retry && style.carriesContext && hasMemoryTool && personTurn && (await personTurns(threadId)) % MEMORY_NUDGE_EVERY === 0) {
       notes.push(MEMORY_NUDGE);
     }
     const context = maybeFresh && style.carriesContext ? await legacyContext(companyId, threadId, runId) : "";
-    if (!retry && context && memoryEmpty && hasMemoryTool && row.sourceKey === null && (await personTurns(threadId)) >= CATCHUP_MIN_TURNS) {
+    if (!retry && context && memoryEmpty && hasMemoryTool && personTurn && (await personTurns(threadId)) >= CATCHUP_MIN_TURNS) {
       notes.push(canRecall ? MEMORY_CATCHUP : MEMORY_CATCHUP_NO_RECALL);
     }
     const ask = study?.prompt ?? privatePrompt ?? row.requestText;
@@ -671,7 +676,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
             })
         : [];
     // Phase 31: a person's message opens with who it is from, by the team list's name for them.
-    const sender = row.sourceKey === null ? await memberById(db, companyId, row.requestedByMemberId) : null;
+    const sender = personTurn ? await memberById(db, companyId, row.requestedByMemberId) : null;
     // Phase 33: the notes about this person come with their own turns in tethr's chats, and with nobody else's.
     const theirs =
       sender && !member && style === SESSION_TURN

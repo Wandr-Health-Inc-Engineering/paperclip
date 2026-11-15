@@ -1,8 +1,10 @@
-import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrMembers, tethrRouteRuns } from "@paperclipai/db";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import * as chats from "./chats.js";
 import { stableThreadId } from "./ids.js";
+import { personTurnSql } from "./person-turns.js";
 import type { Who } from "./rights.js";
 import { teamService } from "./team.js";
 
@@ -156,7 +158,7 @@ export function ownChatsService(db: Db) {
     const rows = await db
       .select({ threadId: tethrRouteRuns.threadId, memberId: tethrRouteRuns.requestedByMemberId })
       .from(tethrRouteRuns)
-      .where(and(eq(tethrRouteRuns.companyId, companyId), inArray(tethrRouteRuns.threadId, unknown), isNull(tethrRouteRuns.sourceKey), isNotNull(tethrRouteRuns.requestedByMemberId)))
+      .where(and(eq(tethrRouteRuns.companyId, companyId), inArray(tethrRouteRuns.threadId, unknown), personTurnSql(), isNotNull(tethrRouteRuns.requestedByMemberId)))
       .orderBy(asc(tethrRouteRuns.createdAt));
     const starters = new Map<string, string>();
     for (const row of rows) if (row.threadId && row.memberId && !starters.has(row.threadId)) starters.set(row.threadId, row.memberId);
@@ -272,7 +274,7 @@ export function ownChatsService(db: Db) {
         : [];
       if (run?.memberId) return { memberId: run.memberId };
       // A person's message with nobody on record is the first admin standing in.
-      if (run && run.sourceKey === null) return { memberId: w.firstAdminId };
+      if (run && isTethrPersonTurn(run.sourceKey)) return { memberId: w.firstAdminId };
       if (w.system.has(threadId)) return { memberId: w.firstAdminId };
       return { memberId: chatAccess(w, { role: "viewer", memberId: null }, threadId).ownerMemberId ?? w.firstAdminId };
     },

@@ -1,6 +1,7 @@
 import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { Db, TethrRouteHop } from "@paperclipai/db";
 import { approvals, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import { agentNodeId, connectionNodeId, stationNodeId, TETHR_NODE, type ActivityEvent, type ActivityTone } from "@paperclipai/shared/tethr-activity";
 import { checklistStore, type Checklist } from "../assistant/checklists.js";
 import { questionStore, type Question } from "../assistant/questions.js";
@@ -129,20 +130,22 @@ export function readOpening(opening: string): Opening {
   return { kind: "other", identifier: null };
 }
 
-/** A turn of the conversation: a person's message, or one tethr started. Cards and study steps aren't. */
-const isTurn = (run: RunRow) => run.sourceKey === null || run.sourceKey === "chat-system";
+/** A person's turn: a message they typed, or a card they answered. */
+const fromPerson = (run: RunRow) => isTethrPersonTurn(run.sourceKey);
+/** A turn of the conversation: a person's, or one tethr started. Cards and study steps aren't. */
+const isTurn = (run: RunRow) => fromPerson(run) || run.sourceKey === "chat-system";
 const hasSteps = (run: RunRow) => isTurn(run) || run.sourceKey === STUDY_TURN_SOURCE;
 const ended = (run: RunRow) => !ACTIVE_RUN.includes(run.status);
 
 function turnBase(cast: Cast, run: RunRow) {
   const actor = cast.agentByThread(run.threadId);
-  const person = run.sourceKey === null ? cast.personOfUser(run.requestedByUserId) : null;
+  const person = fromPerson(run) ? cast.personOfUser(run.requestedByUserId) : null;
   return { actor, person, who: nameOf(actor), me: nodeOf(actor), link: { runId: run.id, ...(run.threadId ? { threadId: run.threadId } : {}) } };
 }
 
 function startedText(cast: Cast, run: RunRow): string {
   const { actor, person, who } = turnBase(cast, run);
-  if (run.sourceKey === null) return person ? `${who} started on a message from ${person.name}` : `${who} started on a message`;
+  if (fromPerson(run)) return person ? `${who} started on a message from ${person.name}` : `${who} started on a message`;
   const opening = readOpening(run.opening);
   if (opening.kind === "task") return `${who} started ${opening.identifier ?? "a task"}`;
   if (opening.kind === "rollup") return `${who} started rolling up its team's work`;
@@ -155,7 +158,7 @@ function startedText(cast: Cast, run: RunRow): string {
 /** Who set a turn going: the person who wrote, else its lead or tethr (a turn tethr started in its own chat: itself). */
 function starterOf(cast: Cast, run: RunRow): string {
   const { actor, person, me } = turnBase(cast, run);
-  if (run.sourceKey === null) return personNode(person);
+  if (fromPerson(run)) return personNode(person);
   if (!actor) return me;
   const lead = cast.agentByTag(actor.leadTag);
   return lead ? agentNodeId(lead.tag) : TETHR_NODE;
@@ -171,7 +174,7 @@ function turnEnded(cast: Cast, run: RunRow): Draft {
   const base = { id: `turn.ended:${run.id}`, at: run.updatedAt, kind: "turn.ended" as const, from: me, to: me, ...link };
   if (run.status === "failed") return { ...base, tone: "bad", text: run.budgetStop ? `${who} was stopped by its budget` : `${who}'s turn failed` };
   if (run.status === "stopped") return { ...base, tone: "neutral", text: `${who}'s turn was stopped` };
-  if (run.sourceKey === null) return { ...base, to: personNode(person), tone: "ok", text: person ? `${who} answered ${person.name}` : `${who} finished its answer` };
+  if (fromPerson(run)) return { ...base, to: personNode(person), tone: "ok", text: person ? `${who} answered ${person.name}` : `${who} finished its answer` };
   return { ...base, tone: "ok", text: `${who} finished its turn` };
 }
 

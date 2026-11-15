@@ -203,7 +203,8 @@ describePg("questions as cards: asked, answered, and held on", () => {
     const done = await answer(id, { choice: "approve" }).expect(200);
     expect(done.body.threadId).toBe(companyId);
     const next = await settle(done.body.routeRunId);
-    expect(next).toMatchObject({ requestText: 'Approved: "Save these goals as they are?"', sourceKey: null, requestedByUserId: "mark" });
+    // The person's turn, sent as a card answer (security audit C1): theirs, but no evidence of what they typed.
+    expect(next).toMatchObject({ requestText: 'Approved: "Save these goals as they are?"', sourceKey: "chat-card", requestedByUserId: "mark" });
     expect(calls.at(-1)).toContain('Approved: "Save these goals as they are?"');
     expect(getQuestion(companyId, id)).toMatchObject({ status: "answered", answer: { choice: "approve", via: "card", by: "mark" } });
     await answer(id, { choice: "reject" }).expect(409);

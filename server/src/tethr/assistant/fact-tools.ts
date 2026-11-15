@@ -1,15 +1,18 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { tethrOutputs } from "@paperclipai/db";
 import * as chats from "../chats.js";
 import { ownChatsService } from "../own-chats.js";
 import { connections, findConnection } from "../connections.js";
 import { approvedBudget, BudgetInputError, canSpend, parseMonthlyBudget, setApprovedBudget } from "../facts/budget.js";
 import { recordChange } from "../facts/changes.js";
 import { plannedMonthlyFor } from "../facts/live.js";
+import { notSaid } from "../facts/said.js";
 import { byTag, personName } from "../facts/who.js";
+import { memberById } from "../identity.js";
 import { getIntegrations } from "../integrations.js";
 import { orgService } from "../org.js";
+import { chatTurnOf, isTyped } from "../person-turns.js";
 import { injectionReason, needsPersonReason } from "../screen.js";
 import { formatMoney } from "../spend/amount.js";
 import { teamService, type TeamAgent } from "../team.js";
@@ -21,7 +24,10 @@ import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tool
 //   team leads only. Raising it (or setting the first one) is an approval card
 //   on the money gate; lowering it applies at once.
 // - record_decision: what a person just decided in this chat, so the other
-//   chats hear it. Only in a turn the person started with their own message.
+//   chats hear it. Only in a turn the person started with a message they typed,
+//   and only in their own words and figures (security audit C2, 2026-11-13): it
+//   is recorded as the agent's record of their message, never as the person's
+//   own entry.
 
 export const FACT_TOOL_NAMES = ["set_budget", "record_decision"] as const;
 export const FACT_TOOL_SET = new Set<string>(FACT_TOOL_NAMES);
@@ -48,7 +54,7 @@ export const FACT_TOOL_DEFS: McpToolDef[] = [
   {
     name: "record_decision",
     description:
-      'Record a decision the person just made in this chat, in their own message, so tethr and the other agents know it on their next turn: what was decided ("Daily budget for the malaria test") and the value ("$30 a day"). It only works in a turn the person started with their own message here. It records what was said and changes nothing by itself: if the decision moves a budget, a goal or an agent\'s settings, make that change too. Never a customer\'s details.',
+      'Record a decision the person just made in this chat, in the message they typed, so tethr and the other agents know it on their next turn: what was decided ("Daily budget for the malaria test") and the value ("$30 a day"). Use their own words and figures: a word or figure that isn\'t in what they wrote is refused, and nothing is recorded. It only works in a turn the person started by typing a message here (not an answer to a card). It records what was said and changes nothing by itself: if the decision moves a budget, a goal or an agent\'s settings, make that change too. Never a customer\'s details.',
     inputSchema: {
       type: "object",
       properties: {
@@ -155,23 +161,20 @@ async function setBudget(args: Record<string, unknown>, ctx: Scoped, member: Tea
   };
 }
 
-/** The turn calling, when a person started it with their own message in this chat. */
-async function personTurn(ctx: Scoped): Promise<{ requestedByUserId: string | null } | null> {
-  if (!ctx.runId) return null;
-  const [run] = await ctx.db
-    .select({ companyId: tethrRouteRuns.companyId, threadId: tethrRouteRuns.threadId, sourceKey: tethrRouteRuns.sourceKey, source: tethrRouteRuns.invocationSource, requestedByUserId: tethrRouteRuns.requestedByUserId })
-    .from(tethrRouteRuns)
-    .where(eq(tethrRouteRuns.id, ctx.runId));
-  // A turn tethr starts (a task, a check-in, an approval's follow-up) carries a source key; a person's message has none.
-  const fromPerson = !!run && run.companyId === ctx.companyId && run.threadId === ctx.threadId && run.source === "chat" && run.sourceKey === null;
-  return fromPerson ? { requestedByUserId: run.requestedByUserId } : null;
+/** Where a decision was said, as the feed puts it ("recorded from Sam's message in its chat"). */
+async function whereSaid(ctx: Scoped, member: TeamAgent | null): Promise<string> {
+  if (member) return "its chat";
+  if (ctx.threadId === chats.mainThreadId(ctx.companyId)) return "the main chat";
+  const ownMain = (await ownChatsService(ctx.db).describe(ctx.companyId, ctx.threadId)).kind === "main";
+  return ownMain ? "their own chat" : "a side chat";
 }
 
 async function recordDecision(args: Record<string, unknown>, ctx: Scoped, member: TeamAgent | null): Promise<TethrToolResult> {
-  const turn = await personTurn(ctx);
-  if (!turn) {
+  const turn = await chatTurnOf(ctx.db, { companyId: ctx.companyId, threadId: ctx.threadId, runId: ctx.runId });
+  // A turn tethr started (a task, a check-in, an approval's follow-up) and a card a person answered aren't words they typed.
+  if (!isTyped(turn)) {
     return {
-      text: "record_decision: nothing was recorded. It only records a decision the person made in their own message in this chat, in this turn, and tethr started this turn. If a person needs to decide something, put it to them with the ask tool.",
+      text: "record_decision: nothing was recorded. It only records a decision the person typed in this chat, in the message that started this turn, and this turn wasn't started that way (tethr started it, or it answers a card). If a person needs to decide something, put it to them with the ask tool.",
       isError: true,
     };
   }
@@ -180,19 +183,26 @@ async function recordDecision(args: Record<string, unknown>, ctx: Scoped, member
   if (what.length < 3 || !value) return { text: "record_decision: give what was decided (what) and the decision itself (value).", isError: true };
   const unsafe = unsafeText(`${what}. ${value}`);
   if (unsafe) return { text: `record_decision: that can't be recorded (${unsafe}). Record the decision itself, without that.`, isError: true };
-  const person = await personName(ctx.db, ctx.companyId, turn.requestedByUserId);
-  const ownMain = !member && ctx.threadId !== chats.mainThreadId(ctx.companyId) && (await ownChatsService(ctx.db).describe(ctx.companyId, ctx.threadId)).kind === "main";
-  const where = member ? `${member.tag}'s chat` : ctx.threadId === chats.mainThreadId(ctx.companyId) ? "the main chat" : ownMain ? "their own chat with tethr" : "a side chat with tethr";
+  const missing = notSaid(turn.text, `${what} ${value}`);
+  if (missing.length) {
+    return {
+      text: `record_decision: nothing was recorded. "${missing.slice(0, 8).join('", "')}" isn't in what the person wrote in this turn. Record only what they said, in their own words and figures.`,
+      isError: true,
+    };
+  }
+  const person = (await memberById(ctx.db, ctx.companyId, turn.requestedByMemberId))?.name ?? (await personName(ctx.db, ctx.companyId, turn.requestedByUserId));
+  const recordedBy = member?.tag ?? "@tethr";
   await recordChange(ctx.db, ctx.companyId, {
-    by: { kind: "person", name: person },
+    // The agent's record of a person's message: never written as if the person entered it.
+    by: byTag(member?.tag),
     kind: "decision",
     subject: what,
     to: value,
-    summary: `decided in ${where}: ${what}: ${value}`,
-    how: "by_hand",
+    summary: `recorded from ${person}'s message in ${await whereSaid(ctx, member)}: ${what}: ${value}`,
+    how: "auto",
     threadId: ctx.threadId,
     runId: ctx.runId ?? null,
-    meta: { recordedBy: member?.tag ?? "@tethr" },
+    meta: { recordedBy, saidBy: person },
   });
   return {
     text: `Recorded: ${what}: ${value}. tethr and the rest of the team see it on their next turn. This only records what was decided: if it moves a budget, a goal or an agent's settings, make that change too (set_budget, save_metric, update_agent, the ads tools).`,

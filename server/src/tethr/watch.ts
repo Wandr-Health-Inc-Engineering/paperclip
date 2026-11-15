@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNull, lte } from "drizzle-orm";
+import { and, desc, eq, gte, lte } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrIdeas, tethrRouteRuns } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
@@ -10,6 +10,7 @@ import { companyProfileService } from "./company.js";
 import { expectedAt } from "./goal-pace.js";
 import { goalsService, oneLine } from "./goals.js";
 import { stableThreadId } from "./ids.js";
+import { personTurnSql } from "./person-turns.js";
 import { getRoster } from "./overseers.js";
 import {
   applyOutcome,
@@ -519,7 +520,7 @@ export async function quietCandidate(db: Db, companyId: string, now: Date = new 
   const [recentMessage] = await db
     .select({ id: tethrRouteRuns.id })
     .from(tethrRouteRuns)
-    .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.invocationSource, "chat"), isNull(tethrRouteRuns.sourceKey), gte(tethrRouteRuns.createdAt, since)))
+    .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.invocationSource, "chat"), personTurnSql(), gte(tethrRouteRuns.createdAt, since)))
     .limit(1);
   if (recentMessage) return null;
   if (await hadRecentIdea(db, companyId, "quiet", null, days * DAY, now)) return null;
@@ -674,7 +675,7 @@ async function hadMainChatReply(db: Db, companyId: string, since: Date): Promise
         eq(tethrRouteRuns.companyId, companyId),
         eq(tethrRouteRuns.threadId, companyId),
         eq(tethrRouteRuns.invocationSource, "chat"),
-        isNull(tethrRouteRuns.sourceKey),
+        personTurnSql(),
         gte(tethrRouteRuns.createdAt, since),
         lte(tethrRouteRuns.createdAt, new Date(since.getTime() + WATCH.chatAnswerWindowMs)),
       ),

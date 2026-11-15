@@ -123,6 +123,19 @@ function campaignName(c: { id: string; name: string }): string {
   return c.name && !injectionReason(c.name) ? clip(c.name) : `campaign ${c.id}`;
 }
 
+/** A task as every chat may read it: its identifier and title, or its identifier only when the title reads like an instruction (security audit C7). */
+function taskWords(identifier: string | null, title: string): string {
+  const safe = title && !injectionReason(title) ? title : "";
+  return clip([identifier, safe].filter(Boolean).join(" ")) || "a task";
+}
+
+/** What an agent is running, from tethr's own headline ("Task WD-9: …"), screened like a task's title. */
+function runningWords(headline: string): string {
+  if (!injectionReason(headline)) return `running "${clip(headline)}"`;
+  const identifier = /^(?:Task|Roll-up) ([A-Z][A-Z0-9]{0,9}-\d+)/.exec(headline)?.[1];
+  return `running ${identifier ?? "a task"}`;
+}
+
 /** The connections whose spending the section reports: an account tethr can read, an approved budget, or money committed this month. */
 export function spendingConnections(cfg: IntegrationsConfig, companyId: string): string[] {
   const labels = new Set([...KNOWN_CONNECTORS.map((k) => k.label), ...Object.keys(cfg.connectors)]);
@@ -212,7 +225,7 @@ async function teamLines(db: Db, companyId: string, roster: TeamAgent[], timezon
     const headline = run?.sourceKey === "chat-system" ? ((run.request ?? "").split("\n")[0] ?? "") : "";
     const state = run
       ? TETHR_TURN.test(headline)
-        ? `running "${clip(headline)}"`
+        ? runningWords(headline)
         : "running a turn in its chat"
       : missing.length
         ? `waiting on a connection (${[...new Set(missing)].join(", ")})`
@@ -220,7 +233,7 @@ async function teamLines(db: Db, companyId: string, roster: TeamAgent[], timezon
           ? `waiting on a person (${asks} card${asks === 1 ? "" : "s"})`
           : "waiting for work";
     const open = tasks.filter((t) => t.agentId === a.agentId);
-    const titles = open.slice(0, TASKS_SHOWN).map((t) => clip(`${t.identifier ? `${t.identifier} ` : ""}${t.title}`));
+    const titles = open.slice(0, TASKS_SHOWN).map((t) => taskWords(t.identifier, t.title));
     const openWords = open.length ? `open tasks: ${titles.join("; ")}${open.length > TASKS_SHOWN ? ` and ${open.length - TASKS_SHOWN} more` : ""}` : "no open tasks";
     const reported = reports.find((r) => r.agentId === a.agentId)?.at;
     return `  - ${a.tag}: ${state} · ${openWords} · ${reported ? `last report ${shortWhen(reported, timezone)}` : "no report yet"}`;

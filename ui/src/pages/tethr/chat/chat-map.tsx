@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Brain, FileText, Globe, Orbit as MapIcon, Pin, PinOff, Plug, ShieldCheck, Target, User, Users, Wrench, X, type LucideIcon } from "lucide-react";
+import { isTethrPersonTurn } from "@paperclipai/shared";
 import { agentNodeId, TETHR_NODE } from "@paperclipai/shared/tethr-activity";
 import { activityApi, activityKeys } from "@/api/tethr-activity";
 import type { TethrChatRun, TethrTeamAgent } from "@/api/tethr";
@@ -37,8 +38,8 @@ const STATION_ICONS: Record<string, LucideIcon> = {
   "station:tools": Wrench,
 };
 
-/** A turn of the conversation (not a card): a person's message, or one tethr started. */
-const isTurn = (run: TethrChatRun) => run.invocationSource === "chat" && (run.sourceKey === null || run.sourceKey === "chat-system");
+/** A turn of the conversation (not a card): a person's message or answer, or one tethr started. */
+const isTurn = (run: TethrChatRun) => run.invocationSource === "chat" && (isTethrPersonTurn(run.sourceKey) || run.sourceKey === "chat-system");
 
 /**
  * Whether a chat's map is open, and which turn it follows: the one running,

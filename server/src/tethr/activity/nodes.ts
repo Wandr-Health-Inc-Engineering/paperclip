@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, isNull, max, or } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, max, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { issues, routineTriggers, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import type { ActivityAgent, ActivityConnection, ActivityContext, ActivityNodes, ActivityPerson, ActivityTethr } from "@paperclipai/shared/tethr-activity";
@@ -11,6 +11,7 @@ import { approvedBudget } from "../facts/budget.js";
 import { peekAccount, readAccount, spendingConnections } from "../facts/live.js";
 import { connectionOwner } from "../facts/owners.js";
 import { getIntegrations } from "../integrations.js";
+import { personTurnSql } from "../person-turns.js";
 import { logFailure } from "../best-effort.js";
 import { spendAdapterFor } from "../spend/adapters.js";
 import { spentThisMonth } from "../spend/log.js";
@@ -54,7 +55,7 @@ export async function runsOnOf(db: Db, companyId: string, threadId: string): Pro
   const [row] = await db
     .select()
     .from(tethrRouteRuns)
-    .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.threadId, threadId), or(isNull(tethrRouteRuns.sourceKey), eq(tethrRouteRuns.sourceKey, "chat-system"))))
+    .where(and(eq(tethrRouteRuns.companyId, companyId), eq(tethrRouteRuns.threadId, threadId), or(personTurnSql(), eq(tethrRouteRuns.sourceKey, "chat-system"))))
     .orderBy(desc(tethrRouteRuns.createdAt))
     .limit(1);
   const meta = (row as { runMeta?: unknown } | undefined)?.runMeta;
@@ -87,7 +88,7 @@ async function gatherFacts(db: Db, cast: Cast, now: Date): Promise<Facts> {
   const ids = cast.roster.map((a) => a.agentId);
   const routineIds = cast.roster.map((a) => a.routineId).filter((id): id is string => !!id);
   const dayAgo = new Date(now.getTime() - DAY);
-  const regularTurn = or(isNull(tethrRouteRuns.sourceKey), inArray(tethrRouteRuns.sourceKey, ["chat-system", STUDY_TURN_SOURCE]));
+  const regularTurn = or(personTurnSql(), inArray(tethrRouteRuns.sourceKey, ["chat-system", STUDY_TURN_SOURCE]));
   const none = Promise.resolve([] as never[]);
   const [active, cards, tasks, triggers, reports, latest, today] = await Promise.all([
     db

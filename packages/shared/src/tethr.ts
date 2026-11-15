@@ -207,5 +207,19 @@ export const TETHR_OUTPUT_APPROVAL_TYPE = "tethr_output" as const;
 /** Agent adapter type for Tethr LLM-routed agents. */
 export const TETHR_ADAPTER_TYPE = "tethr_llm" as const;
 
+/**
+ * The source key of a chat turn a person started by answering a card: a tap on
+ * a question, a finished checklist, a comment on a card. tethr wrote that
+ * message's words (and they can quote the agent that asked), so it is the
+ * person's turn but not something they typed. A message a person typed has no
+ * source key.
+ */
+export const TETHR_CARD_ANSWER_SOURCE = "chat-card" as const;
+
+/** Is a chat turn one a person started: a message they typed, or a card they answered? */
+export function isTethrPersonTurn(sourceKey: string | null | undefined): boolean {
+  return sourceKey === null || sourceKey === undefined || sourceKey === TETHR_CARD_ANSWER_SOURCE;
+}
+
 // Models, effort levels and kinds of work a turn can run on (phase 29.1).
 export * from "./tethr-models.js";

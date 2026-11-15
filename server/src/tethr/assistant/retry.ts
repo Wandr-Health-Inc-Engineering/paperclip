@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
+import { isTethrPersonTurn, TETHR_CARD_ANSWER_SOURCE } from "@paperclipai/shared";
 import * as chats from "../chats.js";
 import { canRunAgain, type Who } from "../rights.js";
 import { teamService } from "../team.js";
@@ -32,7 +33,7 @@ export async function retryAfterLimit(
   if (!row) throw new RetryError("That message isn't in this company's chats.", 404);
   const limit = row.runMeta?.limit;
   const stoppedOnABrain = !!limit || !!row.runMeta?.signIn;
-  if (row.sourceKey !== null || !stoppedOnABrain) throw new RetryError("That message didn't stop on a usage limit or a sign-in, so there is nothing to run again.");
+  if (!isTethrPersonTurn(row.sourceKey) || !stoppedOnABrain) throw new RetryError("That message didn't stop on a usage limit or a sign-in, so there is nothing to run again.");
   if (!canRunAgain(input.caller, { fromMemberId: row.requestedByMemberId })) throw new RetryError("Only the person who sent it, or an admin, can run it again.", 403);
   const threadId = row.threadId ?? row.id;
   if (input.lighterModel) {
@@ -42,5 +43,5 @@ export async function retryAfterLimit(
     await chats.setChoice(companyId, threadId, { ...(chats.getChoice(companyId, threadId) ?? {}), model: limit.lighterModel });
   }
   const { getAssistantRunner } = await import("./runner.js");
-  return getAssistantRunner(db).send({ companyId, threadId, text: row.requestText, requestedByUserId: row.requestedByUserId, fromMemberId: row.requestedByMemberId });
+  return getAssistantRunner(db).send({ companyId, threadId, text: row.requestText, kind: row.sourceKey === TETHR_CARD_ANSWER_SOURCE ? "card" : "user", requestedByUserId: row.requestedByUserId, fromMemberId: row.requestedByMemberId });
 }

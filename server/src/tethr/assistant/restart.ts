@@ -1,8 +1,10 @@
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns, tethrTurnSlackTargets } from "@paperclipai/db";
+import { isTethrPersonTurn, TETHR_CARD_ANSWER_SOURCE } from "@paperclipai/shared";
 import { logger } from "../../middleware/logger.js";
 import { logFailure } from "../best-effort.js";
+import { personTurnSql } from "../person-turns.js";
 import { selfApiUrl } from "../self-url.js";
 import { MINUTE, SECOND } from "../time.js";
 import type { SlackReplyTarget } from "./gate.js";
@@ -32,8 +34,8 @@ const OPEN_STATUSES = ["routing", "working", "queued", "running"];
 
 type RunRow = typeof tethrRouteRuns.$inferSelect;
 
-/** A person's own chat message (not a turn tethr started, not a card). */
-const isPersonMessage = (run: Pick<RunRow, "invocationSource" | "sourceKey">) => run.invocationSource === "chat" && run.sourceKey === null;
+/** A person's own chat message, typed or a card they answered (not a turn tethr started, not a card tethr posted). */
+const isPersonMessage = (run: Pick<RunRow, "invocationSource" | "sourceKey">) => run.invocationSource === "chat" && isTethrPersonTurn(run.sourceKey);
 
 /** The chat shows "Send again" on this run. */
 export function isCutOffTurn(run: Pick<RunRow, "invocationSource" | "sourceKey" | "status" | "error">): boolean {
@@ -170,14 +172,14 @@ export async function recoverTurnsAfterRestart(db: Db, opts: { waitForServer?: b
  */
 export async function resendCutOffTurn(
   db: Db,
-  send: (input: { companyId: string; threadId: string; text: string; kind: "user"; requestedByUserId: string | null }) => Promise<{ routeRunId: string; threadId: string }>,
+  send: (input: { companyId: string; threadId: string; text: string; kind: "user" | "card"; requestedByUserId: string | null }) => Promise<{ routeRunId: string; threadId: string }>,
   input: { companyId: string; runId: string; userId: string | null },
 ): Promise<{ routeRunId: string; threadId: string } | null> {
   const cutOffMessage = and(
     eq(tethrRouteRuns.id, input.runId),
     eq(tethrRouteRuns.companyId, input.companyId),
     eq(tethrRouteRuns.invocationSource, "chat"),
-    isNull(tethrRouteRuns.sourceKey),
+    personTurnSql(),
     eq(tethrRouteRuns.status, "failed"),
   );
   const [claimed] = await db
@@ -187,7 +189,7 @@ export async function resendCutOffTurn(
     .returning();
   if (!claimed) return null;
   try {
-    return await send({ companyId: input.companyId, threadId: claimed.threadId ?? claimed.id, text: claimed.requestText, kind: "user", requestedByUserId: input.userId });
+    return await send({ companyId: input.companyId, threadId: claimed.threadId ?? claimed.id, text: claimed.requestText, kind: claimed.sourceKey === TETHR_CARD_ANSWER_SOURCE ? "card" : "user", requestedByUserId: input.userId });
   } catch (err) {
     // The new turn never started: the message can be sent again.
     await db.update(tethrRouteRuns).set({ error: TURN_CUT_OFF_ERROR }).where(cutOffMessage);

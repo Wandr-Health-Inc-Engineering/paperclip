@@ -234,7 +234,8 @@ describePg("checklists: handed over, ticked off, put away", () => {
     const last = await tick(list.id, third!.id, { done: true }).expect(200);
     expect(last.body.checklist).toMatchObject({ status: "done" });
     const turn = await settle(last.body.routeRunId);
-    expect(turn).toMatchObject({ requestText: checklistDoneText(getChecklist(companyId, list.id)!), sourceKey: null, requestedByUserId: "mark" });
+    // The person's turn, sent as a card answer (security audit C1): theirs, but no evidence of what they typed.
+    expect(turn).toMatchObject({ requestText: checklistDoneText(getChecklist(companyId, list.id)!), sourceKey: "chat-card", requestedByUserId: "mark" });
     expect(calls.at(-1)).toContain('I finished the checklist "Launch the malaria search campaign"');
     expect((await needsYou()).checklists).toHaveLength(0);
   });

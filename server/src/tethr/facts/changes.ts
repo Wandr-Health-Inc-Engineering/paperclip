@@ -9,7 +9,7 @@ import { injectionReason } from "../screen.js";
 import { DAY } from "../time.js";
 import { connectionOwner } from "./owners.js";
 import { shortWhen } from "./when.js";
-import type { ChangeBy } from "./who.js";
+import { UNNAMED_PERSON, type ChangeBy } from "./who.js";
 
 // The change feed (phase 30, "one truth"). One agent changed an ad budget in
 // its own chat and the main chat kept reasoning with the old figure: nothing
@@ -69,20 +69,19 @@ function wordsFor(input: ChangeInput): { summary: string; subject: string | null
   return injectionReason(all) ? { summary: DESCRIPTION_LEFT_OUT, subject: null, from: null, to: null } : words;
 }
 
-/** Turns that recorded a change, so the same turn can be asked whether it holds evidence (memory only: a turn lives in this process). */
-const RUNS_KEPT = 2_000;
-const changedRuns = new Set<string>();
-const runKey = (companyId: string, runId: string) => `${companyId}:${runId}`;
+/** What stands in for a name that can't be shown: who it was, by kind (security audit C7). */
+const NAME_LEFT_OUT: Record<ChangeBy["kind"], string> = { person: UNNAMED_PERSON, agent: "an agent", tethr: "tethr" };
 
-function rememberRun(companyId: string, runId: string | null | undefined): void {
-  if (!runId) return;
-  changedRuns.add(runKey(companyId, runId));
-  if (changedRuns.size > RUNS_KEPT) changedRuns.delete(changedRuns.values().next().value as string);
+/** Who made a change, as every chat reads it: a name that reads like an instruction shows as the kind of actor only. */
+function actorFor(by: ChangeBy): string {
+  const name = oneLine(by.name, 80) || "tethr";
+  return injectionReason(name) ? NAME_LEFT_OUT[by.kind] : name;
 }
 
-/** Did this turn record a change? (A memory note may replace an older one at once when its own turn changed the thing.) */
-export async function changedInRun(companyId: string, runId: string): Promise<boolean> {
-  return changedRuns.has(runKey(companyId, runId));
+/** Who approved it: a name that reads like an instruction is left out ("approved by a person"). */
+function approverFor(name: string | null | undefined): string | null {
+  const line = optionalLine(name, 80);
+  return line && !injectionReason(line) ? line : null;
 }
 
 type Listener = (companyId: string, change: Change) => void;
@@ -102,14 +101,14 @@ export async function recordChange(db: Db, companyId: string, input: ChangeInput
       companyId,
       at: input.at ?? new Date(),
       actorKind: input.by.kind,
-      actor: oneLine(input.by.name, 80) || "tethr",
+      actor: actorFor(input.by),
       kind: input.kind,
       subject: words.subject,
       fromValue: words.from,
       toValue: words.to,
       summary: words.summary,
       how: input.how,
-      approvedBy: optionalLine(input.approvedBy, 80),
+      approvedBy: approverFor(input.approvedBy),
       threadId: input.threadId ?? null,
       runId: input.runId ?? null,
       connector: input.connector ?? null,
@@ -117,7 +116,6 @@ export async function recordChange(db: Db, companyId: string, input: ChangeInput
     })
     .returning();
   const change = row!;
-  rememberRun(companyId, change.runId);
   for (const listener of listeners) listener(companyId, change);
   await tellChats(db, companyId, change).catch(logFailure("telling chats about a change", { changeId: change.id }));
   return change;
@@ -221,9 +219,14 @@ const NOTE_OPENING = "Changed since your last turn, from tethr's own record:";
 /** The most change notes that wait for one chat; older ones are still in Recent changes. */
 const NOTES_WAITING_MAX = 12;
 
-/** The note a chat gets on its next turn. */
+/**
+ * The note a chat gets on its next turn. A decision is an agent's record of what
+ * a person wrote somewhere else (security audit C2): it is news, not an order to
+ * set aside what was said in this chat.
+ */
 export function changeNote(change: Change, timezone?: string): string {
-  return `${NOTE_OPENING} ${changeLine(change, timezone)}. Go by this over anything said earlier in this chat.`;
+  const line = `${NOTE_OPENING} ${changeLine(change, timezone)}.`;
+  return change.kind === "decision" ? line : `${line} Go by this over anything said earlier in this chat.`;
 }
 
 /**

@@ -13,6 +13,7 @@ import { logger } from "../middleware/logger.js";
 import { driveService } from "./drive.js";
 import { instantiateAgentFromSpec } from "./factory.js";
 import type { Decider } from "./identity.js";
+import type { ReplaceChange } from "./memory/notes.js";
 import { notificationService } from "./notify.js";
 import { trackerService, type TrackerName } from "./state.js";
 
@@ -572,6 +573,14 @@ export function gatingService(db: Db) {
       .returning();
     if (output.kind === "memory_change") {
       const meta = (output.meta ?? {}) as Record<string, unknown>;
+      // A replacement nobody approved leaves nothing behind (security audit C3).
+      const change = meta.change as ReplaceChange | undefined;
+      if (input.decision === "reject" && change?.action === "replace") {
+        const { refuseReplaceChange } = await import("./memory/notes.js");
+        await refuseReplaceChange(db, input.companyId, change, { tellChat: !byComment }).catch((err: unknown) =>
+          logger.warn({ err, outputId: output.id }, "[tethr] undoing a turned-down memory replacement failed"),
+        );
+      }
       if (typeof meta.studyId === "string") {
         const { updateStudy } = await import("./learn/studies.js");
         await updateStudy(input.companyId, meta.studyId, (st) => ({
