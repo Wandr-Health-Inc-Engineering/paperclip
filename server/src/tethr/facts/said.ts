@@ -1,5 +1,5 @@
 // What a person wrote, as record_decision checks it (security audit C2,
-// 2026-11-13). A decision goes to every chat under a person's name, so it is
+// 2026-11-13). A decision reaches every chat as what a person said, so it is
 // recorded only in their own words: every figure and every word that carries
 // meaning in what's recorded must be in the message they typed. Grammar words
 // don't count, plurals and tenses fold, and "two" is 2.
