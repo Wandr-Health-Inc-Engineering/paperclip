@@ -830,8 +830,6 @@ export function teamService(db: Db) {
     const issue = from.parentIssueId
       ? (await issueService(db).createChild(from.parentIssueId, { ...fields, actorAgentId: from.agentId ?? null, requestDepth: 1 } as never)).issue
       : await issueService(db).create(companyId, fields as never);
-    const askedBy = from.askedByMemberId !== undefined ? from.askedByMemberId : ((await memberForUserId(db, companyId, from.userId))?.id ?? null);
-    if (askedBy) await recordTaskAsk(companyId, issue, askedBy);
     await logActivity(db, {
       companyId,
       actorType: from.userId ? "user" : "agent",
@@ -851,6 +849,10 @@ export function teamService(db: Db) {
       requestedByActorType: from.userId ? "user" : "agent",
       requestedByActorId: from.userId ?? from.agentId ?? null,
     });
+    // Recorded once the wake is on its way (the turn's first tool call is seconds off); until it
+    // lands a lent connection is refused, never given, so the order can only fail closed.
+    const askedBy = from.askedByMemberId !== undefined ? from.askedByMemberId : ((await memberForUserId(db, companyId, from.userId))?.id ?? null);
+    if (askedBy) await recordTaskAsk(companyId, issue, askedBy);
     return { issueId: issue.id, identifier: issue.identifier ?? null, agent };
   }
 

@@ -47,6 +47,8 @@ describePg("people and connections stay apart", () => {
   const prompts = new Map<string, string>();
 
   const GMAIL_READ = "mcp__claude_ai_Gmail__search_threads";
+  /** What the fake Claude answers. */
+  let answer = "Done.";
   const execute = async (ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> => {
     const env = (ctx.config as { env: Record<string, string> }).env;
     const hook = resolveHookToken(env.TETHR_HOOK_TOKEN);
@@ -54,8 +56,8 @@ describePg("people and connections stay apart", () => {
       prompts.set(hook.runId, String((ctx.context as { tethrPrompt?: unknown }).tethrPrompt ?? ""));
       gmailSeen.set(hook.runId, decisionOf(await handlePreToolUse(db, hook, { tool_name: GMAIL_READ, tool_input: { query: "invoices" } })));
     }
-    await ctx.onLog("stdout", JSON.stringify({ type: "result", result: "Done.", is_error: false, session_id: "s1" }) + "\n");
-    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s1", summary: "Done." };
+    await ctx.onLog("stdout", JSON.stringify({ type: "result", result: answer, is_error: false, session_id: "s1" }) + "\n");
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s1", summary: answer };
   };
 
   async function settle(runId: string) {
@@ -304,6 +306,39 @@ describePg("people and connections stay apart", () => {
     const mine = await askQuestion(companyId, { ...parseAsk({ question: "Shall I book it?" }), threadId: beasMain, runId: own, agentTag: null });
     const reply = (await api("bea").post(url(`/questions/${mine.id}/answer`)).send({ choice: "approve" }).expect(200)).body;
     expect(await settle(reply.routeRunId)).toMatchObject({ sourceKey: "chat-card", requestedByMemberId: bea.id });
+  });
+
+  // ---- R5: an agent's answer stays in its chat ------------------------------------------------------
+
+  it("R5: an agent's answer never lands on its task in full, and a run's text goes only to who may read its chat", async () => {
+    const { issueService } = await import("../services/issues.ts");
+    const { taskService } = await import("../tethr/tasks.ts");
+    const { executeTeamTask } = await import("../tethr/team-run.ts");
+    const { heartbeatRuns } = await import("@paperclipai/db");
+    await toolAs(alec, "assign_task", { agent: ads.tag, title: "List the invoices", brief: "List this month's invoices from the inbox." });
+    const task = (await tasksOf(ads)).find((t) => t.title === "List the invoices")!;
+    answer = "SECRET-ANSWER: three invoices from Acme, $4,200 in all.";
+    const ctx = { agent: { id: ads.agentId, companyId }, runId: null, onLog: async () => {} } as unknown as AdapterExecutionContext;
+    await executeTeamTask(db, { ctx, issueId: task.id, issue: task, tasks: taskService(db), agentTag: ads.tag });
+    answer = "Done.";
+    // A task is open to everyone at the company: it gets a line and a link to the turn, never the answer.
+    const [last] = (await issueService(db).listComments(task.id, { order: "desc", limit: 1 })) as Array<{ body: string }>;
+    expect(last!.body).not.toContain("SECRET-ANSWER");
+    expect(last!.body).toMatch(new RegExp(`^${ads.tag} worked on this in its chat in tethr\\. The result is there, not copied here: /chat\\?chat=`));
+
+    // A core run of @ads carries its turn's words: only those who may open @ads's chat read them.
+    await db.insert(heartbeatRuns).values({ companyId, agentId: ads.agentId, status: "failed", resultJson: { summary: "SECRET-SUMMARY" }, stdoutExcerpt: "SECRET-LOG", error: "SECRET-ERROR" });
+    for (const who of ["bea", "viewer", "agent"] as const) {
+      const runs = (await api(who).get(url("/runs")).expect(200)).body;
+      const one = (await api(who).get(url(`/agents/${ads.agentId}`)).expect(200)).body;
+      expect(JSON.stringify([runs.runs, one.runs]), who).not.toContain("SECRET-");
+      expect(runs.runs.some((r: { agentId: string }) => r.agentId === ads.agentId)).toBe(true);
+    }
+    for (const who of ["alec", "mark"] as const) {
+      const runs = (await api(who).get(url("/runs")).expect(200)).body.runs as Array<{ summary: string | null; stdoutExcerpt: string | null; error: string | null }>;
+      expect(runs.find((r) => r.summary === "SECRET-SUMMARY"), who).toMatchObject({ stdoutExcerpt: "SECRET-LOG", error: "SECRET-ERROR" });
+    }
+    await clearTasks(ads);
   });
 
   // ---- R3: a loan is to an agent for a person ------------------------------------------------

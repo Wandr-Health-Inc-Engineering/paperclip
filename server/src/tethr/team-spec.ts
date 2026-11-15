@@ -653,6 +653,8 @@ export function agentTaskText(agent: AgentIdentity, task: { identifier?: string 
 }
 
 export interface ChildResult {
+  /** The sub-task (a core issue). */
+  id?: string;
   identifier: string | null;
   title: string;
   assigneeTag: string | null;

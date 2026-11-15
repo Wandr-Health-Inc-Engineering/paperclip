@@ -120,7 +120,7 @@ import { sealedThreadTag } from "../tethr/learn/learner.js";
 import { roomDir } from "../tethr/learn/rooms.js";
 import { STUDY_CARD_SOURCE } from "../tethr/learn/study.js";
 import { studyCardOf } from "../tethr/learn/studies.js";
-import { answeredByText } from "../tethr/own-chats.js";
+import { answeredByText, systemThreads } from "../tethr/own-chats.js";
 
 const execFileAsync = promisify(execFile);
 let cachedSha: string | null = null;
@@ -185,6 +185,25 @@ export function tethrRoutes(db: Db) {
     }
     return runner.send({ companyId, threadId, kind: "system", text: answeredByText(caller.name ?? "Someone on the team", text) });
   };
+  /**
+   * Security re-review R5: a core run of a team agent or of tethr is a turn of a chat (the
+   * agent's own, or tethr's Operations chat), and its summary, log excerpt and error carry
+   * that turn's words. Who may read each one's text: someone who may open that chat (an
+   * agent's key, nobody).
+   */
+  const runTextReader = async (req: Request, companyId: string, agentIds: string[]): Promise<(agentId: string) => boolean> => {
+    if (getActorInfo(req).actorType !== "user") return () => false;
+    const roster = await teamService(db).list(companyId);
+    const [operations] = systemThreads(companyId);
+    const chatOf = (agentId: string) => roster.find((a) => a.agentId === agentId)?.threadId ?? operations!;
+    const readable = await chatGuard.own.readable(companyId, await callerOf(req, db, companyId), [...new Set(agentIds)].map(chatOf));
+    return (agentId) => readable.has(chatOf(agentId));
+  };
+  /** A core run's text, or none for someone who may not read its chat. */
+  const runText = (shown: boolean, run: { error: string | null; resultJson: unknown; stdoutExcerpt?: string | null }) =>
+    shown
+      ? { error: run.error, summary: (run.resultJson as Record<string, unknown> | null)?.summary ?? null, stdoutExcerpt: run.stdoutExcerpt ?? null }
+      : { error: null, summary: null, stdoutExcerpt: null };
   const cardVisibility = cardVisibilityService(db);
   /** Phase 33: the cards the caller may see (an agent's key: only work that came from no chat). */
   const visibleCards = async <O extends typeof tethrOutputs.$inferSelect>(req: Request, companyId: string, outputs: O[]): Promise<O[]> => {
@@ -596,16 +615,13 @@ export function tethrRoutes(db: Db) {
         })),
       })),
       outputs: (await visibleCards(req, companyId, outputs)).map((o) => ({ ...o, body: o.body.slice(0, 400) })),
-      runs: runs.map((r) => ({
-        id: r.id,
-        status: r.status,
-        invocationSource: r.invocationSource,
-        triggerDetail: r.triggerDetail,
-        startedAt: r.startedAt,
-        finishedAt: r.finishedAt,
-        error: r.error,
-        summary: (r.resultJson as Record<string, unknown> | null)?.summary ?? null,
-      })),
+      runs: await (async () => {
+        const mayRead = await runTextReader(req, companyId, [agentId]);
+        return runs.map((r) => {
+          const { error, summary } = runText(mayRead(agentId), r);
+          return { id: r.id, status: r.status, invocationSource: r.invocationSource, triggerDetail: r.triggerDetail, startedAt: r.startedAt, finishedAt: r.finishedAt, error, summary };
+        });
+      })(),
       budgetPolicies: policies,
     });
   });
@@ -1916,6 +1932,7 @@ export function tethrRoutes(db: Db) {
     const profileByAgentId = new Map(
       profiles.map((p) => [p.agent.id, p.profile]),
     );
+    const mayRead = await runTextReader(req, companyId, runRows.map(({ run }) => run.agentId));
     res.json({
       schedules: routineRows.map((r) => {
         const trigger = triggerRows.find((t) => t.routineId === r.id);
@@ -1946,9 +1963,7 @@ export function tethrRoutes(db: Db) {
         triggerDetail: run.triggerDetail,
         startedAt: run.startedAt,
         finishedAt: run.finishedAt,
-        error: run.error,
-        summary: (run.resultJson as Record<string, unknown> | null)?.summary ?? null,
-        stdoutExcerpt: run.stdoutExcerpt,
+        ...runText(mayRead(run.agentId), run),
       })),
     });
   });

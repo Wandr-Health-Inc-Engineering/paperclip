@@ -147,6 +147,8 @@ async function executeTask(ctx: AdapterExecutionContext, issueId: string): Promi
     const { operationsThreadId, runTaskInOperationsChat } = await import("./rhythm.js");
     await ctx.onLog("stdout", `[tethr] ${task.issue.identifier ?? issueId}: running in the Operations chat\n`);
     const out = await runTaskInOperationsChat(db, { companyId, issue: task.issue });
+    const { chatHref } = await import("./chats.js");
+    const { chatTaskComment } = await import("./tasks.js");
     let taskStatus = await tasks.finish({
       issueId,
       agentId: ctx.agent.id,
@@ -154,6 +156,8 @@ async function executeTask(ctx: AdapterExecutionContext, issueId: string): Promi
       runId: ctx.runId,
       run: { status: out.status === "skipped" ? "failed" : out.status, resultText: out.text, outputs: out.outputs },
       delegated: [],
+      // The Operations chat is the admins': its answer stays there, the task gets a line and a link (security re-review R5).
+      ...(out.runId ? { comment: chatTaskComment({ agentTag: tag, done: out.status === "done", href: chatHref(companyId, operationsThreadId(companyId), out.runId) }) } : {}),
     });
     // Paused when it was due: nothing ran, so it's a missed run (the routines
     // skip missed runs too), not a failure to retry.
