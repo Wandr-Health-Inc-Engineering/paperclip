@@ -121,6 +121,22 @@ export function chatAccess(world: ChatWorld, who: Who, threadId: string): ChatAc
   return ownersChat("unlisted", world.starters?.get(threadId) ?? world.firstAdminId, seat);
 }
 
+/**
+ * Is this chat the person's own (security re-review R4): their main chat, a side chat
+ * they opened (shared or not), or the chat of an agent that answers to them. tethr's
+ * own chats count as the first admin's (as in turnPerson), and an admin with no row on
+ * the team stands in for the first admin: a team of one owns every chat, as before.
+ */
+export function ownsChat(world: ChatWorld, who: Who, threadId: string): boolean {
+  const chat = chatAccess(world, who, threadId);
+  return seatOf(world, who).owns(chat.kind === "system" ? world.firstAdminId : chat.ownerMemberId);
+}
+
+/** A card answered by someone whose chat it isn't, as the turn tethr starts there: who answered, and their words as theirs. */
+export function answeredByText(name: string, text: string): string {
+  return `${name} answered a card in this chat from Needs you. What they sent follows; the words are ${name}'s, not this chat's owner's or tethr's:\n${text}`;
+}
+
 /** tethr's own chats: its scheduled work (Operations) and the watcher's idea checks (Ideas). */
 export function systemThreads(companyId: string): string[] {
   return [stableThreadId("operations", companyId), stableThreadId("ideas", companyId)];
@@ -206,6 +222,24 @@ export function ownChatsService(db: Db) {
 
     async accessFor(companyId: string, who: Who, threadId: string): Promise<ChatAccess> {
       return chatAccess(await worldFor(companyId, [threadId]), who, threadId);
+    },
+
+    /** Is this chat the person's own (ownsChat)? */
+    async owns(companyId: string, who: Who, threadId: string): Promise<boolean> {
+      return ownsChat(await worldFor(companyId, [threadId]), who, threadId);
+    },
+
+    /**
+     * Is this chat the person's alone (security re-review R4): their main chat, or a side
+     * chat of theirs nobody else was let into. Their personal notes come only with their
+     * turns there, never into someone else's chat, a shared one or an agent's.
+     */
+    async privateTo(companyId: string, memberId: string, threadId: string): Promise<boolean> {
+      const w = await worldFor(companyId, [threadId]);
+      const chat = chatAccess(w, { role: "member", memberId }, threadId);
+      // A team of one has nobody a shared chat could reach.
+      const sharedWithOthers = chat.shared && w.names.size > 1;
+      return chat.kind !== "agent" && chat.kind !== "system" && !sharedWithOthers && chat.ownerMemberId === memberId;
     },
 
     /** Which of these chats this person may read. */

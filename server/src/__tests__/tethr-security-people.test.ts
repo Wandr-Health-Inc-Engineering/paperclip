@@ -268,6 +268,44 @@ describePg("people and connections stay apart", () => {
     await updateIntegrations(companyId, { team: { ...getIntegrations(companyId).team, newAgents: "ask" } });
   });
 
+  // ---- R4: an answer in someone else's chat is theirs to run, not the answerer's -------------------
+
+  it("R4: answering a card in someone else's chat is a turn tethr starts there for its owner; a person's own notes come only in their own unshared chat", async () => {
+    const { notesService } = await import("../tethr/memory/notes.ts");
+    const { askQuestion, parseAsk } = await import("../tethr/assistant/questions.ts");
+    await addLogin(companyId, { label: "Bea", memberId: bea.id });
+    await notesService(db).add(companyId, { target: "people", text: "Bea keeps her salary talks to her own chat.", memberId: bea.id, by: "Bea Lind" });
+    // Mark opens a side chat and shares it with the team; Bea writes there.
+    const side = (await api("mark").post(url("/chats")).send({ request: "Plan the offsite" }).expect(200)).body;
+    await settle(side.routeRunId);
+    await api("mark").put(url(`/chats/${side.threadId}/share`)).send({ shared: true }).expect(200);
+    const beaSays = (await api("bea").post(url(`/chats/${side.threadId}/messages`)).send({ text: "Can we do it in May?" }).expect(200)).body.routeRunId as string;
+    await settle(beaSays);
+    // Her own notes stay out of Mark's chat; in her own chat they come with her message, as before.
+    expect(prompts.get(beaSays)).toBeTruthy();
+    expect(prompts.get(beaSays)).not.toContain("salary talks");
+    const beasMain = await mainOf(bea);
+    const own = (await api("bea").post(url(`/chats/${beasMain}/messages`)).send({ text: "What did I say about pay?" }).expect(200)).body.routeRunId as string;
+    await settle(own);
+    expect(prompts.get(own)).toContain("salary talks");
+
+    // tethr asked Bea a question in Mark's chat. Her answer is a turn tethr starts there for Mark, naming her.
+    const asked = await askQuestion(companyId, { ...parseAsk({ question: "Which week in May?", options: ["First", "Second"] }), threadId: side.threadId, runId: beaSays, agentTag: null });
+    const answered = (await api("bea").post(url(`/questions/${asked.id}/answer`)).send({ choice: "Second" }).expect(200)).body;
+    const run = await settle(answered.routeRunId);
+    expect(run).toMatchObject({ sourceKey: "chat-system", requestedByMemberId: null, requestedByUserId: null });
+    expect(run.requestText).toMatch(/^Bea Lind answered a card in this chat from Needs you\./);
+    expect(prompts.get(answered.routeRunId)).not.toContain("salary talks");
+    // Whose turn it is decides whose connections it may use: Mark's, not Bea's.
+    const { ownChatsService: chatsOf } = await import("../tethr/own-chats.ts");
+    expect(await chatsOf(db).turnPerson(companyId, side.threadId, answered.routeRunId)).toEqual({ memberId: mark.id });
+
+    // In her own chat, her answer stays her own turn.
+    const mine = await askQuestion(companyId, { ...parseAsk({ question: "Shall I book it?" }), threadId: beasMain, runId: own, agentTag: null });
+    const reply = (await api("bea").post(url(`/questions/${mine.id}/answer`)).send({ choice: "approve" }).expect(200)).body;
+    expect(await settle(reply.routeRunId)).toMatchObject({ sourceKey: "chat-card", requestedByMemberId: bea.id });
+  });
+
   // ---- R3: a loan is to an agent for a person ------------------------------------------------
 
   /** A follow-up tethr started in an agent's chat, on a login: may it use that login's Gmail? */

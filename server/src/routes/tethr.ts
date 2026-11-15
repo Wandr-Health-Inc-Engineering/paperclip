@@ -120,6 +120,7 @@ import { sealedThreadTag } from "../tethr/learn/learner.js";
 import { roomDir } from "../tethr/learn/rooms.js";
 import { STUDY_CARD_SOURCE } from "../tethr/learn/study.js";
 import { studyCardOf } from "../tethr/learn/studies.js";
+import { answeredByText } from "../tethr/own-chats.js";
 
 const execFileAsync = promisify(execFile);
 let cachedSha: string | null = null;
@@ -170,6 +171,20 @@ export function tethrRoutes(db: Db) {
   const worker = workerService(db);
   const cardRights = cardRightsService(db);
   const chatGuard = chatGuards(db);
+  /**
+   * An answer given on a card (a question, a finished checklist, a comment) goes into the
+   * chat that asked (security re-review R4). In the answerer's own chat it is their turn, as
+   * before; in anyone else's it is a turn tethr starts there for that chat's owner (on their
+   * brain, with their connections), naming who answered: the answerer's login, connections
+   * and notes never enter a conversation that isn't theirs.
+   */
+  const sendCardAnswer = async (caller: Caller, companyId: string, threadId: string, text: string, requestedByUserId: string | null) => {
+    const runner = getAssistantRunner(db);
+    if (await chatGuard.own.owns(companyId, caller, threadId)) {
+      return runner.send({ companyId, threadId, text, kind: "card", requestedByUserId, fromMemberId: caller.memberId });
+    }
+    return runner.send({ companyId, threadId, kind: "system", text: answeredByText(caller.name ?? "Someone on the team", text) });
+  };
   const cardVisibility = cardVisibilityService(db);
   /** Phase 33: the cards the caller may see (an agent's key: only work that came from no chat). */
   const visibleCards = async <O extends typeof tethrOutputs.$inferSelect>(req: Request, companyId: string, outputs: O[]): Promise<O[]> => {
@@ -1097,14 +1112,7 @@ export function tethrRoutes(db: Db) {
       res.json({ question, startedTasks, threadId: question.threadId, routeRunId: null });
       return;
     }
-    const ids = await getAssistantRunner(db).send({
-      companyId,
-      threadId: question.threadId,
-      text: answerText(question),
-      kind: "card",
-      requestedByUserId: userId,
-      fromMemberId: caller.memberId,
-    });
+    const ids = await sendCardAnswer(caller, companyId, question.threadId, answerText(question), userId);
     res.json({ question, ...ids });
   });
 
@@ -1136,14 +1144,7 @@ export function tethrRoutes(db: Db) {
       res.json({ checklist: result.checklist, routeRunId: null });
       return;
     }
-    const ids = await getAssistantRunner(db).send({
-      companyId,
-      threadId: result.checklist.threadId,
-      text: checklistDoneText(result.checklist),
-      kind: "card",
-      requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
-      fromMemberId: caller.memberId,
-    });
+    const ids = await sendCardAnswer(caller, companyId, result.checklist.threadId, checklistDoneText(result.checklist), actor.actorType === "user" ? actor.actorId : null);
     res.json({ checklist: result.checklist, ...ids });
   });
 
@@ -1700,14 +1701,7 @@ export function tethrRoutes(db: Db) {
     // The card is closed now, so the comment must not be lost: if it can't go in as a message, it waits as a
     // note that the chat's next turn reads.
     try {
-      const ids = await getAssistantRunner(db).send({
-        companyId,
-        threadId: closed.threadId,
-        text: cardCommentText(closed.output?.title ?? "", comment),
-        kind: "card",
-        requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
-        fromMemberId: caller.memberId,
-      });
+      const ids = await sendCardAnswer(caller, companyId, closed.threadId, cardCommentText(closed.output?.title ?? "", comment), actor.actorType === "user" ? actor.actorId : null);
       res.json({ output: closed.output, ...ids });
     } catch (err) {
       logger.warn({ err, companyId, outputId: req.params.id }, "tethr: a card comment couldn't be sent; kept as a note");

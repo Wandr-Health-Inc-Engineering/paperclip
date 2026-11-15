@@ -682,9 +682,17 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         : [];
     // Phase 31: a person's message opens with who it is from, by the team list's name for them.
     const sender = personTurn ? await memberById(db, companyId, row.requestedByMemberId) : null;
-    // Phase 33: the notes about this person come with their own turns in tethr's chats, and with nobody else's.
-    const theirs =
+    // Phase 33: the notes about this person come with their own turns in tethr's chats, and with nobody else's;
+    // only in a chat that is theirs alone (security re-review R4), never someone else's chat or a shared one.
+    const privateChat =
       sender && !member && style === SESSION_TURN
+        ? await (await import("../own-chats.js"))
+            .ownChatsService(db)
+            .privateTo(companyId, sender.id, threadId)
+            .catch(() => false)
+        : false;
+    const theirs =
+      sender && privateChat
         ? await notesService(db)
             .personalFor(companyId, sender.id)
             .catch((err: unknown) => {
