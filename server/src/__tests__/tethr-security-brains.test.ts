@@ -10,6 +10,7 @@ import { authUsers, companyMemberships, costEvents, createDb, tethrMembers, teth
 import type { TethrRunMeta } from "@paperclipai/shared";
 import { initTethrAdapter } from "../tethr/adapter.ts";
 import { setLimitSlackPosterForTests } from "../tethr/assistant/brains.ts";
+import { blankedSecrets, childMayKeep } from "../tethr/assistant/child-env.ts";
 import { activeHolds, holdOn, holdUntil, limitFrom, MAX_HOLD_MS, recordHold } from "../tethr/assistant/limits.ts";
 import { addLogin, getLogin, KEY_BRAIN, MAC_BRAIN, setAuthStatusRunnerForTests, updateBrainSettings, type Brain } from "../tethr/assistant/logins.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
@@ -49,6 +50,41 @@ describe("B1: a usage limit's reset time is never trusted past what a limit can 
     const soon = new Date(NOW.getTime() + 3 * HOUR).toISOString();
     expect(holdUntil({ kind: "session", resetsAt: soon }, NOW).toISOString()).toBe(soon);
     expect(holdUntil({ kind: "session", resetsAt: null }, NOW).getTime()).toBe(NOW.getTime() + HOUR);
+  });
+});
+
+describe("B5: the Claude process keeps only the settings it needs", () => {
+  it("blanks every setting that isn't on the known-safe list, secrets on that list included", () => {
+    const server = {
+      PATH: "/usr/bin",
+      HOME: "/Users/someone",
+      LANG: "en_US.UTF-8",
+      LC_ALL: "en_US.UTF-8",
+      HTTPS_PROXY: "http://proxy:3128",
+      NODE_EXTRA_CA_CERTS: "/etc/ca.pem",
+      CLAUDE_CONFIG_DIR: "/Users/someone/.claude",
+      DATABASE_MIGRATION_URL: "postgres://u:p@h/db",
+      DISCORD_WEBHOOK_URL: "https://discord.example/api/webhooks/1/abc",
+      NGROK_AUTHTOKEN: "2abc",
+      VENDOR_APIKEY: "k-1",
+      REDIS_URL: "redis://:pw@h:6379",
+      SSH_AUTH_SOCK: "/tmp/agent.sock",
+      NODE_AUTH_TOKEN: "npm-token",
+      CLAUDE_CODE_OAUTH_TOKEN: "host-token",
+    };
+    expect(blankedSecrets(server)).toEqual({
+      DATABASE_MIGRATION_URL: "",
+      DISCORD_WEBHOOK_URL: "",
+      NGROK_AUTHTOKEN: "",
+      VENDOR_APIKEY: "",
+      REDIS_URL: "",
+      SSH_AUTH_SOCK: "",
+      NODE_AUTH_TOKEN: "",
+      CLAUDE_CODE_OAUTH_TOKEN: "",
+    });
+    for (const name of ["PATH", "HOME", "LC_ALL", "https_proxy", "NODE_EXTRA_CA_CERTS", "CLAUDE_CONFIG_DIR", "MCP_TIMEOUT"]) expect(childMayKeep(name), name).toBe(true);
+    // An operator still passes a name through by hand (a cloud provider's own settings, say).
+    expect(blankedSecrets({ ...server, TETHR_CHILD_ENV_KEEP: "REDIS_URL" })).not.toHaveProperty("REDIS_URL");
   });
 });
 
@@ -299,6 +335,29 @@ describePg("security fixes on real turns", () => {
       expect(hold.kind).toBe("weekly");
       expect(new Date(hold.until).getTime() - before).toBeLessThanOrEqual(8 * DAY + 60_000);
       expect(new Date(hold.until).getTime() - before).toBeLessThanOrEqual(6 * HOUR + 60_000);
+    });
+  });
+
+  describe("B5: a turn's Claude process gets the server's other settings empty", () => {
+    const PLANTED = {
+      DATABASE_MIGRATION_URL: "postgres://u:p@h/db",
+      DISCORD_WEBHOOK_URL: "https://discord.example/api/webhooks/1/abc",
+      NGROK_AUTHTOKEN: "2abc-ngrok",
+      VENDOR_APIKEY: "vendor-key",
+    };
+
+    it("reaches the fake Claude with each planted setting empty, and the system's own kept", async () => {
+      Object.assign(process.env, PLANTED);
+      try {
+        const ran = await say(mark, thread("env"), "Hello");
+        const child = { ...process.env, ...envOf(ran.ctx!) };
+        for (const name of Object.keys(PLANTED)) expect(child[name], name).toBe("");
+        expect(child.PATH).toBe(process.env.PATH);
+        expect(child.HOME).toBe(process.env.HOME);
+        expect(child.TETHR_HOOK_TOKEN).toBeTruthy();
+      } finally {
+        for (const name of Object.keys(PLANTED)) delete process.env[name];
+      }
     });
   });
 });

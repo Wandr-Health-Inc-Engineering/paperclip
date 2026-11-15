@@ -26,7 +26,7 @@ import {
   type BrainTurn,
   type BrainWorld,
 } from "../tethr/assistant/brains.ts";
-import { blankedSecrets, isSecretName } from "../tethr/assistant/child-env.ts";
+import { blankedSecrets, childMayKeep, isSecretName } from "../tethr/assistant/child-env.ts";
 import {
   activeHolds,
   clearHolds,
@@ -431,7 +431,7 @@ describe("logins: a folder each, one command to sign in, never a password", () =
     process.env.TETHR_COMPANY_API_KEY = "sk-company";
     // This Mac's login: its own sign-in, the classic engine's key blanked.
     expect(turnEnv(COMPANY, MAC_BRAIN, server)).toEqual({ ANTHROPIC_API_KEY: "", SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "" });
-    expect(turnEnv(COMPANY, MAC_BRAIN, { ...server, TETHR_ASSISTANT_BILLING: "api" })).toEqual({ SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "" });
+    expect(turnEnv(COMPANY, MAC_BRAIN, { ...server, TETHR_ASSISTANT_BILLING: "api" })).toEqual({ SLACK_BOT_TOKEN: "", TETHR_COMPANY_API_KEY: "", TETHR_ASSISTANT_BILLING: "" });
     // A login with a folder: that folder, and never the host's own token.
     expect(turnEnv(COMPANY, { kind: "login", loginId: login.id }, server)).toEqual({ ANTHROPIC_API_KEY: "", SLACK_BOT_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", TETHR_COMPANY_API_KEY: "", CLAUDE_CONFIG_DIR: login.configDir });
     // The company key: the key as the CLI's API key, under no other name.
@@ -665,7 +665,7 @@ describePg("brains on real turns", () => {
     const config = first.ctx!.config as Record<string, unknown>;
     const env = envOf(first.ctx!);
 
-    // The environment: what the turn itself sets, the old API key blanked, every server secret blanked, nothing else.
+    // The environment: what the turn itself sets, the old API key blanked, every server setting the CLI doesn't need blanked, nothing else.
     const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== ""));
     expect(Object.keys(set).sort()).toEqual(["MCP_CONNECTION_NONBLOCKING", "TETHR_HOOK_TOKEN", "TETHR_HOOK_URL"]);
     expect(set.MCP_CONNECTION_NONBLOCKING).toBe("false");
@@ -673,13 +673,14 @@ describePg("brains on real turns", () => {
     expect(env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
     for (const [name, value] of Object.entries(env)) {
       if (value !== "" || name === "ANTHROPIC_API_KEY") continue;
-      expect(isSecretName(name), name).toBe(true);
+      expect(childMayKeep(name), name).toBe(false);
       expect(process.env[name], name).toBeTruthy();
     }
     // A secret planted in the server's environment is empty in what the Claude process gets.
     const child = { ...process.env, ...env };
     for (const name of Object.keys(PLANTED)) expect(child[name], name).toBe("");
     expect(child.PATH).toBe(process.env.PATH);
+    expect(child.HOME).toBe(process.env.HOME);
 
     // The arguments and the rest of the run, as they were.
     const args = config.extraArgs as string[];
