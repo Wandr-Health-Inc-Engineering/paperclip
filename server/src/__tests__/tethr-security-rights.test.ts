@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -573,5 +574,22 @@ describePg("rights hold on every path", () => {
     expect(JSON.stringify(audit)).not.toContain("u-mark");
     expect(audit.some((e) => e.actorType === "user" && e.actorId === "Mark Karam")).toBe(true);
     await clearCards();
+  });
+
+  // ---- Q2: a held task is never lost ----------------------------------------------------------
+
+  it("Q2: two tasks held at the same moment are both kept, and a release clears only what it dealt with", async () => {
+    const team = teamService(db);
+    const { agents } = await import("@paperclipai/db");
+    const books = (await team.list(companyId)).find((a) => a.agentId === booksAgentId)!;
+    const heldOf = async () => ((await db.select({ c: agents.adapterConfig }).from(agents).where(eq(agents.id, booksAgentId)))[0]!.c as { heldIssues?: string[] }).heldIssues ?? [];
+    const [a, b] = [crypto.randomUUID(), crypto.randomUUID()];
+    // Both from the same snapshot of the agent, as two task runs would have it.
+    await Promise.all([team.holdTask(books, a), team.holdTask(books, b)]);
+    expect((await heldOf()).sort()).toEqual([a, b].sort());
+    // Neither task is waiting any more (they're gone): a release takes both off, and nothing else.
+    await team.holdTask(books, a);
+    expect(await team.releaseHeld(companyId, books.tag)).toBe(0);
+    expect(await heldOf()).toEqual([]);
   });
 });

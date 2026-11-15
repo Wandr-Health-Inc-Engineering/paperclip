@@ -7,6 +7,7 @@ import { getDefaultCompanyGoal } from "../services/goals.js";
 import { issueService } from "../services/issues.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
 import { routineService } from "../services/routines.js";
+import { serialize } from "./atomic.js";
 import { logFailure } from "./best-effort.js";
 import { goalsService } from "./goals.js";
 import { stableThreadId } from "./ids.js";
@@ -887,25 +888,51 @@ export function teamService(db: Db) {
     return (await get(companyId, agent.tag))!;
   }
 
-  /** Remember a task handed to an agent while it waits on a connection. */
-  async function holdTask(agent: TeamAgent, issueId: string): Promise<void> {
-    if (!agent.heldIssues.includes(issueId)) await writeConfig(agent, { heldIssues: [...agent.heldIssues, issueId] });
+  // The tasks an agent holds (Q2, 2026-11-13): two tasks of one agent can be held, or
+  // released, at the same moment. Each change to the list is made one at a time per
+  // agent, on the list as it is then (never a copy read earlier), so none is lost.
+  const heldKey = (agentId: string) => `tethr-held-tasks:${agentId}`;
+  async function heldNow(agentId: string): Promise<string[]> {
+    const [row] = await db.select({ adapterConfig: agents.adapterConfig }).from(agents).where(eq(agents.id, agentId));
+    const held = (row?.adapterConfig as Partial<TeamConfig> | null)?.heldIssues;
+    return Array.isArray(held) ? held : [];
   }
 
-  /** Once nothing holds an agent, start the tasks that waited (and its sub-team's). Returns how many were started. */
+  /** Remember a task handed to an agent while it waits (on a connection, or a usage limit). */
+  async function holdTask(agent: TeamAgent, issueId: string): Promise<void> {
+    await serialize(heldKey(agent.agentId), async () => {
+      const held = await heldNow(agent.agentId);
+      if (!held.includes(issueId)) await writeConfig(agent, { heldIssues: [...held, issueId] });
+    });
+  }
+
+  /**
+   * Once nothing holds an agent, start the tasks that waited (and its sub-team's). Returns
+   * how many were started. Only the tasks it dealt with leave the list (started, or no
+   * longer waiting); one held while it ran stays for the next release.
+   */
   async function releaseHeld(companyId: string, tag: string): Promise<number> {
     const agent = await get(companyId, tag);
     if (!agent || agent.paused || (await unmetNeeds(companyId, agent)).length) return 0;
     let started = 0;
-    for (const issueId of agent.heldIssues) {
+    const handled: string[] = [];
+    for (const issueId of await heldNow(agent.agentId)) {
       const [issue] = await db.select().from(issues).where(and(eq(issues.id, issueId), eq(issues.companyId, companyId)));
-      if (!issue || issue.status !== "blocked" || issue.assigneeAgentId !== agent.agentId) continue;
+      if (!issue || issue.status !== "blocked" || issue.assigneeAgentId !== agent.agentId) {
+        handled.push(issueId);
+        continue;
+      }
       const reopened = await issueService(db).update(issueId, { status: "todo" } as never);
       if (!reopened) continue;
+      handled.push(issueId);
       started += 1;
       void queueIssueAssignmentWakeup({ heartbeat: await heartbeat(), issue: reopened, reason: "issue_assigned", mutation: "update", contextSource: "tethr.team", requestedByActorType: "system", requestedByActorId: null });
     }
-    if (agent.heldIssues.length) await writeConfig(agent, { heldIssues: [] });
+    if (handled.length) {
+      await serialize(heldKey(agent.agentId), async () => {
+        await writeConfig(agent, { heldIssues: (await heldNow(agent.agentId)).filter((id) => !handled.includes(id)) });
+      });
+    }
     for (const sub of await subTeam(companyId, agent.tag)) started += await releaseHeld(companyId, sub.tag);
     return started;
   }
