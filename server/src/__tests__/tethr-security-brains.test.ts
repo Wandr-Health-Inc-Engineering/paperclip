@@ -14,6 +14,9 @@ import { blankedSecrets, childMayKeep } from "../tethr/assistant/child-env.ts";
 import { activeHolds, holdOn, holdUntil, limitFrom, MAX_HOLD_MS, recordHold } from "../tethr/assistant/limits.ts";
 import { addLogin, getLogin, KEY_BRAIN, loginsStore, MAC_BRAIN, removeLogin, setAuthStatusRunnerForTests, updateBrainSettings, type Brain } from "../tethr/assistant/logins.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
+import { ALREADY_SENT_AGAIN } from "../tethr/assistant/retry.ts";
+import { TURN_CUT_OFF_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restart.ts";
+import { addSideChat, setSideChatShared } from "../tethr/chats.ts";
 import { stableThreadId } from "../tethr/ids.ts";
 import { clearStoreLoss } from "../tethr/store-file.ts";
 import { validateTeamSpec } from "../tethr/team-spec.ts";
@@ -435,6 +438,69 @@ describePg("security fixes on real turns", () => {
       const work = await turn(() => runner.send({ companyId, threadId: scout.threadId, text: "Scheduled check", kind: "system" }));
       expect(work.row.status).toBe("done");
       expect(onKey(work.ctx!)).toBe(true);
+    });
+  });
+
+  describe("B2, Q6, L1: every way of sending a message again runs it as its sender, once", () => {
+    const rowOf = async (id: string) => (await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, id)))[0]!;
+
+    it("Send again after a restart runs as the person who sent it, not the admin who tapped, and only once", async () => {
+      const side = thread("b2-shared");
+      await addSideChat(companyId, side, "Launch plan", alec.id);
+      await setSideChatShared(companyId, side, true);
+      const [cutOff] = await db
+        .insert(tethrRouteRuns)
+        .values({ companyId, requestText: "plan the launch", invocationSource: "chat", threadId: side, status: "failed", error: TURN_CUT_OFF_ERROR, requestedByUserId: "u-alec", requestedByMemberId: alec.id })
+        .returning();
+      // Another member who may write in the chat still isn't its sender.
+      expect((await api("bea").post(url(`/chat-turns/${cutOff!.id}/resend`)).expect(403)).body.error).toBe("Only the person who sent this message, or an admin, can send it again.");
+      const sent = (await api("mark").post(url(`/chat-turns/${cutOff!.id}/resend`)).expect(202)).body as { routeRunId: string };
+      const again = await waitDone(sent.routeRunId);
+      expect(again).toMatchObject({ status: "done", requestText: "plan the launch", requestedByUserId: "u-alec", requestedByMemberId: alec.id });
+      expect((again.runMeta as TethrRunMeta).from).toEqual({ memberId: alec.id, name: alec.name });
+      expect((await rowOf(cutOff!.id)).error).toBe(TURN_RESENT_ERROR);
+      // A second tap: plainly already sent.
+      expect((await api("mark").post(url(`/chat-turns/${cutOff!.id}/resend`)).expect(409)).body.error).toBe(ALREADY_SENT_AGAIN);
+    });
+
+    it("the limit card's buttons send once however often they are tapped, and Try now clears the hold first", async () => {
+      const alecLogin = await loginFor(alec, "Alec");
+      const own: Brain = { kind: "login", loginId: alecLogin.id };
+      plan = (ctx) => (folderOf(ctx) ? { cliError: SESSION_LIMIT } : {});
+      const hit = await say(alec, thread("q6-alec"), "Plan the week");
+      expect(hit.meta!.limit).toMatchObject({ kind: "session", brain: "Alec" });
+      expect(holdOn(companyId, own)).not.toBeNull();
+
+      // Nobody else may tap it (it is Alec's own chat), and the agent's key never.
+      await api("bea").post(url(`/chat-turns/${hit.row.id}/try-now`)).expect(403);
+      await api("agent").post(url(`/chat-turns/${hit.row.id}/try-now`)).expect(403);
+      expect(holdOn(companyId, own)).not.toBeNull();
+
+      // Try now: the hold ends, and the message runs once more on his own login, as him.
+      plan = () => ({});
+      const taps = await Promise.all([api("alec").post(url(`/chat-turns/${hit.row.id}/try-now`)), api("alec").post(url(`/chat-turns/${hit.row.id}/try-now`))]);
+      expect(taps.map((t) => t.status).sort()).toEqual([202, 409]);
+      const sent = taps.find((t) => t.status === 202)!.body as { routeRunId: string };
+      const again = await waitDone(sent.routeRunId);
+      expect(again).toMatchObject({ status: "done", requestText: "Plan the week", requestedByMemberId: alec.id });
+      expect((await rowOf(hit.row.id)).runMeta).toMatchObject({ sentAgain: expect.any(String) });
+      // However often it is tapped after that: already sent.
+      expect((await api("alec").post(url(`/chat-turns/${hit.row.id}/retry`)).send({}).expect(409)).body.error).toBe(ALREADY_SENT_AGAIN);
+      expect((await api("alec").post(url(`/chat-turns/${hit.row.id}/try-now`)).expect(409)).body.error).toBe(ALREADY_SENT_AGAIN);
+      expect(calls.filter((c) => c.runId !== hit.row.id && c.context.tethrPrompt && String(c.context.tethrPrompt).includes("Plan the week"))).toHaveLength(1);
+    });
+
+    it("Check on a login that answers signed in clears its holds", async () => {
+      const alecLogin = await loginFor(alec, "Alec");
+      const own: Brain = { kind: "login", loginId: alecLogin.id };
+      await recordHold(companyId, own, { kind: "weekly", resetsAt: new Date(Date.now() + 3 * DAY).toISOString() });
+      setAuthStatusRunnerForTests(async () => JSON.stringify({ loggedIn: false }));
+      await api("alec").post(url(`/logins/${alecLogin.id}/check`)).expect(200);
+      expect(holdOn(companyId, own)).not.toBeNull();
+      setAuthStatusRunnerForTests(async () => JSON.stringify({ loggedIn: true, email: "alec@example.test" }));
+      await api("alec").post(url(`/logins/${alecLogin.id}/check`)).expect(200);
+      expect(holdOn(companyId, own)).toBeNull();
+      setAuthStatusRunnerForTests(null);
     });
   });
 });

@@ -70,15 +70,24 @@ describe("the limit card's words", () => {
   it("offers only the buttons the person may use", () => {
     const opts = { mayRetry: true, agentChat: false, now: NOW };
     // Nothing else to run on: no button, the card just says when it's back.
-    expect(limitButtons(limit(), opts)).toEqual([]);
-    expect(limitButtons(limit({ switchTo: "Team" }), opts)).toEqual([{ key: "switch", label: "Switch to Team" }]);
+    expect(limitButtons(limit(), opts)).toEqual([{ key: "now", label: "Try now" }]);
+    expect(limitButtons(limit({ switchTo: "Team" }), opts)).toEqual([
+      { key: "switch", label: "Switch to Team" },
+      { key: "now", label: "Try now" },
+    ]);
     // Only one model ran out: a lighter one is offered, except in an agent's chat (its model is the agent's setting).
     const opus = limit({ kind: "model", model: "opus", lighterModel: "sonnet", switchTo: "Team" });
     expect(limitButtons(opus, opts)).toEqual([
       { key: "switch", label: "Switch to Team" },
       { key: "lighter", label: "Use Sonnet" },
+      { key: "now", label: "Try now" },
     ]);
-    expect(limitButtons(opus, { ...opts, agentChat: true })).toEqual([{ key: "switch", label: "Switch to Team" }]);
+    expect(limitButtons(opus, { ...opts, agentChat: true })).toEqual([
+      { key: "switch", label: "Switch to Team" },
+      { key: "now", label: "Try now" },
+    ]);
+    // A person's own share of the company key starts over with the month: nothing to try now.
+    expect(limitButtons(limit({ kind: "key_budget", personal: true }), opts)).toEqual([]);
     // The limit reset: it can simply run again.
     expect(limitButtons(limit({ until: today(9, 0), switchTo: "Team" }), opts)).toEqual([{ key: "again", label: "Run it again" }]);
     // Someone else's message: no buttons.

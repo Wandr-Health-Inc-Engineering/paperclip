@@ -112,6 +112,8 @@ export interface TethrRunMeta {
   signIn?: TethrRunSignIn | null;
   /** The turn ran on another brain because the first was out: the line above its answer. */
   switchedFrom?: { label: string; until: string } | null;
+  /** A person sent this stopped message again from its card (ISO): it is sent once, and the card's buttons are gone. */
+  sentAgain?: string | null;
 }
 
 export interface TethrRunBrain {

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns, tethrTurnSlackTargets } from "@paperclipai/db";
 import { logger } from "../../middleware/logger.js";
@@ -160,37 +160,4 @@ export async function recoverTurnsAfterRestart(db: Db, opts: { waitForServer?: b
     else void resume(true).catch(logFailure("running the messages that waited through a restart"));
   }
   return recovery;
-}
-
-/**
- * "Send again" on a cut-off message: the same words (and attached files) go to
- * the same chat as a new turn. Null when the run isn't a cut-off message of this
- * company, or was already sent again. The claim is one update, so two taps can't
- * both send.
- */
-export async function resendCutOffTurn(
-  db: Db,
-  send: (input: { companyId: string; threadId: string; text: string; kind: "user"; requestedByUserId: string | null }) => Promise<{ routeRunId: string; threadId: string }>,
-  input: { companyId: string; runId: string; userId: string | null },
-): Promise<{ routeRunId: string; threadId: string } | null> {
-  const cutOffMessage = and(
-    eq(tethrRouteRuns.id, input.runId),
-    eq(tethrRouteRuns.companyId, input.companyId),
-    eq(tethrRouteRuns.invocationSource, "chat"),
-    isNull(tethrRouteRuns.sourceKey),
-    eq(tethrRouteRuns.status, "failed"),
-  );
-  const [claimed] = await db
-    .update(tethrRouteRuns)
-    .set({ error: TURN_RESENT_ERROR, updatedAt: new Date() })
-    .where(and(cutOffMessage, eq(tethrRouteRuns.error, TURN_CUT_OFF_ERROR)))
-    .returning();
-  if (!claimed) return null;
-  try {
-    return await send({ companyId: input.companyId, threadId: claimed.threadId ?? claimed.id, text: claimed.requestText, kind: "user", requestedByUserId: input.userId });
-  } catch (err) {
-    // The new turn never started: the message can be sent again.
-    await db.update(tethrRouteRuns).set({ error: TURN_CUT_OFF_ERROR }).where(cutOffMessage);
-    throw err;
-  }
 }

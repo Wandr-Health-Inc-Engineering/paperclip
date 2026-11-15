@@ -5,7 +5,7 @@ import { tethrApi, tethrKeys } from "@/api/tethr";
 import { CopyLine } from "@/components/tethr/CopyLine";
 import { StatusDot } from "@/components/tethr/primitives";
 import { useMe } from "@/components/tethr/useMe";
-import { limitBody, limitButtons, limitHeading, mayRetry, signInBody, signInCommand, signInHeading, stillOut, switchedLine, type LimitButton } from "@/lib/tethr-limits";
+import { limitBody, limitButtons, limitHeading, mayRetry, SENT_AGAIN_LINE, signInBody, signInCommand, signInHeading, stillOut, switchedLine, type LimitButton } from "@/lib/tethr-limits";
 import { Link } from "../../../lib/router";
 
 // Phase 32: what a chat shows when a turn ran into a usage limit or has no
@@ -28,11 +28,11 @@ interface CardProps {
   newest: boolean;
 }
 
-/** Runs the message again and refreshes the chat it is in. */
+/** Sends the message again (once: the server refuses a second time) and refreshes the chat it is in. */
 function useRetry(companyId: string, runId: string, threadId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (lighterModel: boolean) => tethrApi.retryTurn(companyId, runId, lighterModel),
+    mutationFn: (key: LimitButton["key"]) => (key === "now" ? tethrApi.tryTurnNow(companyId, runId) : tethrApi.retryTurn(companyId, runId, key === "lighter")),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, threadId) });
       void queryClient.invalidateQueries({ queryKey: tethrKeys.chatModelChoice(companyId, threadId) });
@@ -44,7 +44,8 @@ function useRetry(companyId: string, runId: string, threadId: string) {
 export function LimitCard({ limit, ...card }: CardProps & { limit: TethrRunLimit }) {
   const me = useMe(card.companyId);
   const retry = useRetry(card.companyId, card.runId, card.threadId);
-  const buttons = card.newest ? limitButtons(limit, { mayRetry: mayRetry(me, card.meta), agentChat: card.agentChat }) : [];
+  const sent = !!card.meta.sentAgain || retry.isSuccess;
+  const buttons = card.newest && !sent ? limitButtons(limit, { mayRetry: mayRetry(me, card.meta), agentChat: card.agentChat }) : [];
   return (
     <div className={CARD} role="status">
       <span className="tethr-eyebrow inline-flex items-center gap-1.5">
@@ -59,10 +60,11 @@ export function LimitCard({ limit, ...card }: CardProps & { limit: TethrRunLimit
       {buttons.length ? (
         <div className="mt-1 flex flex-wrap items-center gap-2">
           {buttons.map((button, i) => (
-            <RetryButton key={button.key} button={button} primary={i === 0} pending={retry.isPending} onPress={() => retry.mutate(button.key === "lighter")} />
+            <RetryButton key={button.key} button={button} primary={i === 0} pending={retry.isPending} onPress={() => retry.mutate(button.key)} />
           ))}
         </div>
       ) : null}
+      {sent ? <p className="text-[12px] tethr-text-3">{SENT_AGAIN_LINE}</p> : null}
       {retry.error ? <p className="text-[12px] text-[var(--tethr-bad)]">{retry.error instanceof Error ? retry.error.message : "That didn't start. Try again."}</p> : null}
     </div>
   );
@@ -87,7 +89,8 @@ export function SignInCard({ signIn, ...card }: CardProps & { signIn: TethrRunSi
     onSettled: () => void queryClient.invalidateQueries({ queryKey: tethrKeys.usage(card.companyId) }),
   });
   const signedIn = check.data?.login.status?.signedIn === true;
-  const canAct = card.newest && mayRetry(me, card.meta);
+  const sent = !!card.meta.sentAgain || retry.isSuccess;
+  const canAct = card.newest && !sent && mayRetry(me, card.meta);
   return (
     <div className={CARD} role="status">
       <span className="tethr-eyebrow inline-flex items-center gap-1.5">
@@ -108,7 +111,7 @@ export function SignInCard({ signIn, ...card }: CardProps & { signIn: TethrRunSi
             </button>
           ) : null}
           {signIn.reason !== "no_brain" ? (
-            <button type="button" onClick={() => retry.mutate(false)} disabled={retry.isPending} className={signedIn ? PRIMARY : GLASS}>
+            <button type="button" onClick={() => retry.mutate("again")} disabled={retry.isPending} className={signedIn ? PRIMARY : GLASS}>
               Run it again
             </button>
           ) : null}
@@ -117,6 +120,7 @@ export function SignInCard({ signIn, ...card }: CardProps & { signIn: TethrRunSi
           </Link>
         </div>
       ) : null}
+      {sent ? <p className="text-[12px] tethr-text-3">{SENT_AGAIN_LINE}</p> : null}
       {check.data && !check.isPending ? (
         <p className="text-[12px] tethr-text-3">{signedIn ? "Signed in. Run the message again." : (check.data.login.status?.error ?? "Still not signed in. Run the command, then check again.")}</p>
       ) : null}

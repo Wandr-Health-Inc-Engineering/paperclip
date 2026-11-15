@@ -26,7 +26,7 @@ export function SendAgain({ companyId, run }: { companyId: string; run: TethrCha
         <RotateCw className="h-3.5 w-3.5" aria-hidden />
         {resend.isPending ? "Sending" : "Send again"}
       </button>
-      {resend.isError ? <p className="basis-full text-[12.5px] text-[var(--tethr-bad)]">That didn't send. It may have been sent again already.</p> : null}
+      {resend.isError ? <p className="basis-full text-[12.5px] text-[var(--tethr-bad)]">{resend.error instanceof Error ? resend.error.message : "That didn't send."}</p> : null}
     </div>
   );
 }

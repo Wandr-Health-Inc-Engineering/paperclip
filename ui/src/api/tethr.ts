@@ -1754,6 +1754,8 @@ export const tethrApi = {
   updateBrainSettings: (c: string, patch: TethrBrainSettingsPatch) => api.put<{ settings: unknown }>(`/tethr/${c}/brains/settings`, patch),
   /** The limit card's buttons: run a message again (on the next brain, or on a lighter model). */
   retryTurn: (c: string, runId: string, lighterModel = false) => api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/chat-turns/${runId}/retry`, { lighterModel }),
+  /** Phase 32 "Try now": the brain's hold ends early and the message runs once more. */
+  tryTurnNow: (c: string, runId: string) => api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/chat-turns/${runId}/try-now`, {}),
   me: (c: string) => api.get<TethrMe>(`/tethr/${c}/me`),
   people: (c: string) =>
     api.get<{ people: TethrMember[]; positions: Array<{ key: string; title: string; focus: string }>; unplaced?: TethrUnplacedUser[] }>(`/tethr/${c}/people`),
