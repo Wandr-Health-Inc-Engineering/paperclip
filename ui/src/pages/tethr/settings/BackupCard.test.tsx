@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TethrBackupStatus, TethrLostStore } from "@/api/tethr";
+import { ApiError } from "@/api/client";
 
 const onDisk: TethrBackupStatus = {
   dir: "/data/backups",
@@ -86,8 +87,31 @@ describe("the Backups card", () => {
   });
 
   it("isn't shown to someone who isn't an instance admin", async () => {
-    backupStatus.mockRejectedValueOnce(new Error("Only an instance admin can do this."));
+    backupStatus.mockRejectedValueOnce(new ApiError("Only an instance admin can do this.", 403, null));
+    lostStores.mockRejectedValueOnce(new ApiError("Only an instance admin can do this.", 403, null));
     await render();
     expect(host.textContent).toBe("");
+  });
+
+  it("says so plainly when the backups can't be read, or a store can't be cleared", async () => {
+    backupStatus.mockRejectedValueOnce(new ApiError("Request failed: 500", 500, null));
+    await render();
+    expect(host.textContent).toContain("When tethr last backed up couldn't be read.");
+    act(() => root?.unmount());
+    host.remove();
+    // Still lost after the failed clear: the refresh lists it again.
+    lostStores.mockResolvedValueOnce({ lost: [lostPause] }).mockResolvedValueOnce({ lost: [lostPause] });
+    clearLostStore.mockRejectedValueOnce(new Error("The store is still unreadable."));
+    await render();
+    await act(async () => button("I've checked, carry on")!.click());
+    await act(async () => button("Yes, carry on")!.click());
+    await settle();
+    expect(host.textContent).toContain("That didn't clear: The store is still unreadable.");
+    act(() => root?.unmount());
+    host.remove();
+    lostStores.mockRejectedValueOnce(new ApiError("Request failed: 500", 500, null));
+    await render();
+    expect(host.textContent).toContain("Last backup 30 minutes ago");
+    expect(host.textContent).toContain("Couldn't check for a store tethr failed to read.");
   });
 });

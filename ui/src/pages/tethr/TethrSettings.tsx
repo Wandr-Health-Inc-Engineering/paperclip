@@ -70,12 +70,12 @@ export function TethrSettings() {
     setBreadcrumbs([{ label: "Integrations" }]);
   }, [setBreadcrumbs]);
 
-  const { data, isLoading } = useQuery({
+  const { data, isError: statusFailed } = useQuery({
     queryKey: tethrKeys.status(selectedCompanyId!),
     queryFn: () => tethrApi.status(selectedCompanyId!),
     enabled: !!selectedCompanyId,
   });
-  const { data: integrations } = useQuery({
+  const { data: integrations, isError: integrationsFailed } = useQuery({
     queryKey: tethrKeys.integrations(selectedCompanyId!),
     queryFn: () => tethrApi.integrations(selectedCompanyId!),
     enabled: !!selectedCompanyId,
@@ -105,8 +105,17 @@ export function TethrSettings() {
   if (!selectedCompanyId) {
     return <EmptyState icon={Cog} message="Select a company first." />;
   }
-  if (isLoading || !integrations) return <PageSkeleton variant="detail" />;
-  if (!data) return null;
+  if (!integrations) {
+    return integrationsFailed ? (
+      <p className="tethr-panel mx-auto max-w-3xl px-4 py-3 text-[13px] text-[var(--tethr-bad)]" role="alert">
+        Integrations couldn't be read. The page tries again on its own.
+      </p>
+    ) : (
+      <PageSkeleton variant="detail" />
+    );
+  }
+  // One line for any change on this page that didn't save (each shows at once, then goes back if the server refuses it).
+  const saveError = update.error ?? moveWork.error;
 
   const setAutonomy = (label: string, autonomy: TethrConnectorAutonomy) => {
     queryClient.setQueryData<TethrIntegrations>(tethrKeys.integrations(selectedCompanyId), (prev) =>
@@ -273,7 +282,10 @@ export function TethrSettings() {
           {classicOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
           Classic engine and infrastructure
         </button>
-        {classicOpen ? (
+        {classicOpen && !data ? (
+          statusFailed ? <FailedLine>The classic engine's details couldn't be read.</FailedLine> : <p className="text-[12.5px] tethr-text-3">Reading…</p>
+        ) : null}
+        {classicOpen && data ? (
           <div className="space-y-3">
             <LlmModeCard companyId={selectedCompanyId} llm={data.llm} />
             <ProviderCard
@@ -336,6 +348,37 @@ export function TethrSettings() {
         ) : null}
       </section>
       </fieldset>
+      {saveError ? (
+        <SaveFailed
+          error={saveError}
+          onDismiss={() => {
+            update.reset();
+            moveWork.reset();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** A plain line where a card's own read or save failed. */
+function FailedLine({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <p className={cn("text-[12.5px] text-[var(--tethr-bad)]", className)}>{children}</p>;
+}
+
+/**
+ * A change on this page that didn't save. It stays in view at the foot of the
+ * screen until dismissed (the change shows at once and goes back when the
+ * server refuses it, so without this line it would just quietly undo itself).
+ */
+function SaveFailed({ error, onDismiss }: { error: Error; onDismiss: () => void }) {
+  return (
+    <div role="alert" className="tethr-glass sticky bottom-4 z-10 flex items-center gap-2.5 px-4 py-2.5 text-[12.5px] leading-snug">
+      <StatusDot tone="bad" />
+      <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">That change didn't save, so it's back as it was. {error.message}</p>
+      <button type="button" onClick={onDismiss} className="tethr-btn tethr-btn-ghost tethr-touch-sized h-7 shrink-0 px-2.5 text-[12px]">
+        Dismiss
+      </button>
     </div>
   );
 }
@@ -598,11 +641,11 @@ function AddressesField({ value, onSave }: { value: string[]; onSave: (list: str
 // thinking stays on Claude (your subscription), so Hermes never calls a model.
 function MemoryCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
-  const { data } = useQuery({ queryKey: tethrKeys.memory(companyId), queryFn: () => tethrApi.memory(companyId) });
+  const { data, isError } = useQuery({ queryKey: tethrKeys.memory(companyId), queryFn: () => tethrApi.memory(companyId) });
   const refresh = () => void queryClient.invalidateQueries({ queryKey: tethrKeys.memory(companyId) });
   const toggle = useMutation({ mutationFn: (on: boolean) => tethrApi.setHermesMemory(companyId, on), onSettled: refresh });
   const wake = useMutation({ mutationFn: (allowed: boolean) => tethrApi.setHermesWakeGateway(companyId, allowed), onSettled: refresh });
-  if (!data) return null;
+  if (!data) return isError ? <FailedLine className="tethr-panel px-4 py-3">Where tethr's memory lives couldn't be read.</FailedLine> : null;
   const h = data.hermes;
   // "On" is only healthy when the profile folder is really there and still locked down.
   const missing = h.on && !h.ready;
@@ -675,7 +718,7 @@ function MemoryCard({ companyId }: { companyId: string }) {
 
 function ThrottleCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: tethrKeys.throttle(companyId),
     queryFn: () => tethrApi.throttle(companyId),
   });
@@ -716,6 +759,8 @@ function ThrottleCard({ companyId }: { companyId: string }) {
       <p className="tethr-eyebrow mt-3 text-[10px]">
         also toggle from Slack — say “pause agents” / “resume agents”
       </p>
+      {isError && !data ? <FailedLine className="mt-2">Couldn't read whether the agents are paused.</FailedLine> : null}
+      {mutation.isError ? <FailedLine className="mt-2">That didn't switch: {mutation.error.message}</FailedLine> : null}
     </div>
   );
 }
@@ -862,7 +907,7 @@ const ROSTER_ROLES: { role: TethrOverseerRole; label: string; hint: string }[] =
 // these three roles; a new tech agent alerts the Tech person automatically.
 function OverseerRosterCard({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ["tethr", companyId, "overseers"],
     queryFn: () => tethrApi.overseers(companyId),
   });
@@ -915,6 +960,8 @@ function OverseerRosterCard({ companyId }: { companyId: string }) {
             />
           </div>
         ))}
+        {isError && !data ? <FailedLine>The roster couldn't be read.</FailedLine> : null}
+        {save.isError ? <FailedLine>The roster didn't save: {save.error.message}</FailedLine> : null}
         <div className="flex justify-end">
           <Button size="sm" disabled={save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate(draft)}>
             {save.isPending ? "Saving…" : "Save roster"}

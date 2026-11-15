@@ -111,6 +111,15 @@ describe("the Health card", () => {
     expect(host.querySelector('[role="switch"]')).toBeNull();
   });
 
+  it("keeps the last reading when checking again fails, and says so", async () => {
+    await render();
+    fetchHealth.mockRejectedValueOnce(new Error("Request failed: 502"));
+    await act(async () => button("Check again")!.click());
+    await settle();
+    expect(host.textContent).toContain("All 3 checks are fine.");
+    expect(host.textContent).toContain("Couldn't check again just now. This is the last reading.");
+  });
+
   it("says so plainly when health can't be read at all", async () => {
     fetchHealth.mockRejectedValueOnce(new Error("Request failed: 502"));
     await render();
