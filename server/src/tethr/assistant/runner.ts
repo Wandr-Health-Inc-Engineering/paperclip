@@ -54,7 +54,7 @@ import { choiceForTurn, sessionFitsChoice, turnJob } from "./model-choice.js";
 import { buildRunMeta } from "./run-meta.js";
 import { HOLD_PROVIDER, keyTurnRecorded, pickTurnBrain, sessionOnBrain, turnEnded, type PickedBrain } from "./brains.js";
 import { brainKey } from "./logins.js";
-import { fromLine, memberById, memberForUserId, type MemberRow } from "../identity.js";
+import { fromLine, memberById, memberForUserId, speakerName, type MemberRow } from "../identity.js";
 import { changesForContext, recentChangesContextText } from "../facts/changes.js";
 import { personTurnSql } from "../person-turns.js";
 import { rightNowContextText } from "../facts/live.js";
@@ -347,7 +347,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       .where(eq(tethrRouteRuns.id, runId));
   }
 
-  async function legacyContext(companyId: string, threadId: string, excludeRunId: string): Promise<string> {
+  /** The last few turns of a chat, for a session that starts fresh. `answeredBy` labels the answers: tethr, or the agent whose chat it is. */
+  async function legacyContext(companyId: string, threadId: string, excludeRunId: string, answeredBy: string): Promise<string> {
     // After "Start over", only what came since: older turns can quote connector
     // data, and starting over cleared the taint.
     const since = chats.restartedAt(companyId, threadId);
@@ -379,9 +380,15 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       .limit(RECAP_TURNS);
     const turns = previous.reverse();
     if (!turns.length) return "";
+    // Several people can write in one chat: each message is labelled with its sender's
+    // name from the team list (screened like the "[From …]" line), tethr's own with tethr's.
+    const ids = [...new Set(turns.map((p) => (isTethrPersonTurn(p.sourceKey) ? p.requestedByMemberId : null)).filter((id): id is string => !!id))];
+    const people = new Map((await Promise.all(ids.map((id) => memberById(db, companyId, id)))).flatMap((m) => (m ? [[m.id, m] as const] : [])));
+    const asker = (p: (typeof turns)[number]) =>
+      isTethrPersonTurn(p.sourceKey) ? speakerName(p.requestedByMemberId ? people.get(p.requestedByMemberId) : null) : "tethr's own note";
     return [
       "Earlier in this conversation (for context):",
-      ...turns.map((p) => `Them: ${p.requestText.slice(0, RECAP_ASK_CHARS)}\nYou: ${(p.resultText ?? "").slice(0, RECAP_ANSWER_CHARS)}`),
+      ...turns.map((p) => `${asker(p)}: ${p.requestText.slice(0, RECAP_ASK_CHARS)}\n${answeredBy}: ${(p.resultText ?? "").slice(0, RECAP_ANSWER_CHARS)}`),
     ].join("\n\n");
   }
 
@@ -661,7 +668,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     if (!retry && style.carriesContext && hasMemoryTool && personTurn && (await personTurns(threadId)) % MEMORY_NUDGE_EVERY === 0) {
       notes.push(MEMORY_NUDGE);
     }
-    const context = maybeFresh && style.carriesContext ? await legacyContext(companyId, threadId, runId) : "";
+    const context = maybeFresh && style.carriesContext ? await legacyContext(companyId, threadId, runId, member?.tag ?? "tethr") : "";
     if (!retry && context && memoryEmpty && hasMemoryTool && personTurn && (await personTurns(threadId)) >= CATCHUP_MIN_TURNS) {
       notes.push(canRecall ? MEMORY_CATCHUP : MEMORY_CATCHUP_NO_RECALL);
     }

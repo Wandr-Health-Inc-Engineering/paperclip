@@ -157,7 +157,7 @@ describePg("tethr assistant runner", () => {
     const prompt = calls[0].context.tethrPrompt as string;
     expect(prompt).toContain("continues from an earlier session");
     expect(prompt).toContain("Earlier in this conversation (for context):");
-    expect(prompt).toContain("Them: And Monday?");
+    expect(prompt).toContain("someone on the team: And Monday?\ntethr: ");
     // Three messages from a person and nothing in memory: recall and save first.
     expect(prompt).toContain("Your memory is empty, but this chat has history.");
     expect(prompt.endsWith("So what should we do?")).toBe(true);
@@ -193,7 +193,7 @@ describePg("tethr assistant runner", () => {
     const second = await runner.send({ companyId, threadId: companyId, text: "And now?" });
     await waitDone(second.routeRunId);
     prompt = calls[1].context.tethrPrompt as string;
-    expect(prompt).toContain("Them: Fresh question");
+    expect(prompt).toContain("someone on the team: Fresh question");
     expect(prompt).not.toContain("And Monday?");
   });
 
@@ -221,7 +221,7 @@ describePg("tethr assistant runner", () => {
     const next = await runner.send({ companyId, threadId: thread, text: "So?" });
     await waitDone(next.routeRunId);
     const prompt = calls[1].context.tethrPrompt as string;
-    expect(prompt).toContain("Them: Partners bring one order a month");
+    expect(prompt).toContain("someone on the team: Partners bring one order a month");
     expect(prompt).not.toContain("Report body from a web page");
   });
 

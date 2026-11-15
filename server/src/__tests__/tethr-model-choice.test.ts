@@ -431,7 +431,7 @@ describePg("model and effort on real turns", () => {
     expect(moved.config).toMatchObject({ model: "opus", effort: "high" });
     const prompt = String(moved.ctx.context.tethrPrompt);
     expect(prompt).toContain("Earlier in this conversation");
-    expect(prompt).toContain("Them: Our budget is small.");
+    expect(prompt).toContain(": Our budget is small.\ntethr: ");
     expect(prompt).toContain("This conversation continues from an earlier session");
     const fresh = `sess-${calls.length}`;
     expect(await savedSession(chat, fresh)).toMatchObject({ sessionId: fresh, model: "opus" });

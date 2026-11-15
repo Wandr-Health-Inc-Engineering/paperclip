@@ -2490,8 +2490,12 @@ before: the implicit user is the admin.**
   `fromLine` ("[From Alec Rivera, COO / Operations] …"): the team list's name, one line, letters and plain
   punctuation only, dropped if it reads as an instruction. System turns keep "[From Tethr, not the user]". The
   finished run's `run_meta.from` keeps `{ memberId, name }`. The explanation is a bullet in "Talking with the
-  team" (CLAUDE.md v11): only the first bracket line counts. The company text no longer says "You're talking
-  with <admin>". **`persona.ts` was not touched** (changing it resets every session).
+  team" (CLAUDE.md v12, whose example is "[From <name>, <title>]": tethr's own text names no real person, carries
+  no one company's figures and no dated decisions): only the first bracket line counts. The company text no
+  longer says "You're talking with <admin>". **`persona.ts` was not touched** (changing it resets every session).
+  A fresh session's recap (`runner.ts legacyContext`) labels each earlier message by its sender (`speakerName`:
+  the team list's name, screened like `fromLine`, else "someone on the team"), tethr's own system turns as
+  "tethr's own note", and the answers as "tethr" (in an agent's chat, the agent's tag), never "Them"/"You".
 - **Slack** (`slack-chat.ts`, `slack.ts`): any active person whose Slack account is linked drives the chat, and
   the turn runs as them (`chatBrainAsker` → `slackMember`). A Slack account nobody has is linked by itself only
   when Slack says its email is exactly one person's (`slackUserEmail`, needs `users:read.email`;
