@@ -199,6 +199,8 @@ export interface PendingActionInput {
   held?: string | null;
   /** A spending call: the amount tethr read, and whether it sits inside the connection's approved budget (who may approve it follows, rights.ts). */
   spend?: { amountUsd: number | null; withinBudget: boolean } | null;
+  /** Phase 33: the call would act through a person's own connection (their mail, their calendar): whose it is. */
+  connectionOwnerMemberId?: string | null;
 }
 
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
@@ -235,6 +237,7 @@ export async function createPendingAction(db: Db, input: PendingActionInput) {
       grant: { status: "pending" },
       ...(input.slack ? { slack: input.slack } : {}),
       ...(input.spend ? { spend: input.spend } : {}),
+      ...(input.connectionOwnerMemberId ? { connectionOwnerMemberId: input.connectionOwnerMemberId } : {}),
     },
   });
 }

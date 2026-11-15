@@ -78,7 +78,7 @@ async function tellEveryCompany(db: Db, ref: StoreRef, loss: StoreLoss, outcome:
   const { title, body } = lostStoreText(ref, loss, outcome);
   const notify = notificationService(db);
   for (const { id } of await db.select({ id: companies.id }).from(companies)) {
-    await notify.send({ companyId: id, kind: "system", title, body, href: "/tethr-settings", agentTag: "@tethr" });
+    await notify.send({ companyId: id, kind: "system", title, body, href: "/tethr-settings", agentTag: "@tethr", to: { admins: true } });
   }
 }
 

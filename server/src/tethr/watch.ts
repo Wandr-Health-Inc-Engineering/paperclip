@@ -630,8 +630,11 @@ async function addIdeaCardToMainChat(db: Db, input: IdeaToDeliver, ideaId: strin
 
 async function ringIdeaBell(db: Db, companyId: string, idea: IdeaRow, cardRunId: string): Promise<void> {
   const { notificationService } = await import("./notify.js");
+  // The idea's card is in the first admin's chat, so the bell is theirs.
+  const { firstAdmin } = await import("./identity.js");
+  const admin = await firstAdmin(db, companyId);
   await notificationService(db)
-    .send({ companyId, kind: "idea", title: `Idea: ${idea.title}`, body: idea.body, href: chats.chatHref(companyId, companyId, cardRunId), agentTag: "@tethr" })
+    .send({ companyId, kind: "idea", title: `Idea: ${idea.title}`, body: idea.body, href: chats.chatHref(companyId, companyId, cardRunId), agentTag: "@tethr", ...(admin ? { to: { memberId: admin.id } } : {}) })
     .catch(logFailure("idea bell", { ideaId: idea.id }));
 }
 

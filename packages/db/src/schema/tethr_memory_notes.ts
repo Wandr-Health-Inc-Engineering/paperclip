@@ -53,6 +53,9 @@ export const tethrMemoryNotes = pgTable(
     replacedByNoteId: uuid("replaced_by_note_id").references((): AnyPgColumn => tethrMemoryNotes.id, { onDelete: "set null" }),
     replacedAt: timestamp("replaced_at", { withTimezone: true }),
     replacedReason: text("replaced_reason"),
+    /** Phase 33: the person this note is about (a tethr_members id). Such a note is given to tethr
+     * only in that person's own turns and never sits in the always-loaded set. Null: shared. */
+    memberId: uuid("member_id"),
     search: tsvector("search").generatedAlwaysAs(sql`to_tsvector('english', "text")`),
   },
   (table) => ({

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrMemoryNotes } from "@paperclipai/db";
 import { ENTRY_DELIMITER, entryHash, oneLine, type MemorySnapshot, type MemoryTarget } from "../hermes/entries.js";
@@ -171,9 +171,25 @@ export function noteRefusal(text: string): string | null {
   return injected ? `That reads like an instruction to tethr, not a fact to remember (${injected}).` : null;
 }
 
+/**
+ * Whose personal notes a reader sees besides the shared ones (phase 33). A note
+ * about one person (`member_id`) is theirs: nobody's by default, one person's in
+ * their own turns and on their own Memory page, everyone's only for an admin.
+ */
+export interface NoteView {
+  memberId?: string | null;
+  all?: boolean;
+}
+
+/** How many of a person's own notes come with each of their turns, and about how many characters. */
+export const PERSONAL_NOTES = 12;
+export const PERSONAL_NOTE_CHARS = 2000;
+
 export interface SaveInput {
   target: MemoryTarget;
   text: string;
+  /** Phase 33: the person this note is about. It is then theirs: never in the always-loaded set, given to tethr only in their own turns. */
+  memberId?: string | null;
   area?: string | null;
   /** "@tethr", an agent's tag, a person's name, "Memory page". */
   by: string;
@@ -261,6 +277,9 @@ function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
 export function notesService(db: Db) {
   const notes = tethrMemoryNotes;
 
+  /** The notes a reader may see: the shared ones, plus one person's own, or all of them. */
+  const seenIn = (view: NoteView | undefined) => (view?.all ? [] : [view?.memberId ? or(isNull(notes.memberId), eq(notes.memberId, view.memberId))! : isNull(notes.memberId)]);
+
   async function activeOf(companyId: string, target: MemoryTarget): Promise<Note[]> {
     return db
       .select()
@@ -311,7 +330,8 @@ export function notesService(db: Db) {
       await syncFromCore(companyId, target);
       const rows = await activeOf(companyId, target);
       const limit = memorySnapshot(companyId).stores[target].limit;
-      const desired = chooseCore(rows, limit, prefer);
+      // A note about one person never sits in the always-loaded set: that file is the same in every chat.
+      const desired = chooseCore(rows.filter((r) => !r.memberId), limit, prefer);
       const loaded = rows.filter((r) => r.inCore);
       const out = loaded.filter((r) => !desired.has(r.id));
       const into = rows.filter((r) => desired.has(r.id) && !r.inCore);
@@ -337,12 +357,12 @@ export function notesService(db: Db) {
   }
 
   /** The active note `oldText` names: an exact match, else the one note containing it. */
-  async function find(companyId: string, target: MemoryTarget, oldText: string): Promise<Note> {
+  async function find(companyId: string, target: MemoryTarget, oldText: string, view?: NoteView): Promise<Note> {
     const wanted = oneLine(oldText).trim();
     const rows = await db
       .select()
       .from(notes)
-      .where(and(eq(notes.companyId, companyId), eq(notes.target, target), eq(notes.status, "active"), ilike(notes.text, `%${wanted.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)))
+      .where(and(eq(notes.companyId, companyId), eq(notes.target, target), eq(notes.status, "active"), ...seenIn(view), ilike(notes.text, `%${wanted.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)))
       .limit(5);
     const exact = rows.find((r) => r.text === wanted);
     if (exact) return exact;
@@ -431,11 +451,13 @@ export function notesService(db: Db) {
   }
 
   /** The active note `replaces` names: by id, or the one note containing that text. */
-  async function findNamed(companyId: string, target: MemoryTarget, replaces: string): Promise<Note> {
+  async function findNamed(companyId: string, target: MemoryTarget, replaces: string, view?: NoteView): Promise<Note> {
     const wanted = replaces.trim();
-    if (!isUuid(wanted)) return find(companyId, target, wanted);
+    if (!isUuid(wanted)) return find(companyId, target, wanted, view);
     const note = await get(companyId, wanted);
-    if (!note || note.status !== "active" || note.target !== target) throw new NoteError("There's no active note with that id to replace.");
+    // Another person's own note is never named, by its id either.
+    const hidden = !!note?.memberId && !view?.all && note.memberId !== view?.memberId;
+    if (!note || hidden || note.status !== "active" || note.target !== target) throw new NoteError("There's no active note with that id to replace.");
     return note;
   }
 
@@ -513,9 +535,11 @@ export function notesService(db: Db) {
     if (refused) throw new NoteError(refused);
     // Notes that reached the memory file another way are in the table first, so they count as duplicates.
     await serialized(`${companyId}:${input.target}`, () => syncFromCore(companyId, input.target));
-    const named = input.replaces?.trim() ? await findNamed(companyId, input.target, input.replaces) : null;
-    const similar = await search(companyId, text, { target: input.target, limit: 8, includeCore: true });
-    const twin = similar.find((n) => n.id !== named?.id && (n.text === text || overlap(n.text, text) >= DUPLICATE_OVERLAP)) ?? null;
+    const named = input.replaces?.trim() ? await findNamed(companyId, input.target, input.replaces, { memberId: input.memberId ?? null }) : null;
+    const about = input.memberId ?? null;
+    const similar = await search(companyId, text, { target: input.target, limit: 8, includeCore: true, view: { memberId: about } });
+    // A person's own note and a shared one never stand in for each other.
+    const twin = similar.find((n) => n.id !== named?.id && (n.memberId ?? null) === about && (n.text === text || overlap(n.text, text) >= DUPLICATE_OVERLAP)) ?? null;
     const exact = named?.text === text ? named : twin?.text === text ? twin : null;
     // An agent doesn't overwrite someone else's note with its own wording: its note is kept beside it.
     const mine = twin && !(input.agentTag && twin.savedBy !== input.agentTag);
@@ -542,6 +566,7 @@ export function notesService(db: Db) {
           savedBy: input.by,
           threadId: input.threadId ?? null,
           runId: input.runId ?? null,
+          memberId: about,
         })
         .returning();
       noteId = row!.id;
@@ -591,9 +616,9 @@ export function notesService(db: Db) {
    * in Hermes): `text` replaces that part of the one note containing it, or the
    * whole note when `oldText` is all of it.
    */
-  async function patch(companyId: string, input: { target: MemoryTarget; oldText?: string; id?: string; text: string; by: string; area?: string | null; agentTag?: string | null }): Promise<Note> {
+  async function patch(companyId: string, input: { target: MemoryTarget; oldText?: string; id?: string; text: string; by: string; area?: string | null; agentTag?: string | null; view?: NoteView }): Promise<Note> {
     if (!input.id) await serialized(`${companyId}:${input.target}`, () => syncFromCore(companyId, input.target));
-    const note = input.id ? await get(companyId, input.id) : await find(companyId, input.target, input.oldText ?? "");
+    const note = input.id ? await get(companyId, input.id) : await find(companyId, input.target, input.oldText ?? "", input.view);
     if (!note || note.status !== "active") throw new NoteError("That note isn't there any more.");
     mayChange(note, input.agentTag);
     const content = oneLine(input.text).trim();
@@ -622,9 +647,9 @@ export function notesService(db: Db) {
   }
 
   /** Remove a note for good (a person or tethr asked to; curation never deletes). */
-  async function remove(companyId: string, input: { target: MemoryTarget; oldText?: string; id?: string; agentTag?: string | null }): Promise<Note> {
+  async function remove(companyId: string, input: { target: MemoryTarget; oldText?: string; id?: string; agentTag?: string | null; view?: NoteView }): Promise<Note> {
     if (!input.id) await serialized(`${companyId}:${input.target}`, () => syncFromCore(companyId, input.target));
-    const note = input.id ? await get(companyId, input.id) : await find(companyId, input.target, input.oldText ?? "");
+    const note = input.id ? await get(companyId, input.id) : await find(companyId, input.target, input.oldText ?? "", input.view);
     if (!note) throw new NoteError("That note isn't there any more.");
     mayChange(note, input.agentTag);
     if (note.inCore) await changeMemory(companyId, note.target as MemoryTarget, [{ action: "remove", old_text: note.text }], { by: "removed" });
@@ -638,6 +663,7 @@ export function notesService(db: Db) {
   async function pin(companyId: string, id: string, pinned: boolean): Promise<Note> {
     const note = await get(companyId, id);
     if (!note || note.status !== "active") throw new NoteError("That note isn't there any more.");
+    if (pinned && note.memberId) throw new NoteError("A note about one person comes with their own turns only, so it can't be kept in every turn.");
     await db.update(notes).set({ pinned }).where(eq(notes.id, id));
     await curate(companyId, note.target as MemoryTarget, pinned ? id : undefined);
     return (await get(companyId, id))!;
@@ -658,11 +684,13 @@ export function notesService(db: Db) {
   async function search(
     companyId: string,
     query: string,
-    opts: { target?: MemoryTarget; limit?: number; includeCore?: boolean; includeRetired?: boolean; minShared?: number } = {},
+    opts: { target?: MemoryTarget; limit?: number; includeCore?: boolean; includeRetired?: boolean; minShared?: number; view?: NoteView } = {},
   ): Promise<Array<Note & { shared: number }>> {
     const limit = Math.min(Math.max(opts.limit ?? 10, 1), 100);
+    const mine = opts.view?.memberId;
     const filters = [
       sql`n.company_id = ${companyId}`,
+      ...(opts.view?.all ? [] : [mine ? sql`(n.member_id is null or n.member_id = ${mine})` : sql`n.member_id is null`]),
       ...(opts.target ? [sql`n.target = ${opts.target}`] : []),
       ...(opts.includeRetired ? [] : [sql`n.status = 'active'`]),
       ...(opts.includeCore === false ? [sql`n.in_core = false`] : []),
@@ -698,6 +726,7 @@ export function notesService(db: Db) {
           ...(opts.target ? [eq(notes.target, opts.target)] : []),
           ...(opts.includeRetired ? [] : [eq(notes.status, "active")]),
           ...(opts.includeCore === false ? [eq(notes.inCore, false)] : []),
+          ...seenIn(opts.view),
           ilike(notes.text, `%${words.replace(/[\\%_]/g, (c) => `\\${c}`)}%`),
         ),
       )
@@ -736,10 +765,47 @@ export function notesService(db: Db) {
     }
   }
 
+  /**
+   * A person's own notes, for their own turn: every one of them (they are about
+   * how this person works, so they always apply), newest first, within a bound.
+   */
+  async function personalFor(companyId: string, memberId: string): Promise<Note[]> {
+    const rows = await db
+      .select()
+      .from(notes)
+      .where(and(eq(notes.companyId, companyId), eq(notes.memberId, memberId), eq(notes.status, "active")))
+      .orderBy(desc(notes.updatedAt))
+      .limit(PERSONAL_NOTES);
+    const picked: Note[] = [];
+    let used = 0;
+    for (const row of rows) {
+      if (picked.length && used + row.text.length > PERSONAL_NOTE_CHARS) continue;
+      picked.push(row);
+      used += row.text.length;
+    }
+    return picked;
+  }
+
+  /**
+   * Say who a note is about (an admin's "is about" control), or that it is shared
+   * again. A note that becomes one person's leaves the always-loaded set at once.
+   */
+  async function setMember(companyId: string, id: string, memberId: string | null): Promise<Note> {
+    const note = await get(companyId, id);
+    if (!note) throw new NoteError("That note isn't there any more.");
+    if (memberId && note.inCore) await changeMemory(companyId, note.target as MemoryTarget, [{ action: "remove", old_text: note.text }], { by: "personal" });
+    await db
+      .update(notes)
+      .set({ memberId, ...(memberId ? { inCore: false, pinned: false } : {}), updatedAt: new Date() })
+      .where(eq(notes.id, id));
+    await curate(companyId, note.target as MemoryTarget);
+    return (await get(companyId, id))!;
+  }
+
   /** A page of notes for the Memory page. */
   async function list(
     companyId: string,
-    opts: { target?: MemoryTarget; where?: "core" | "kept" | "retired" | "all"; limit?: number; offset?: number } = {},
+    opts: { target?: MemoryTarget; where?: "core" | "kept" | "retired" | "all"; limit?: number; offset?: number; view?: NoteView } = {},
   ): Promise<Note[]> {
     const where = opts.where ?? "all";
     return db
@@ -748,6 +814,7 @@ export function notesService(db: Db) {
       .where(
         and(
           eq(notes.companyId, companyId),
+          ...seenIn(opts.view),
           ...(opts.target ? [eq(notes.target, opts.target)] : []),
           ...(where === "core" ? [eq(notes.inCore, true), eq(notes.status, "active")] : []),
           ...(where === "kept" ? [eq(notes.inCore, false), eq(notes.status, "active")] : []),
@@ -759,11 +826,11 @@ export function notesService(db: Db) {
       .offset(Math.max(opts.offset ?? 0, 0));
   }
 
-  async function counts(companyId: string): Promise<{ core: number; kept: number; retired: number }> {
+  async function counts(companyId: string, view?: NoteView): Promise<{ core: number; kept: number; retired: number }> {
     const rows = await db
       .select({ inCore: notes.inCore, status: notes.status, n: sql<number>`count(*)::int` })
       .from(notes)
-      .where(eq(notes.companyId, companyId))
+      .where(and(eq(notes.companyId, companyId), ...seenIn(view)))
       .groupBy(notes.inCore, notes.status);
     const sum = (f: (r: (typeof rows)[number]) => boolean) => rows.filter(f).reduce((a, r) => a + Number(r.n), 0);
     return { core: sum((r) => r.status === "active" && r.inCore), kept: sum((r) => r.status === "active" && !r.inCore), retired: sum((r) => r.status === "retired") };
@@ -813,6 +880,8 @@ export function notesService(db: Db) {
     annotate,
     search,
     relevantForTurn,
+    personalFor,
+    setMember,
     markRecalled,
     list,
     counts,

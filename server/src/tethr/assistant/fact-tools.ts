@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import * as chats from "../chats.js";
+import { ownChatsService } from "../own-chats.js";
 import { connections, findConnection } from "../connections.js";
 import { approvedBudget, BudgetInputError, canSpend, parseMonthlyBudget, setApprovedBudget } from "../facts/budget.js";
 import { recordChange } from "../facts/changes.js";
@@ -180,7 +181,8 @@ async function recordDecision(args: Record<string, unknown>, ctx: Scoped, member
   const unsafe = unsafeText(`${what}. ${value}`);
   if (unsafe) return { text: `record_decision: that can't be recorded (${unsafe}). Record the decision itself, without that.`, isError: true };
   const person = await personName(ctx.db, ctx.companyId, turn.requestedByUserId);
-  const where = member ? `${member.tag}'s chat` : ctx.threadId === chats.mainThreadId(ctx.companyId) ? "the main chat" : "a side chat with tethr";
+  const ownMain = !member && ctx.threadId !== chats.mainThreadId(ctx.companyId) && (await ownChatsService(ctx.db).describe(ctx.companyId, ctx.threadId)).kind === "main";
+  const where = member ? `${member.tag}'s chat` : ctx.threadId === chats.mainThreadId(ctx.companyId) ? "the main chat" : ownMain ? "their own chat with tethr" : "a side chat with tethr";
   await recordChange(ctx.db, ctx.companyId, {
     by: { kind: "person", name: person },
     kind: "decision",

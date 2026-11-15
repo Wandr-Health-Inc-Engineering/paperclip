@@ -2,14 +2,17 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrMembers, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { openQuestions } from "./assistant/questions.js";
-import { canAnswer, canDecideCard, cardDeciders, type AskFacts, type CardFacts, type Who } from "./rights.js";
+import { ownChatsService } from "./own-chats.js";
+import { askPerson, canAnswer, canDecideCard, cardDeciders, cardPerson, isYours, type AskFacts, type CardFacts, type Who } from "./rights.js";
 import { teamService, type TeamAgent } from "./team.js";
 
 // Who may decide a card, answer a question or tick a checklist (phase 31): the
 // facts rights.ts needs, gathered from tethr's records. A card belongs to the
 // agent that asked (its person may decide it) and to the person whose message
 // it came from; a money card also says whether its amount sat inside the
-// connection's approved budget when the gate held it.
+// connection's approved budget when the gate held it. Phase 33: a turn tethr
+// started in a person's own chat is put to that chat's owner, like a message
+// of theirs.
 
 type OutputRow = typeof tethrOutputs.$inferSelect;
 
@@ -21,12 +24,21 @@ export interface DecideView {
   waitingOn: string | null;
 }
 
-const MINE: DecideView = { can: true, waitingOn: null };
-const NOT_MINE: DecideView = { can: false, waitingOn: "an admin" };
+/** A card's view, plus whether it is the person's own to look after (phase 33's "yours"):
+ * put to them, or to the admins as a group, not only something an admin may decide. */
+interface OwnView extends DecideView {
+  yours: boolean;
+}
+
+const NOT_MINE: OwnView = { can: false, waitingOn: "an admin", yours: false };
+
+/** What the app is told about one card: may they decide it, and is it theirs. */
+const told = ({ yours, ...decide }: OwnView): { decide: DecideView; yours: boolean } => ({ decide, yours });
 
 interface People {
   nameOf: (memberId: string | null) => string | null;
   firstAdmin: string | null;
+  firstAdminId: string | null;
 }
 
 async function loadPeople(db: Db, companyId: string): Promise<People> {
@@ -35,21 +47,38 @@ async function loadPeople(db: Db, companyId: string): Promise<People> {
     .from(tethrMembers)
     .where(eq(tethrMembers.companyId, companyId));
   const active = rows.filter((r) => r.status === "active").sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  const first = active.find((r) => r.role === "admin") ?? null;
   return {
     nameOf: (memberId) => (memberId ? (active.find((r) => r.id === memberId)?.name ?? null) : null),
-    firstAdmin: active.find((r) => r.role === "admin")?.name ?? null,
+    firstAdmin: first?.name ?? null,
+    firstAdminId: first?.id ?? null,
   };
 }
 
-/** The person each turn was from, by run id. */
-async function sendersOf(db: Db, companyId: string, runIds: Array<string | null>): Promise<Map<string, string>> {
+/** Who each turn, and each chat a card names, is put to. */
+interface PutTo {
+  /** By run id: the person whose message it was, else the owner of the chat tethr started it in. */
+  byRun: Map<string, string>;
+  /** By chat: its owner, for a question or a checklist that names no turn. */
+  byChat: Map<string, string>;
+}
+
+async function putTo(db: Db, companyId: string, runIds: Array<string | null>, threadIds: Array<string | null | undefined>): Promise<PutTo> {
   const ids = [...new Set(runIds.filter((id): id is string => !!id))];
-  if (!ids.length) return new Map();
-  const rows = await db
-    .select({ id: tethrRouteRuns.id, memberId: tethrRouteRuns.requestedByMemberId })
-    .from(tethrRouteRuns)
-    .where(and(eq(tethrRouteRuns.companyId, companyId), inArray(tethrRouteRuns.id, ids)));
-  return new Map(rows.filter((r) => r.memberId).map((r) => [r.id, r.memberId!]));
+  const rows = ids.length
+    ? await db
+        .select({ id: tethrRouteRuns.id, memberId: tethrRouteRuns.requestedByMemberId, threadId: tethrRouteRuns.threadId })
+        .from(tethrRouteRuns)
+        .where(and(eq(tethrRouteRuns.companyId, companyId), inArray(tethrRouteRuns.id, ids)))
+    : [];
+  const chats = [...rows.filter((r) => !r.memberId).map((r) => r.threadId ?? r.id), ...threadIds.filter((id): id is string => !!id)];
+  const byChat = chats.length ? await ownChatsService(db).ownersOf(companyId, chats) : new Map<string, string>();
+  const byRun = new Map<string, string>();
+  for (const r of rows) {
+    const person = r.memberId ?? byChat.get(r.threadId ?? r.id);
+    if (person) byRun.set(r.id, person);
+  }
+  return { byRun, byChat };
 }
 
 /** A money card says, when the gate made it, whether the amount was read and inside the approved budget. */
@@ -58,13 +87,20 @@ function withinBudgetOf(output: OutputRow): boolean | null {
   return typeof spend?.withinBudget === "boolean" ? spend.withinBudget : null;
 }
 
-function factsOfOutput(output: OutputRow, roster: TeamAgent[], senders: Map<string, string>): CardFacts {
+/** A card that would act through a person's own connection says whose (written by the gate). */
+function connectionOwnerOf(output: OutputRow): string | null {
+  const owner = (output.meta as { connectionOwnerMemberId?: unknown } | null)?.connectionOwnerMemberId;
+  return typeof owner === "string" && owner ? owner : null;
+}
+
+function factsOfOutput(output: OutputRow, roster: TeamAgent[], put: PutTo): CardFacts {
   const agent = roster.find((a) => a.agentId === output.agentId) ?? null;
   return {
     kind: output.kind,
     sensitivity: output.sensitivity,
-    ownerMemberId: agent?.owner?.memberId ?? null,
-    askedByMemberId: output.routeRunId ? (senders.get(output.routeRunId) ?? null) : null,
+    // tethr's own card through a person's connection (their mail in their own chat) is that person's to decide.
+    ownerMemberId: agent?.owner?.memberId ?? connectionOwnerOf(output),
+    askedByMemberId: output.routeRunId ? (put.byRun.get(output.routeRunId) ?? null) : null,
     withinBudget: withinBudgetOf(output),
   };
 }
@@ -81,50 +117,51 @@ function askWaitingOn(facts: AskFacts, people: People): string {
   return people.nameOf(facts.ownerMemberId) ?? people.nameOf(facts.askedByMemberId) ?? people.firstAdmin ?? "an admin";
 }
 
-/** A question or a checklist: which agent asked, in which turn. */
+/** A question or a checklist: which agent asked, in which turn, in which chat. */
 export interface AskedItem {
   agentTag: string | null;
   runId: string | null;
+  threadId?: string | null;
 }
 
 export function cardRightsService(db: Db) {
   const team = teamService(db);
 
-  async function context(companyId: string, runIds: Array<string | null>) {
-    const [roster, people, senders] = await Promise.all([team.list(companyId), loadPeople(db, companyId), sendersOf(db, companyId, runIds)]);
-    return { roster, people, senders };
+  async function context(companyId: string, runIds: Array<string | null>, threadIds: Array<string | null | undefined> = []) {
+    const [roster, people, put] = await Promise.all([team.list(companyId), loadPeople(db, companyId), putTo(db, companyId, runIds, threadIds)]);
+    return { roster, people, put };
   }
 
-  function askFacts(item: AskedItem, roster: TeamAgent[], senders: Map<string, string>): AskFacts {
+  const contextOfAsks = (companyId: string, items: AskedItem[]) => context(companyId, items.map((i) => i.runId), items.map((i) => (i.agentTag ? null : i.threadId)));
+
+  function askFacts(item: AskedItem, roster: TeamAgent[], put: PutTo): AskFacts {
     const agent = item.agentTag ? (roster.find((a) => a.tag === item.agentTag) ?? null) : null;
-    return { ownerMemberId: agent?.owner?.memberId ?? null, askedByMemberId: item.runId ? (senders.get(item.runId) ?? null) : null };
+    const asked = (item.runId ? put.byRun.get(item.runId) : undefined) ?? (!agent && item.threadId ? put.byChat.get(item.threadId) : undefined);
+    return { ownerMemberId: agent?.owner?.memberId ?? null, askedByMemberId: asked ?? null };
   }
 
   /** May this person decide each card, and if not, who is it waiting on? */
-  async function decideViews(companyId: string, who: Who, outputs: OutputRow[]): Promise<Map<string, DecideView>> {
+  async function decideViews(companyId: string, who: Who, outputs: OutputRow[]): Promise<Map<string, OwnView>> {
     if (!outputs.length) return new Map();
-    // An admin decides everything: nothing to look up.
-    if (who.role === "admin") return new Map(outputs.map((o) => [o.id, MINE]));
-    const { roster, people, senders } = await context(companyId, outputs.map((o) => o.routeRunId));
+    const { roster, people, put } = await context(companyId, outputs.map((o) => o.routeRunId));
     return new Map(
       outputs.map((output) => {
-        const facts = factsOfOutput(output, roster, senders);
+        const facts = factsOfOutput(output, roster, put);
         const allowed = canDecideCard(who, facts);
-        return [output.id, { can: allowed, waitingOn: allowed ? null : waitingOnFor(facts, people) }];
+        return [output.id, { can: allowed, waitingOn: allowed ? null : waitingOnFor(facts, people), yours: isYours(who, allowed, cardPerson(facts), people.firstAdminId) }];
       }),
     );
   }
 
   /** The same for questions and checklists, by their id. */
-  async function answerViews(companyId: string, who: Who, items: Array<AskedItem & { id: string }>): Promise<Map<string, DecideView>> {
+  async function answerViews(companyId: string, who: Who, items: Array<AskedItem & { id: string }>): Promise<Map<string, OwnView>> {
     if (!items.length) return new Map();
-    if (who.role === "admin") return new Map(items.map((i) => [i.id, MINE]));
-    const { roster, people, senders } = await context(companyId, items.map((i) => i.runId));
+    const { roster, people, put } = await contextOfAsks(companyId, items);
     return new Map(
       items.map((item) => {
-        const facts = askFacts(item, roster, senders);
+        const facts = askFacts(item, roster, put);
         const allowed = canAnswer(who, facts);
-        return [item.id, { can: allowed, waitingOn: allowed ? null : askWaitingOn(facts, people) }];
+        return [item.id, { can: allowed, waitingOn: allowed ? null : askWaitingOn(facts, people), yours: isYours(who, allowed, askPerson(facts), people.firstAdminId) }];
       }),
     );
   }
@@ -133,10 +170,22 @@ export function cardRightsService(db: Db) {
     decideViews,
     answerViews,
 
+    /** Who a card is put to besides the admins (its notification's recipient). */
+    async cardPerson(companyId: string, output: OutputRow): Promise<string | null> {
+      const { roster, put } = await context(companyId, [output.routeRunId]);
+      return cardPerson(factsOfOutput(output, roster, put));
+    },
+
+    /** Who a question or a checklist is put to (null: the admins). */
+    async askPerson(companyId: string, item: AskedItem): Promise<string | null> {
+      const { roster, put } = await contextOfAsks(companyId, [item]);
+      return askPerson(askFacts(item, roster, put));
+    },
+
     /** The facts that decide who may answer one question or tick one checklist. */
     async askFactsFor(companyId: string, item: AskedItem): Promise<AskFacts> {
-      const { roster, senders } = await context(companyId, [item.runId]);
-      return askFacts(item, roster, senders);
+      const { roster, put } = await contextOfAsks(companyId, [item]);
+      return askFacts(item, roster, put);
     },
 
     /** The open questions in a chat this person may answer: writing there answers those, and only those. */
@@ -148,13 +197,13 @@ export function cardRightsService(db: Db) {
 
     /**
      * Mark what the app shows with what the person looking may do: `card` adds
-     * `decide` to an approval card, `ask` to a question or a checklist.
+     * `decide` (and `yours`) to an approval card, `ask` to a question or a checklist.
      */
     async marker(companyId: string, who: Who, outputs: OutputRow[], asks: Array<AskedItem & { id: string }>) {
       const [decide, answer] = await Promise.all([decideViews(companyId, who, outputs), answerViews(companyId, who, asks)]);
       return {
-        card: <T extends { id: string }>(output: T): T & { decide: DecideView } => ({ ...output, decide: decide.get(output.id) ?? NOT_MINE }),
-        ask: <T extends { id: string }>(item: T): T & { decide: DecideView } => ({ ...item, decide: answer.get(item.id) ?? NOT_MINE }),
+        card: <T extends { id: string }>(output: T): T & { decide: DecideView; yours: boolean } => ({ ...output, ...told(decide.get(output.id) ?? NOT_MINE) }),
+        ask: <T extends { id: string }>(item: T): T & { decide: DecideView; yours: boolean } => ({ ...item, ...told(answer.get(item.id) ?? NOT_MINE) }),
       };
     },
   };

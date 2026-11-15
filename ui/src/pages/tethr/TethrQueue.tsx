@@ -39,6 +39,8 @@ import { closedByComment } from "@/lib/tethr-cards";
 import { deciderWords, waitingOnLine } from "@/lib/tethr-rights";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrOutputListItem } from "@/api/tethr";
 import { NeedsYouList, NOTHING_NEEDS_YOU, useNeedsYou } from "./chat/needs-you";
+import { useMe } from "@/components/tethr/useMe";
+import { NEEDS_YOU_SCOPES, needsYouScopeLine, type NeedsYouScope } from "@/lib/tethr-own-chats";
 
 // Needs you (formerly "the Queue"; Mark, 2026-11-10: "I don't know if the queue
 // tab means anything"): the one page for everything that waits on a person.
@@ -55,6 +57,10 @@ export function TethrQueue() {
   const params = useParams<{ outputId?: string }>();
   const selectedId = params.outputId ?? null;
   const [tab, setTab] = useState<"pending" | "decided" | "all">("pending");
+  // Phase 33: the list is yours; an admin can switch to everyone's.
+  const [askedScope, setScope] = useState<NeedsYouScope>("mine");
+  const isAdmin = useMe(selectedCompanyId)?.role === "admin";
+  const scope: NeedsYouScope = isAdmin ? askedScope : "mine";
 
   useEffect(() => {
     setBreadcrumbs([{ label: "Needs you", href: "/queue" }]);
@@ -66,23 +72,25 @@ export function TethrQueue() {
     enabled: !!selectedCompanyId,
   });
 
+  // What is put to you; with "Everyone" (admins), every pending card.
+  const pending = useMemo(
+    () => (outputs ?? []).filter((o) => ["gated", "changes_requested"].includes(o.status) && (scope === "everyone" || o.yours !== false)),
+    [outputs, scope],
+  );
   const filtered = useMemo(() => {
     if (!outputs) return [];
-    if (tab === "pending") {
-      return outputs.filter((o) => ["gated", "changes_requested"].includes(o.status));
-    }
+    if (tab === "pending") return pending;
     if (tab === "decided") {
       return outputs.filter((o) =>
         ["published", "approved", "rejected"].includes(o.status),
       );
     }
     return outputs;
-  }, [outputs, tab]);
+  }, [outputs, tab, pending]);
 
-  const pendingCount =
-    outputs?.filter((o) => ["gated", "changes_requested"].includes(o.status)).length ?? 0;
+  const pendingCount = pending.length;
   // Questions and missing connections wait on a person too; approvals are listed below with their detail view.
-  const { data: waiting } = useNeedsYou(selectedCompanyId ?? "");
+  const { data: waiting } = useNeedsYou(selectedCompanyId ?? "", scope);
   const asked = (waiting?.questions.length ?? 0) + (waiting?.connections.length ?? 0) + (waiting?.checklists?.length ?? 0);
 
   if (!selectedCompanyId) {
@@ -103,7 +111,11 @@ export function TethrQueue() {
             { value: "all", label: "All" },
           ]}
         />
+        {isAdmin && tab === "pending" ? (
+          <PillTabs value={scope} onValueChange={(v) => setScope(v as NeedsYouScope)} items={NEEDS_YOU_SCOPES.map((s) => ({ value: s.key, label: s.label }))} />
+        ) : null}
       </div>
+      {isAdmin && tab === "pending" && waiting ? <p className="text-[12.5px] text-muted-foreground">{needsYouScopeLine(scope, waiting)}</p> : null}
 
       {tab === "pending" && waiting && asked ? <NeedsYouList companyId={selectedCompanyId} data={waiting} approvals={false} /> : null}
       {tab === "pending" && pendingCount && asked ? <p className="tethr-eyebrow pt-1">Approvals · {pendingCount}</p> : null}

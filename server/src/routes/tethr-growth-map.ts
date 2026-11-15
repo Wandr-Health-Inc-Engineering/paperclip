@@ -4,6 +4,7 @@ import { panelPathFor } from "../tethr/assistant/attachments.js";
 import { getAssistantRunner } from "../tethr/assistant/runner.js";
 import { workspaceDir } from "../tethr/assistant/workspace.js";
 import * as chats from "../tethr/chats.js";
+import { ownChatsService } from "../tethr/own-chats.js";
 import { isAreaId } from "../tethr/growth-map/areas.js";
 import { growthMap } from "../tethr/growth-map/evidence.js";
 import { readPlaybook } from "../tethr/growth-map/playbooks.js";
@@ -83,7 +84,8 @@ export function tethrGrowthMapRoutes(db: Db): Router {
   router.post("/tethr/:companyId/growth-map/:area/explore", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    if (!(await requireRight(req, res, db, companyId, "work", "change the growth map"))) return;
+    const caller = await requireRight(req, res, db, companyId, "work", "change the growth map");
+    if (!caller) return;
     const areaId = req.params.area;
     if (!isAreaId(areaId)) {
       res.status(404).json({ error: "There's no such area on the growth map." });
@@ -93,7 +95,7 @@ export function tethrGrowthMapRoutes(db: Db): Router {
     const actor = getActorInfo(req);
     const ids = await getAssistantRunner(db).send({
       companyId,
-      threadId: chats.mainThreadId(companyId),
+      threadId: (await ownChatsService(db).mainThreadFor(companyId, caller)) ?? chats.mainThreadId(companyId),
       kind: "system",
       text: exploreBrief(area),
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,

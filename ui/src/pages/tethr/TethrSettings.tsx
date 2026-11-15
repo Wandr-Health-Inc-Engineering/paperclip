@@ -15,6 +15,8 @@ import { useBreadcrumbs } from "../../context/BreadcrumbContext";
 import { useCompany } from "../../context/CompanyContext";
 import { cn } from "@/lib/utils";
 import { ConnectorAutonomy } from "./settings/ConnectorAutonomy";
+import { ConnectionsCard } from "./settings/ConnectionsCard";
+import { groupConnectors } from "@/lib/tethr-own-chats";
 import { CostCard } from "./settings/CostCard";
 import { ThinkingCard } from "./settings/ThinkingCard";
 import { AccountsCard } from "./settings/AccountsCard";
@@ -139,6 +141,8 @@ export function TethrSettings() {
       {/* Phase 32: outside the fieldset, because a member links, checks and unlinks their own Claude login here. */}
       <AccountsCard companyId={selectedCompanyId} />
       <HealthCard />
+      {/* Phase 33: whose each connection is, and lending your own to an agent. A member lends their own, so it sits outside the fieldset too. */}
+      <ConnectionsCard companyId={selectedCompanyId} integrations={integrations} />
       {/* A disabled fieldset switches off every control inside it; the server refuses the change anyway. */}
       <fieldset disabled={locked} className="m-0 min-w-0 space-y-6 border-0 p-0">
       <ThrottleCard companyId={selectedCompanyId} />
@@ -151,18 +155,24 @@ export function TethrSettings() {
         <p className="px-1 text-[12px] leading-snug tethr-text-3">
           These are tethr's own settings, for your chats with it. Each agent has its own in its chat (tap its avatar, then Settings); a lead's cover its team. Off here turns a connector off for everyone.
         </p>
-        <div className="tethr-panel divide-y divide-[var(--tethr-rim)] overflow-hidden">
-          {integrations.connectors.map((c) => (
-            <ConnectorRow
-              key={c.label}
-              companyId={selectedCompanyId}
-              connector={c}
-              onMode={(mode) => setConnector(c.label, mode)}
-              onScope={(scope) => setConnector(c.label, c.mode, scope)}
-              onAutonomy={(autonomy) => setAutonomy(c.label, autonomy)}
-            />
-          ))}
-        </div>
+        {/* Phase 33: the company's first, then the ones from a person's Claude login. */}
+        {connectorGroups(integrations.connectors).map((group) => (
+          <div key={group.title} className="space-y-1.5">
+            {group.title ? <p className="tethr-eyebrow px-1 pt-1 text-[10px]">{group.title}</p> : null}
+            <div className="tethr-panel divide-y divide-[var(--tethr-rim)] overflow-hidden">
+              {group.connectors.map((c) => (
+                <ConnectorRow
+                  key={c.label}
+                  companyId={selectedCompanyId}
+                  connector={c}
+                  onMode={(mode) => setConnector(c.label, mode)}
+                  onScope={(scope) => setConnector(c.label, c.mode, scope)}
+                  onAutonomy={(autonomy) => setAutonomy(c.label, autonomy)}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
       </section>
 
       <section className="space-y-2">
@@ -319,6 +329,20 @@ export function TethrSettings() {
       </fieldset>
     </div>
   );
+}
+
+/** The connectors list in groups: Company, then Yours, then other people's. One untitled group when the server doesn't say whose they are. */
+function connectorGroups(connectors: TethrIntegrationConnector[]): Array<{ title: string; connectors: TethrIntegrationConnector[] }> {
+  if (!connectors.some((c) => c.provider)) return [{ title: "", connectors }];
+  const groups = groupConnectors(connectors);
+  const grouped = new Set([...groups.company, ...groups.yours, ...groups.others]);
+  // A connector nobody's login has shown yet still has a mode to set.
+  const unseen = connectors.filter((c) => !grouped.has(c));
+  return [
+    { title: "company", connectors: groups.company },
+    { title: "yours", connectors: groups.yours },
+    { title: "other people's", connectors: [...groups.others, ...unseen] },
+  ].filter((group) => group.connectors.length);
 }
 
 function ConnectorRow({

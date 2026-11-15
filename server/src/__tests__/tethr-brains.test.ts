@@ -73,7 +73,7 @@ import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTes
 import { runTethrTool } from "../tethr/assistant/tethr-tools.ts";
 import { chatTaskResult, didNotRun } from "../tethr/assistant/turns.ts";
 import { setUsageReaderForTests, usageWindows } from "../tethr/assistant/usage.ts";
-import { getSession } from "../tethr/chats.ts";
+import { addSideChat, getSession } from "../tethr/chats.ts";
 import { claudeCheck } from "../tethr/connections.ts";
 import { SECRET_READ_DENY, buildSettings } from "../tethr/assistant/gate.ts";
 import { stableThreadId } from "../tethr/ids.ts";
@@ -1019,6 +1019,8 @@ describePg("brains on real turns", () => {
   it("offers a lighter model when only one model's weekly limit ran out", async () => {
     const alecLogin = await loginFor(alec, "Alec");
     const chat = thread("alec-opus");
+    // Phase 33: a chat's model is its owner's to pick, so this one is Alec's side chat.
+    await addSideChat(companyId, chat, "Think it through", alec.id);
     await api("alec").put(url(`/chats/${chat}/model-choice`)).send({ model: "opus" }).expect(200);
     plan = (ctx) => (ctx.config.model === "opus" ? { fail: "You've hit your Opus limit · resets Mon 12:00am" } : {});
     const hit = await say(alec, chat, "Think hard");

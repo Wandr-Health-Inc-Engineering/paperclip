@@ -1,5 +1,7 @@
 import { Router, type Request, type Response } from "express";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { tethrRouteRuns } from "@paperclipai/db";
 import { logActivity } from "../services/activity-log.js";
 import { logFailure } from "../tethr/best-effort.js";
 import { clearHolds } from "../tethr/assistant/limits.js";
@@ -26,6 +28,7 @@ import { brainsOut, forgetReading, usageView } from "../tethr/assistant/usage.js
 import { actedBy, callerOf, firstAdmin, memberById, type Caller } from "../tethr/identity.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { refuse, requirePerson, requireRight } from "./tethr-people.js";
+import { chatGuards } from "./tethr-chat-access.js";
 
 // Phase 32: the brains tethr runs on. Claude logins (add, check, link, forget),
 // which brain each kind of work runs on, the company key's limits, usage, and
@@ -223,6 +226,9 @@ export function tethrBrainRoutes(db: Db): Router {
       return;
     }
     const body = (req.body ?? {}) as { lighterModel?: unknown };
+    // Phase 33: only in a chat this person may write in.
+    const [run] = await db.select({ threadId: tethrRouteRuns.threadId }).from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)));
+    if (run && !(await chatGuards(db).requireChat(res, companyId, caller, run.threadId ?? runId, "write"))) return;
     try {
       res.status(202).json(await retryAfterLimit(db, { companyId, runId, caller, lighterModel: body.lighterModel === true }));
     } catch (err) {

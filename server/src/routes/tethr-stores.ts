@@ -9,10 +9,11 @@ import { backupStatus, runBackup } from "../tethr/backup.js";
 import { logFailure } from "../tethr/best-effort.js";
 import { instanceStores } from "../tethr/reset.js";
 import { clearStoreLoss, lostFor } from "../tethr/store-file.js";
-import { canChangeMessage } from "../tethr/rights.js";
+import { canRunAgain } from "../tethr/rights.js";
 import { lostStoreMeaning } from "../tethr/store-mirror.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { isInstanceAdmin, refuse, requireRight } from "./tethr-people.js";
+import { chatGuards } from "./tethr-chat-access.js";
 
 // Phase 34: the stores' backup, the stores that were lost, and "Send again" for a
 // message a restart cut off. The backup and the lost stores are for instance
@@ -96,12 +97,14 @@ export function tethrStoresRoutes(db: Db): Router {
     if (!caller) return;
     const runId = req.params.runId as string;
     const [run] = UUID_RE.test(runId)
-      ? await db.select({ fromMemberId: tethrRouteRuns.requestedByMemberId }).from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)))
+      ? await db.select({ fromMemberId: tethrRouteRuns.requestedByMemberId, threadId: tethrRouteRuns.threadId }).from(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.companyId, companyId)))
       : [];
-    if (run && !canChangeMessage(caller, run)) {
+    if (run && !canRunAgain(caller, run)) {
       refuse(res, "Only the person who sent this message, or an admin, can send it again.");
       return;
     }
+    // Phase 33: only in a chat this person may write in.
+    if (run && !(await chatGuards(db).requireChat(res, companyId, caller, run.threadId ?? runId, "write"))) return;
     const runner = getAssistantRunner(db);
     const sent = run ? await resendCutOffTurn(db, (input) => runner.send(input), { companyId, runId, userId: getActorInfo(req).actorId }) : null;
     if (!sent) {

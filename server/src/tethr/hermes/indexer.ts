@@ -7,6 +7,7 @@ import { logFailure } from "../best-effort.js";
 import { personalHealthReason } from "../screen.js";
 import { MINUTE } from "../time.js";
 import { teamService } from "../team.js";
+import { ownChatsService } from "../own-chats.js";
 import { readProfileId, runHelper, writeProfileId } from "./bridge.js";
 import { activeHermesProfile, getMemoryState, updateMemoryState, type CompanyMemoryState } from "./state.js";
 
@@ -37,6 +38,12 @@ type RunRow = typeof tethrRouteRuns.$inferSelect;
  * an agent's recall searches only its own work. */
 export function agentSource(tag: string): string {
   return `tethr-agent-${tag.replace(/^@/, "")}`;
+}
+
+/** Phase 33: a person's own chats are their own source, so only their search reads them.
+ * The first admin's stay under "tethr", where everything was before chats had owners. */
+export function personSource(memberId: string): string {
+  return `tethr-person-${memberId.replace(/-/g, "").slice(0, 12)}`;
 }
 export const TETHR_SOURCE = "tethr";
 
@@ -81,7 +88,10 @@ async function chatInfo(db: Db, companyId: string, threadId: string, cache: Map<
   else if (threadId === stableThreadId("operations", companyId)) info = { name: "tethr · Operations", source: TETHR_SOURCE };
   else {
     const side = listSideChats(companyId).find((c) => c.threadId === threadId);
-    info = { name: side ? `tethr · ${side.title}` : "tethr · chat", source: TETHR_SOURCE };
+    // Someone's own chat (not the first admin's) is filed under that person.
+    const chat = await ownChatsService(db).describe(companyId, threadId);
+    const source = chat.ownerMemberId && chat.ownerMemberId !== chat.firstAdminId ? personSource(chat.ownerMemberId) : TETHR_SOURCE;
+    info = { name: chat.kind === "main" ? "tethr · main chat" : side ? `tethr · ${side.title}` : "tethr · chat", source };
   }
   cache.set(threadId, info);
   return info;

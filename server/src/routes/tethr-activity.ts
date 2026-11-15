@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { Db } from "@paperclipai/db";
 import { ACTIVITY_LIMITS, teamActivity } from "../tethr/activity/feed.js";
+import { callerOf } from "../tethr/identity.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
 // Phase 30b: the live team map's data. Who is on the team, what each is doing
@@ -31,7 +32,8 @@ export function tethrActivityRoutes(db: Db): Router {
     }
     const asked = Number(req.query.limit);
     const limit = Number.isInteger(asked) && asked >= 1 ? asked : ACTIVITY_LIMITS.events;
-    res.json(await teamActivity(db, companyId, { ...(since ? { since } : {}), limit, thread }));
+    // Phase 33: each person sees the agents and chats they may open; an admin sees the whole team.
+    res.json(await teamActivity(db, companyId, { ...(since ? { since } : {}), limit, thread, viewer: await callerOf(req, db, companyId) }));
   });
 
   return router;

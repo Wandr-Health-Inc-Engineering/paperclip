@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { loanWords } from "@/lib/tethr-own-chats";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AGENT_ICON_NAMES } from "@paperclipai/shared";
 import { ArrowRight, Pause, Play, Plus, Settings2, X } from "lucide-react";
@@ -382,6 +383,22 @@ export function AgentSettingsSheet({ companyId, tag, onClose }: { companyId: str
                       {data.runsOn.staysOn ? `Runs on a login, not the company key: it ${data.runsOn.staysOn}.` : `Runs on ${data.runsOn.label}.`} An admin picks where agents run in Integrations.
                     </p>
                   ) : null}
+                </Section>
+              ) : null}
+
+              {/* Phase 33: a person's own connections it was lent, and whose each is. */}
+              {data.loans?.length ? (
+                <Section title="lent to it">
+                  <ul className="space-y-1">
+                    {data.loans.map((loan) => (
+                      <li key={`${loan.label}:${loan.login}`} className="text-[13px] leading-snug">
+                        {loanWords(loan)}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[11.5px] leading-snug tethr-text-3">
+                    These come from a person's own Claude login. That person lends them, and takes them back, on the Integrations page. Its work runs on their login for them.
+                  </p>
                 </Section>
               ) : null}
 

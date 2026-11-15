@@ -15,10 +15,11 @@ import { ChecklistCard } from "./checklist-card";
 
 const REFRESH_MS = 15_000;
 
-export function useNeedsYou(companyId: string) {
+/** What waits on the person looking; `scope` "everyone" is the whole team's list, for an admin who asks. */
+export function useNeedsYou(companyId: string, scope: "mine" | "everyone" = "mine") {
   return useQuery({
-    queryKey: tethrKeys.needsYou(companyId),
-    queryFn: () => tethrApi.needsYou(companyId),
+    queryKey: scope === "everyone" ? tethrKeys.needsYouEveryone(companyId) : tethrKeys.needsYou(companyId),
+    queryFn: () => tethrApi.needsYou(companyId, scope),
     enabled: !!companyId,
     refetchInterval: REFRESH_MS,
   });

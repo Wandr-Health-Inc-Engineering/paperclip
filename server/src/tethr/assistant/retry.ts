@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
 import * as chats from "../chats.js";
-import { canChangeMessage, type Who } from "../rights.js";
+import { canRunAgain, type Who } from "../rights.js";
 import { teamService } from "../team.js";
 
 // The limit and sign-in cards' buttons (phase 32). A person's message that
@@ -33,7 +33,7 @@ export async function retryAfterLimit(
   const limit = row.runMeta?.limit;
   const stoppedOnABrain = !!limit || !!row.runMeta?.signIn;
   if (row.sourceKey !== null || !stoppedOnABrain) throw new RetryError("That message didn't stop on a usage limit or a sign-in, so there is nothing to run again.");
-  if (!canChangeMessage(input.caller, { fromMemberId: row.requestedByMemberId })) throw new RetryError("Only the person who sent it, or an admin, can run it again.", 403);
+  if (!canRunAgain(input.caller, { fromMemberId: row.requestedByMemberId })) throw new RetryError("Only the person who sent it, or an admin, can run it again.", 403);
   const threadId = row.threadId ?? row.id;
   if (input.lighterModel) {
     if (!limit?.lighterModel) throw new RetryError("There is no lighter model to offer for this limit.");

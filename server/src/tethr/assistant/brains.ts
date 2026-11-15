@@ -48,6 +48,7 @@ import {
   type Hold,
   type Login,
 } from "./logins.js";
+import { isPersonalLabel, lenderOf } from "../connections/loans.js";
 import { apiCostUsd } from "../llm/pricing.js";
 import { choiceForJob } from "./model-choice.js";
 
@@ -77,12 +78,9 @@ export type { Brain } from "./logins.js";
 /** The canned provider of a turn that didn't run because its brain was out (like the throttle's). */
 export const HOLD_PROVIDER = "hold";
 
-/** Connectors tethr serves itself (their labels in Integrations); every other one is a claude.ai connector, which loads only under a sign-in. */
-const OWN_CONNECTORS: ReadonlySet<string> = new Set(["Tethr tools", "Google Ads"]);
-
-/** The connectors of an agent that load only from a person's Claude account. */
+/** The connectors of an agent that load only from a person's Claude account: not tethr's own, and not one the company has its own connection for. */
 export function personalConnectors(connectors: string[]): string[] {
-  return connectors.filter((label) => !OWN_CONNECTORS.has(label));
+  return connectors.filter((label) => isPersonalLabel(label));
 }
 
 // ---- deciding ----------------------------------------------------------------------
@@ -111,6 +109,8 @@ export interface BrainWorld {
   overPersonCap: boolean;
   /** When the company key's month starts over (ISO). */
   monthEnds: string;
+  /** Phase 33: the login an agent borrows a personal connection from (connections/loans.ts), if any. */
+  lenderOf?(agentTag: string): string | null;
 }
 
 export type BrainResolution =
@@ -153,6 +153,9 @@ export function personBrains(world: BrainWorld, memberId: string | null): Brain[
 
 /** Where a kind of company work runs, and why an agent stays put when it can't move to the key. */
 export function companyBrain(world: BrainWorld, job: CompanyJob, agent: BrainTurn["agent"]): { brain: Brain; staysOn: string | null } {
+  // An agent that was lent a person's connection runs on that person's login: the connection loads nowhere else.
+  const lender = agent ? world.logins.find((l) => l.id === world.lenderOf?.(agent.tag) && l.id !== MAC_LOGIN_ID) : undefined;
+  if (lender) return { brain: { kind: "login", loginId: lender.id }, staysOn: `stays on ${lender.label}: it uses a connection lent from that login` };
   const wanted = world.settings.runsOn[job];
   if (!wanted || !knownLogin(world, wanted)) return { brain: MAC_BRAIN, staysOn: null };
   if (wanted.kind !== "company_key") return { brain: wanted, staysOn: null };
@@ -170,8 +173,9 @@ export function companyBrain(world: BrainWorld, job: CompanyJob, agent: BrainTur
  */
 export function agentRunsOn(companyId: string, agent: { tag: string; connectors: string[] }): { label: string; staysOn: string | null } | null {
   const settings = brainSettings(companyId);
-  if (!settings.runsOn.agents) return null;
-  const world: BrainWorld = { logins: listLogins(companyId), settings, keySet: !!companyKey(), firstAdminId: null, holdOf: () => null, overPersonCap: false, monthEnds: "" };
+  const borrows = lenderOf(companyId, agent.tag);
+  if (!settings.runsOn.agents && (!borrows || borrows === MAC_LOGIN_ID)) return null;
+  const world: BrainWorld = { logins: listLogins(companyId), settings, keySet: !!companyKey(), firstAdminId: null, holdOf: () => null, overPersonCap: false, monthEnds: "", lenderOf: (tag) => lenderOf(companyId, tag) };
   const { brain, staysOn } = companyBrain(world, "agents", agent);
   return { label: brainLabel(companyId, brain), staysOn };
 }
@@ -301,6 +305,7 @@ async function worldFor(db: Db, companyId: string, model: string, senderMemberId
     settings,
     keySet,
     firstAdminId: (await firstAdmin(db, companyId))?.id ?? null,
+    lenderOf: (tag) => lenderOf(companyId, tag),
     holdOf: (brain) => (brain.kind === "company_key" && keyHold ? keyHold : holdOn(companyId, brain, model, now)),
     overPersonCap,
     monthEnds: nextMonthStart(now, timeZone).toISOString(),
@@ -598,7 +603,7 @@ export function setLimitSlackPosterForTests(post: Poster | null): void {
 /** A bell for the admins, and a Slack note to each admin who has Slack (else the team's channel). */
 async function tellAdmins(db: Db, companyId: string, note: { kind: "system" | "budget"; title: string; body: string; slack: boolean }): Promise<void> {
   const { notificationService } = await import("../notify.js");
-  await notificationService(db).send({ companyId, kind: note.kind, title: note.title, body: note.body, href: "/tethr-settings" });
+  await notificationService(db).send({ companyId, kind: note.kind, title: note.title, body: note.body, href: "/tethr-settings", to: { admins: true } });
   if (!note.slack) return;
   const slack = await import("../slack.js");
   if (!slackPoster && !slack.slackConfigured()) return;
@@ -645,7 +650,7 @@ export async function liftHolds(db: Db, now: Date = new Date()): Promise<number>
     if (labels.length) {
       const { notificationService } = await import("../notify.js");
       await notificationService(db)
-        .send({ companyId, kind: "system", title: `${wordList(labels)} ${labels.length === 1 ? "has" : "have"} room again`, body: "The limit reset. Work that waited starts by itself.", href: "/tethr-settings" })
+        .send({ companyId, kind: "system", title: `${wordList(labels)} ${labels.length === 1 ? "has" : "have"} room again`, body: "The limit reset. Work that waited starts by itself.", href: "/tethr-settings", to: { admins: true } })
         .catch(logFailure("the limit reset bell", { companyId }));
     }
     await startWaitingWork(db, companyId);

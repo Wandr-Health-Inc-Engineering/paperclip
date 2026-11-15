@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { isPrivateHost } from "../net.js";
 import { areaById, isAreaId } from "../growth-map/areas.js";
-import { nativeConnectorOf } from "../native-connectors.js";
+import { labelOfServer, providerOfServer, splitMcpTool } from "../connections/labels.js";
 import { medicalClaimReason } from "../screen.js";
 
 export { isPrivateHost, resolvesToPrivateHost } from "../net.js";
@@ -212,17 +212,24 @@ const POSTHOG_READ_VERB = /^\s*(list|get|query|search|read|docs-search|explain|e
 // travel meds isn't swept in; anything matching always needs Mark.
 const MEDICAL = /\b(prescri(be|bed|ption|ptions)|diagnos(is|ed|e)|patient'?s?|symptoms?|dosage|side effects?|contraindicat\w*|medical history|allerg(y|ies|ic)|pregnan(t|cy)|lab results?)\b/i;
 
+/**
+ * Tool names on a company connection's own server (connections/company.ts), by
+ * its label. Stripe's server names tools by what they do: looking something up
+ * reads, and anything that makes, changes or cancels something moves money or
+ * what a customer is charged, so it follows Spending.
+ */
+const COMPANY_SERVER_RULES: Record<string, Array<[RegExp, ToolClass]>> = {
+  Stripe: [
+    [/^(list|retrieve|get|search|fetch)_/, "read"],
+    [/^(create|update|cancel|finalize|delete|void|pay|refund|send)_/, "money"],
+  ],
+};
+
 /** "mcp__claude_ai_Google_Calendar__list_events" → { server, connector, name } */
 export function parseMcpTool(tool: string): { server: string; connector: string; name: string } | null {
-  if (!tool.startsWith("mcp__")) return null;
-  const rest = tool.slice(5);
-  const sep = rest.indexOf("__");
-  if (sep <= 0) return null;
-  const server = rest.slice(0, sep);
-  const name = rest.slice(sep + 2);
-  const connector =
-    server === "tethr" ? (nativeConnectorOf(name) ?? "Tethr tools") : server.startsWith("claude_ai_") ? server.slice(10).replace(/_/g, " ") : server;
-  return { server, connector, name };
+  const mcp = splitMcpTool(tool);
+  // The connector is the connection's label, whichever server provides it (connections/labels.ts).
+  return mcp ? { ...mcp, connector: labelOfServer(mcp.server, mcp.name) } : null;
 }
 
 /**
@@ -522,14 +529,11 @@ export function classify(tool: string, input: Record<string, unknown> | undefine
   const { server, connector, name } = mcp;
   let cls: ToolClass = READ_VERB.test(name) ? "read" : DESTRUCTIVE_VERB.test(name) ? "destructive" : "write";
   const rules = CONNECTOR_RULES[connector];
-  if (rules) {
-    for (const [re, c] of rules) {
-      if (re.test(name)) {
-        cls = c;
-        break;
-      }
-    }
-  }
+  // A company connection's own server names its tools its own way; those names are read first,
+  // then the connection's rules, the same ones the claude.ai connector of that label gets.
+  const ownNames = providerOfServer(server) === "company" ? (COMPANY_SERVER_RULES[connector] ?? []) : [];
+  const matched = [...ownNames, ...(rules ?? [])].find(([re]) => re.test(name));
+  if (matched) cls = matched[1];
   if (connector === "PostHog" && name === "exec") {
     const command = String(args.command ?? "");
     cls = POSTHOG_READ_VERB.test(command) ? "read" : /^\s*(delete|remove|archive)\b/i.test(command) ? "destructive" : "write";

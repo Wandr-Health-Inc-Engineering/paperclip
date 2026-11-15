@@ -66,6 +66,9 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // connection's one approved budget (the lowest, so nobody may spend more than before).
   const { healBudgets } = await import("./facts/budget.js");
   await healBudgets(db).catch(() => 0);
+  // Phase 33: agents that already used this Mac's connectors keep them on a one-admin install (recorded once).
+  const { healImpliedLoans } = await import("./connections/owners.js");
+  await healImpliedLoans(db).catch(() => undefined);
   // The learner's rebuild (2026-11-10): an older @sage gets its new mission and
   // pace; a study a restart cut short is closed.
   const { healLearner } = await import("./learn/learner.js");

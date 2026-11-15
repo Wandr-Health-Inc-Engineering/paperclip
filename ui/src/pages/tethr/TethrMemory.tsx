@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "../../lib/router";
+import { NoteAbout } from "./memory/note-about";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Brain, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -529,6 +530,7 @@ function KeptRow({ companyId: c, note, last }: { companyId: string; note: TethrM
           {note.recallCount ? ` · recalled ${note.recallCount}×` : ""}
         </span>
         <StaleMark companyId={c} note={note} />
+        <NoteAbout companyId={c} note={note} onChanged={() => refreshMemory(queryClient, c)} />
       </div>
       {confirm ? (
         <div className="flex shrink-0 items-center gap-1.5">
@@ -542,7 +544,7 @@ function KeptRow({ companyId: c, note, last }: { companyId: string; note: TethrM
         </div>
       ) : (
         <div className="flex shrink-0 gap-1 opacity-100 transition-opacity md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
-          <PinButton companyId={c} note={note} />
+          {note.about ? null : <PinButton companyId={c} note={note} />}
           <button type="button" disabled={act.isPending} onClick={() => act.mutate(() => tethrApi.retireMemoryNote(c, note.id))} className="tethr-btn tethr-btn-ghost h-7 px-2.5 text-[12px]">
             Retire
           </button>

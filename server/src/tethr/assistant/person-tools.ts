@@ -128,6 +128,11 @@ export async function tellPersonAboutQuestion(db: Db, companyId: string, questio
   if (!question.agentTag && !startedByTethr) return;
   const who = question.agentTag ?? "tethr";
   const { notificationService } = await import("../notify.js");
+  // Phase 33: for whoever it is put to (the asking agent's person, or the person whose chat it is), and the admins.
+  const { cardRightsService } = await import("../card-rights.js");
+  const person = await cardRightsService(db)
+    .askPerson(companyId, question)
+    .catch(() => null);
   await notificationService(db)
     .send({
       companyId,
@@ -136,6 +141,7 @@ export async function tellPersonAboutQuestion(db: Db, companyId: string, questio
       body: question.detail ?? undefined,
       href: chatHref(companyId, question.threadId, question.runId),
       agentTag: question.agentTag ?? "@tethr",
+      to: { memberId: person, admins: true },
     })
     .catch(logFailure("question bell", { questionId: question.id }));
   const { dmOverseer } = await import("../slack.js");

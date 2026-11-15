@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { tethrNotifications, tethrOutputs } from "@paperclipai/db";
+import { tethrNotificationReads, tethrNotifications, tethrOutputs } from "@paperclipai/db";
 import type {
   TethrNotificationChannel,
   TethrNotificationKind,
@@ -14,6 +14,31 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Notifications adapter. The in-app center is the working local
 // implementation; Slack is real once SLACK_BOT_TOKEN is set (Phase 2), else it
 // logs. SMS / email remain log-only stubs — see MIGRATION-NOTES.md.
+//
+// Phase 33: a notification has a recipient. The sender says who it is for: one
+// person, the admins, both, or (nothing said) everyone on the team. One about a
+// card (its link is /queue/<id>) goes to whoever may decide that card and to the
+// admins without the sender saying so. Each person has their own read state.
+
+/** Who a notification is for. Left out: everyone (or, for a card, whoever may decide it and the admins). */
+export interface NotifyTo {
+  /** One person (a tethr_members id). */
+  memberId?: string | null;
+  /** Every admin sees it too; with no person, the admins alone. */
+  admins?: boolean;
+}
+
+/** Who is reading the bell. */
+export interface BellViewer {
+  /** Their row on the team; an admin with none stands in for the first admin. */
+  memberId: string | null;
+  admin: boolean;
+  /** An agent's key: it reads what is for everyone, and nothing put to a person. */
+  agent?: boolean;
+}
+
+/** A person signed in with no place on the team has no bell. */
+const hasNoBell = (viewer: BellViewer) => !viewer.memberId && !viewer.admin && !viewer.agent;
 
 export interface TethrNotification {
   companyId: string;
@@ -28,6 +53,8 @@ export interface TethrNotification {
   channelId?: string;
   /** Optional Slack thread to reply into (slack channel only). */
   threadTs?: string;
+  /** Phase 33: who it is for (see NotifyTo). */
+  to?: NotifyTo;
   /**
    * Broadcast this to the #scout Slack channel. OFF by default: internal
    * approval/staging/system notifications stay in the in-app center (the bell)
@@ -46,6 +73,7 @@ export function notificationService(db: Db) {
   const inApp: Notifier = {
     channel: "in_app",
     async send(n) {
+      const to = n.to ?? (await cardRecipient(n));
       await db.insert(tethrNotifications).values({
         companyId: n.companyId,
         kind: n.kind,
@@ -54,6 +82,8 @@ export function notificationService(db: Db) {
         href: n.href ?? null,
         agentTag: n.agentTag ?? null,
         channel: "in_app",
+        recipientMemberId: to?.memberId ?? null,
+        forAdmins: to?.admins === true,
       });
     },
   };
@@ -116,16 +146,67 @@ export function notificationService(db: Db) {
     );
   }
 
-  async function list(companyId: string, opts: { unreadOnly?: boolean; limit?: number } = {}) {
-    const conditions = [eq(tethrNotifications.companyId, companyId)];
-    if (opts.unreadOnly) conditions.push(isNull(tethrNotifications.readAt));
+  const queueOutputId = (href: string | null | undefined) => {
+    const id = href?.startsWith(QUEUE_HREF) ? href.slice(QUEUE_HREF.length) : "";
+    return UUID.test(id) ? id : null;
+  };
+
+  /** A notification about a card: whoever may decide it, and the admins. Anything else: everyone. */
+  async function cardRecipient(n: TethrNotification): Promise<NotifyTo | null> {
+    const outputId = queueOutputId(n.href);
+    if (!outputId) return null;
+    const [output] = await db.select().from(tethrOutputs).where(and(eq(tethrOutputs.companyId, n.companyId), eq(tethrOutputs.id, outputId)));
+    if (!output) return { admins: true };
+    // Loaded here, not at the top: the card's facts come from the team, which sends notifications itself.
+    const { cardRightsService } = await import("./card-rights.js");
+    const memberId = await cardRightsService(db)
+      .cardPerson(n.companyId, output)
+      .catch(() => null);
+    return { memberId, admins: true };
+  }
+
+  /** The first admin: who an admin with no row on the team stands in for. */
+  async function firstAdminId(companyId: string): Promise<string | null> {
+    const { firstAdmin } = await import("./identity.js");
+    return (await firstAdmin(db, companyId))?.id ?? null;
+  }
+
+  /** What this person sees: everyone's, their own, and (an admin) the admins'. */
+  function seenBy(companyId: string, me: string | null, viewer: BellViewer) {
+    const mine = [
+      and(isNull(tethrNotifications.recipientMemberId), eq(tethrNotifications.forAdmins, false)),
+      ...(me ? [eq(tethrNotifications.recipientMemberId, me)] : []),
+      ...(viewer.admin ? [eq(tethrNotifications.forAdmins, true)] : []),
+    ];
+    return and(eq(tethrNotifications.companyId, companyId), or(...mine));
+  }
+
+  /**
+   * The viewer's own notifications, newest first, each with their own read time.
+   * Nothing for a sign-in with no place on the team. With no viewer (tethr's own
+   * code looking at the company's bell): everything, with the row's own read time.
+   */
+  async function list(companyId: string, viewer: BellViewer | null = null, opts: { unreadOnly?: boolean; limit?: number } = {}) {
+    if (!viewer) {
+      const all = await db.select().from(tethrNotifications).where(eq(tethrNotifications.companyId, companyId)).orderBy(desc(tethrNotifications.createdAt)).limit(opts.limit ?? 50);
+      return withOutputStatus(companyId, all);
+    }
+    if (hasNoBell(viewer)) return [];
+    const me = viewer.agent ? null : (viewer.memberId ?? (await firstAdminId(companyId)));
+    // With nobody named on the team (a single-user install before setup), the row's own read time is the one user's.
+    const myRead = me
+      ? sql<Date | null>`coalesce((select r.read_at from ${tethrNotificationReads} r where r.notification_id = ${tethrNotifications.id} and r.member_id = ${me}), ${tethrNotifications.readAt})`
+      : sql<Date | null>`${tethrNotifications.readAt}`;
     const rows = await db
-      .select()
+      .select({ row: tethrNotifications, myRead })
       .from(tethrNotifications)
-      .where(and(...conditions))
+      .where(and(seenBy(companyId, me, viewer), ...(opts.unreadOnly ? [sql`${myRead} is null`] : [])))
       .orderBy(desc(tethrNotifications.createdAt))
       .limit(opts.limit ?? 50);
-    return withOutputStatus(companyId, rows);
+    return withOutputStatus(
+      companyId,
+      rows.map(({ row, myRead: readAt }) => ({ ...row, readAt: readAt ? new Date(readAt) : null })),
+    );
   }
 
   /**
@@ -134,10 +215,7 @@ export function notificationService(db: Db) {
    * decided or withdrawn (2026-11-09: three withdrawn cards still said "needs you").
    */
   async function withOutputStatus<T extends { href: string | null }>(companyId: string, rows: T[]) {
-    const idOf = (href: string | null) => {
-      const id = href?.startsWith(QUEUE_HREF) ? href.slice(QUEUE_HREF.length) : "";
-      return UUID.test(id) ? id : null;
-    };
+    const idOf = queueOutputId;
     const ids = [...new Set(rows.map((r) => idOf(r.href)).filter((id): id is string => !!id))];
     if (!ids.length) return rows;
     const outputs = await db
@@ -151,30 +229,38 @@ export function notificationService(db: Db) {
     });
   }
 
-  async function markRead(companyId: string, id: string) {
-    const [updated] = await db
-      .update(tethrNotifications)
-      .set({ readAt: new Date() })
-      .where(
-        and(
-          eq(tethrNotifications.companyId, companyId),
-          eq(tethrNotifications.id, id),
-        ),
-      )
-      .returning();
-    return updated ?? null;
+  /** Mark one of the viewer's notifications read, for them alone. Null when it isn't theirs to see. */
+  async function markRead(companyId: string, viewer: BellViewer, id: string) {
+    if (!UUID.test(id) || viewer.agent || hasNoBell(viewer)) return null;
+    const me = viewer.memberId ?? (await firstAdminId(companyId));
+    const [row] = await db
+      .select()
+      .from(tethrNotifications)
+      .where(and(seenBy(companyId, me, viewer), eq(tethrNotifications.id, id)));
+    if (!row) return null;
+    const readAt = new Date();
+    if (me) await db.insert(tethrNotificationReads).values({ notificationId: id, memberId: me, readAt }).onConflictDoNothing();
+    else await db.update(tethrNotifications).set({ readAt }).where(eq(tethrNotifications.id, id));
+    return { ...row, readAt: row.readAt ?? readAt };
   }
 
-  async function markAllRead(companyId: string) {
+  /** Mark everything the viewer can see read, for them alone. */
+  async function markAllRead(companyId: string, viewer: BellViewer) {
+    if (viewer.agent || hasNoBell(viewer)) return;
+    const me = viewer.memberId ?? (await firstAdminId(companyId));
+    if (!me) {
+      await db.update(tethrNotifications).set({ readAt: new Date() }).where(and(seenBy(companyId, me, viewer), isNull(tethrNotifications.readAt)));
+      return;
+    }
+    const unread = await db
+      .select({ id: tethrNotifications.id })
+      .from(tethrNotifications)
+      .where(and(seenBy(companyId, me, viewer), isNull(tethrNotifications.readAt)));
+    if (!unread.length) return;
     await db
-      .update(tethrNotifications)
-      .set({ readAt: new Date() })
-      .where(
-        and(
-          eq(tethrNotifications.companyId, companyId),
-          isNull(tethrNotifications.readAt),
-        ),
-      );
+      .insert(tethrNotificationReads)
+      .values(unread.map((n) => ({ notificationId: n.id, memberId: me })))
+      .onConflictDoNothing();
   }
 
   return { send, list, markRead, markAllRead };

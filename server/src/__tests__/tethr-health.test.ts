@@ -756,9 +756,12 @@ describePg("health on a real database", () => {
         memberships: [{ companyId, membershipRole, status: "active" }],
         isInstanceAdmin: false,
       });
+      // The message was cut off in its sender's own chat (each person has their own since phase 33).
+      const { ownChatsService } = await import("../tethr/own-chats.ts");
+      const maxChat = await ownChatsService(db).mainThreadOfMember(companyId, max.id);
       const [cutOff] = await db
         .insert(tethrRouteRuns)
-        .values({ companyId, requestText: "plan the launch", invocationSource: "chat", threadId: companyId, status: "failed", error: TURN_CUT_OFF_ERROR, requestedByUserId: "u-max", requestedByMemberId: max.id })
+        .values({ companyId, requestText: "plan the launch", invocationSource: "chat", threadId: maxChat, status: "failed", error: TURN_CUT_OFF_ERROR, requestedByUserId: "u-max", requestedByMemberId: max.id })
         .returning();
       const resend = `/api/tethr/${companyId}/chat-turns/${cutOff!.id}/resend`;
       const [tethr] = await db.select().from(tethrAgentProfiles).where(eq(tethrAgentProfiles.companyId, companyId));

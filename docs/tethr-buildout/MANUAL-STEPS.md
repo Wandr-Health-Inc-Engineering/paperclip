@@ -465,6 +465,40 @@ Also reported, from parts tethr doesn't run or only at build and test time: `tar
 test tools `vitest`, `tinypool`, `@vitest/mocker`. (`proxy-addr`, `body-parser`, `path-to-regexp`
 and `qs` are part of Express, which tethr's server does run: they come with an Express update.)
 
+### C6n · Stripe as a company connection (phase 33) — ~5 min, needs your Stripe account
+
+Until this is done Stripe stays what it is today: your own claude.ai connector, which only your own
+chats and the agents you lent it to may use.
+
+1. In the Stripe dashboard (Developers → API keys) create a **restricted key** for tethr. Give it read
+   access to what tethr should look up (customers, subscriptions, invoices, balance), and write access
+   only to what you want it able to change. Stripe's note for its MCP server: the key has to be one made
+   for agents (its agent tag), or the server refuses it.
+2. In tethr → Environment add `STRIPE_AGENT_KEY` with that key. It applies from the next turn; no restart.
+3. Integrations → "whose connections" now lists Stripe under Company ("the company's own key"). Its mode
+   and Spending are the Stripe row's, the same one as before.
+4. **Check it once** (nothing in the build could reach Stripe): ask tethr "how many customers do we have
+   in Stripe?". If it answers from Stripe, it works. If it says the tool isn't there, the key was refused:
+   check it is a restricted key made for agents.
+
+What changes: agents and scheduled work use the company's Stripe, never a person's connector. Anything
+that makes, changes or cancels something in Stripe follows the Stripe row's Spending (asks by default).
+
+### C6o · Each person's own connections (phase 33) — per person, after C6g and C6i
+
+Connections from a Claude login now belong to that login's person. On your own install nothing changes
+until a second person joins the team.
+
+1. Each person links their own Claude login (C6i) and connects Gmail, Calendar and the rest **in their
+   own Claude account** (claude.ai → Settings → Connectors). tethr sees a connector once a chat of theirs
+   has used it.
+2. Their mail and calendar work only in their own chats with tethr, on their own login. Anyone else's
+   turn is told "Gmail here is <name>'s; only <name>'s own chats can use it."
+3. To let an agent use one: Integrations → "whose connections" → Yours → **Lend to: @agent**. The agent's
+   work then runs on that person's login. Take it back the same way.
+4. Agents you already had keep the connectors of this Mac's login (recorded once when the server first
+   starts with this build). Agents made later get yours only when you approve them or lend it.
+
 ### C7 · Deferred (no action needed now)
 
 - **Ads pair (Tailwind/Ledger):** excluded until Google Ads MCP auth + Chrome-action layer works

@@ -15,6 +15,7 @@ import { cardRightsService } from "./card-rights.js";
 import { companyProfileService } from "./company.js";
 import { linkSlackByEmail, memberForSlackId, type MemberRow } from "./identity.js";
 import { getIntegrations } from "./integrations.js";
+import { ownChatsService } from "./own-chats.js";
 import type { Who } from "./rights.js";
 import {
   chunkSlackText,
@@ -37,9 +38,10 @@ import { HOUR, SECOND } from "./time.js";
 // person on the team whose Slack account is linked (phase 31; it was admins only)
 // reaches the same tethr as the app's chat (memory, recall, connectors, goals,
 // team), not the old classic engine, and runs as that person:
-// - a DM with the bot is the main chat, the same ongoing conversation as the app;
-// - a channel thread gets its own side chat ("Slack: …"), the same one for every
-//   reply in that thread.
+// - a DM with the bot is the sender's own main chat (phase 33), the same ongoing
+//   conversation as theirs in the app;
+// - a channel thread gets its own side chat ("Slack: …"), owned by the person who
+//   mentioned tethr, the same one for every reply of theirs in that thread.
 // The answer is posted back where it was asked. Nobody else in Slack reaches it:
 // the chat brain uses the company's connectors, so tethr has to know who is asking.
 // What a person may approve from Slack follows the same rights as in the app.
@@ -166,6 +168,7 @@ export async function answerUnknownSlackSender(
       body: `${name ?? slackUserId} isn't linked to a person in tethr, so the message wasn't acted on. If that's you, link it in Setup → Connections.`,
       href: "/setup?step=connect",
       agentTag: "@tethr",
+      to: { admins: true },
     })
     .catch(logFailure("unknown Slack sender bell", { companyId }));
 }
@@ -233,6 +236,21 @@ export interface SlackChatRequest {
 
 const acks = new Map<string, NodeJS.Timeout>();
 
+/**
+ * The side chat a Slack channel thread drives for this person, and the key it is
+ * (or will be) linked under. The thread's chat belongs to whoever mentioned tethr
+ * there first; someone else who mentions it in the same thread gets a side chat
+ * of their own, so nobody writes in another person's chat from Slack.
+ */
+async function slackChatOf(db: Db, companyId: string, sourceKey: string | null, member: MemberRow): Promise<{ key: string; threadId: string | null } | null> {
+  if (!sourceKey) return null;
+  const first = chats.slackLinkedThread(companyId, sourceKey);
+  if (!first) return { key: sourceKey, threadId: null };
+  if ((await ownChatsService(db).accessFor(companyId, whoIs(member), first)).write) return { key: sourceKey, threadId: first };
+  const own = `${sourceKey}|${member.id}`;
+  return { key: own, threadId: chats.slackLinkedThread(companyId, own) };
+}
+
 /** The newest card still waiting on a person in this chat. */
 async function pendingCardInThread(db: Db, companyId: string, threadId: string) {
   const [row] = await db
@@ -257,10 +275,15 @@ export async function startSlackChatTurn(
   deps: { download?: SlackDownloader } = {},
 ): Promise<{ routeRunId: string; threadId: string } | null> {
   const member = asker.member ?? (await memberForSlackId(db, companyId, asker.slackId));
-  const sourceKey = slackSourceKey(req);
   const reply = (text: string) => poster({ channel: req.channel, threadTs: req.threadTs, text });
-  // A DM is the main chat; a channel thread is its own side chat.
-  const threadId = req.isDM ? chats.mainThreadId(companyId) : sourceKey ? chats.slackLinkedThread(companyId, sourceKey) : null;
+  // The chat brain acts for a person on the team; with nobody behind the message there is no chat to run it in.
+  if (!member) {
+    await reply("I couldn't tell who sent that, so I haven't acted on it.");
+    return null;
+  }
+  // A DM is the sender's own main chat; a channel thread is a side chat of theirs.
+  const link = req.isDM ? null : await slackChatOf(db, companyId, slackSourceKey(req), member);
+  const threadId = req.isDM ? await ownChatsService(db).mainThreadOfMember(companyId, member.id) : (link?.threadId ?? null);
 
   // "approve" / "reject" in a conversation with a card waiting decides it.
   const decision = slackDecisionIntent(req.requestText);
@@ -268,7 +291,7 @@ export async function startSlackChatTurn(
     const card = await pendingCardInThread(db, companyId, threadId);
     if (card) {
       // The same rights as in the app: an admin, the asking agent's person, or (an ordinary card) whoever asked.
-      const view = member ? (await cardRightsService(db).decideViews(companyId, whoIs(member), [card])).get(card.id) : null;
+      const view = (await cardRightsService(db).decideViews(companyId, whoIs(member), [card])).get(card.id);
       if (view && !view.can) {
         await reply(`"${card.title}" waits on ${view.waitingOn ?? "an admin"}: only they or an admin can ${decision} it.`);
         return null;
@@ -280,7 +303,7 @@ export async function startSlackChatTurn(
           outputId: card.id,
           decision,
           reviewer: `${asker.name} (Slack)`,
-          decidedBy: member ? { memberId: member.id, name: member.name } : null,
+          decidedBy: { memberId: member.id, name: member.name },
         });
         await reply(
           decision === "approve"
@@ -325,9 +348,8 @@ export async function startSlackChatTurn(
   const target: SlackReplyTarget = { channel: req.channel, ...(req.threadTs ? { threadTs: req.threadTs } : {}), dm: req.isDM === true, askedBy: req.userId };
   // A message in Slack is an answer to what was open in that chat, like one typed in the app.
   if (threadId) {
-    const answerer = { by: `${asker.name} (Slack)`, memberId: member?.id ?? null, name: member?.name ?? null };
-    const only = member ? await cardRightsService(db).answerable(companyId, whoIs(member), threadId) : undefined;
-    await closeQuestionsAnsweredInChat(companyId, threadId, answerer, new Date(), only);
+    const answerer = { by: `${asker.name} (Slack)`, memberId: member.id, name: member.name };
+    await closeQuestionsAnsweredInChat(companyId, threadId, answerer, new Date(), await cardRightsService(db).answerable(companyId, whoIs(member), threadId));
   }
   // The turn runs as the person who wrote it: their name opens the message, and the run records them.
   const ids = await getAssistantRunner(db).send({
@@ -336,12 +358,12 @@ export async function startSlackChatTurn(
     text,
     kind: "user",
     slack: target,
-    requestedByUserId: member?.userId ?? null,
-    ...(member ? { fromMemberId: member.id } : {}),
+    requestedByUserId: member.userId ?? null,
+    fromMemberId: member.id,
   });
-  if (!threadId && sourceKey) {
-    await chats.linkSlackThread(companyId, sourceKey, ids.threadId);
-    await chats.addSideChat(companyId, ids.threadId, `Slack: ${chats.chatTitle(req.requestText || "files")}`);
+  if (!threadId && link) {
+    await chats.linkSlackThread(companyId, link.key, ids.threadId);
+    await chats.addSideChat(companyId, ids.threadId, `Slack: ${chats.chatTitle(req.requestText || "files")}`, member.id);
   }
 
   // A slow answer gets a quick "on it" (a fast one just answers, like a person).

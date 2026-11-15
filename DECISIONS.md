@@ -741,6 +741,57 @@ Plan: `tasks/enhancement-2026-11-12.md`, Finding 2 and Phase 32; `tasks/phase-29
   runs, not the breakdown by job. The Accounts card sits outside Integrations' admin-only fieldset so a member
   can link, check and unlink their own.
 
+## Phase 33 decisions (your own chat, and connections with an owner, 2026-11-13)
+
+- **33.1 The company's original chat goes with the first admin's seat.** The first admin keeps the chat whose
+  thread id is the company id, with its history; everyone else's main chat is `stableThreadId("member:<id>")`.
+  "First admin" is worked out each time (the earliest active admin), as phases 31 and 32 do, not pinned: if
+  that person steps down or leaves, the next first admin holds the company chat, because it carries the
+  company's cards (ideas, check-ins, lessons). A used `member:` chat is recorded so it stays its person's.
+- **33.2 An admin gets no key to another person's own chat.** A main chat and an unshared side chat are their
+  owner's alone. An admin decides a card from one on Needs you: the card, never the conversation. Agents'
+  chats and tethr's own chats (Operations, Ideas) are open to admins.
+- **33.3 An admin with no row on the team stands in for the first admin.** A single-user install before setup
+  named anyone, and the sign-in that runs a hosted instance, must keep the same chat. The cost: an unplaced
+  instance admin reads the first admin's chat. The Team page already lists unplaced sign-ins to place.
+- **33.4 A thread tethr has no record of belongs to whoever's message started it, else the first admin.**
+  Removing a side chat keeps whose it was, so reading it by id still asks. Nobody starts a chat by picking
+  an id: an empty unknown thread is the first admin's.
+- **33.5 Shared means read and write, never manage.** The team may open and write in a shared side chat;
+  starting it over, removing it, its model and the share switch stay its owner's.
+- **33.6 A waiting message is its sender's alone** (`canChangeMessage`; an admin lost it). Running a stopped
+  message again (`canRunAgain`) stays the sender's or an admin's, in a chat they can write in.
+- **33.7 Past conversations are searched per person.** A person's own chats are indexed under their own
+  source; the first admin's and tethr's own stay under "tethr". A team of one searches everything, as before.
+  Turns indexed before this stay under "tethr" (they were all the first admin's).
+- **33.8 One notification row, a recipient and an "admins too" flag.** Not one row per reader. Read state is
+  per person in `tethr_notification_reads`; the row's own `read_at` is kept for the user of an install that
+  has named nobody. A notification about a card (`/queue/<id>`) finds its recipient by itself.
+- **33.9 "Yours" on Needs you is what is put to you.** For a member that is what they may decide. An admin may
+  decide everything, so theirs is what is put to them by name and what is put to the admins as a group;
+  Everyone is a switch. The phase 31 `decide` shape is unchanged; `yours` sits beside it.
+- **33.10 A turn tethr starts in a person's own chat is put to that chat's owner** (cards and questions), and
+  tethr's own outward card through a person's own connection is that person's to decide.
+- **33.11 A connector belongs to the login the turn runs on.** No per-connector owner is stored: whose it is
+  follows from phase 32's login owner. The gate asks one function (`connectionRefusal`) in both paths.
+- **33.12 A team of one is never refused.** With one person there is nobody to keep apart, so every call
+  passes as before, and loans made then are kept silently for the day a second person joins.
+- **33.13 A loan is by name, from one login, and giving a tool is a yes.** The person who makes an agent,
+  approves its card or changes its tools lends it their own connections among them. Anyone else's stay
+  refused until that person lends them. An agent borrows from one login at a time and runs there.
+- **33.14 Company work uses the company's connection.** With a company entry switched on, a person's
+  connector of that label is denied to agents and scheduled work (a deny rule and the gate); a person's own
+  chat may still use their own.
+- **33.15 The company's Stripe gets its own tool names.** The label's rules were written for the claude.ai
+  connector's tool names; Stripe's own server names tools by what they do. Looking up reads; anything that
+  makes, changes or cancels follows Spending. A person's connector keeps its rules untouched.
+- **33.16 A note about one person never sits in the always-loaded set.** That file is the same in every
+  chat. It comes with that person's own turns as its own block, and existing notes are never moved by tethr.
+- **33.17 Not built: a member setting the mode of their own connections.** Modes stay per label and an
+  admin's. Per-login modes need the mode lookup in both gate paths and the deny rules to know the login.
+- **33.18 Not built: private uploads.** A file is refused for a chat its sender can't write in, but it lands
+  in the shared folder, which every member's Drive page shows.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.

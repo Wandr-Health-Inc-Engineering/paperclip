@@ -361,6 +361,8 @@ export interface TethrNeedsYou {
   /** What waits on the person looking (phase 31); `total` is everything that waits on anyone. */
   count: number;
   total?: number;
+  /** Phase 33: the caller's own list, or everyone's (an admin asked for it). */
+  scope?: "mine" | "everyone";
 }
 
 /** Phase 27: a question tethr or an agent put to a person as a card. */
@@ -738,11 +740,18 @@ export interface TethrSideChat {
   createdAt: string;
   runCount: number;
   lastAt: string;
+  /** Phase 33: opened by the person looking (only they can share, start over or remove it). */
+  mine?: boolean;
+  /** Its owner opened it to the whole team. */
+  shared?: boolean;
+  /** One of tethr's own chats (Operations, Ideas), shown to admins. */
+  system?: boolean;
+  owner?: { memberId: string; name: string } | null;
 }
 
 export interface TethrChats {
-  /** The ongoing main chat with @tethr (its thread id is the company id). */
-  mainThreadId: string;
+  /** The caller's own ongoing chat with tethr. Null for a sign-in with no place on the team. */
+  mainThreadId: string | null;
   main: { runCount: number; lastAt: string | null };
   sideChats: TethrSideChat[];
 }
@@ -769,6 +778,25 @@ export interface TethrIntegrationConnector {
   owner: { tag: string; name: string; explicit: boolean } | null;
   /** Agents that could be named its owner. */
   couldOwn: string[];
+  /** Phase 33: the company's connection, or one that comes from a person's Claude login. */
+  provider?: "company" | "personal" | null;
+  /** The company reaches it with its own key. */
+  viaCompanyKey?: boolean;
+  /** For a personal connection: each login that has it, whose it is, and the agents it is lent to. */
+  logins?: TethrConnectionLogin[];
+  /** The agents that have it as a tool. */
+  usedBy?: string[];
+}
+
+export interface TethrConnectionLogin {
+  loginId: string;
+  login: string;
+  owner: { memberId: string; name: string } | null;
+  /** It is the caller's own: they may lend it. */
+  mine: boolean;
+  /** A turn on that login has used it. */
+  seen: boolean;
+  lentTo: string[];
 }
 
 export type TethrKindMode = "ask" | "auto";
@@ -827,6 +855,8 @@ export interface TethrIntegrations {
   team: TethrTeamSettings;
   workspace: { dir: string; inDrive: boolean };
   connectors: TethrIntegrationConnector[];
+  /** Phase 33, for admins: what each person has connected, by name only. */
+  people?: Array<{ memberId: string; name: string | null; login: string; connections: string[] }>;
   discoveredAt: string | null;
 }
 
@@ -851,6 +881,8 @@ export interface TethrTeamAgent {
   mission: string;
   /** The icon that stands for its job. */
   icon: string | null;
+  /** Phase 33: the person looking may open its chat (its person, or an admin). */
+  chatOpen?: boolean;
   paused: boolean;
   /** Its own chat (open with ?chat=<threadId>). */
   threadId: string;
@@ -956,6 +988,8 @@ export interface TethrAgentSettings {
   modelChoice?: TethrAgentModelChoice;
   /** Phase 32: where its work runs, once agents' work was moved off this Mac's login (null until then). */
   runsOn?: { label: string; staysOn: string | null } | null;
+  /** Phase 33: the personal connections lent to it, and whose each is. */
+  loans?: Array<{ label: string; login: string | null; owner: string | null }>;
   subTeam: Array<{ tag: string; name: string; title: string; icon: string | null; paused: boolean; connectors: string[]; budgetMonthlyUsd: number; maxRunsPerDay: number }>;
 }
 
@@ -994,6 +1028,8 @@ export interface TethrOutputListItem {
   createdAt: string;
   meta: Record<string, unknown>;
   decide?: TethrDecide;
+  /** Phase 33: it is the person looking's own to look after (not only something an admin may decide). */
+  yours?: boolean;
 }
 
 export interface TethrOutputDetail {
@@ -1309,6 +1345,8 @@ export interface TethrMemoryNote {
   replacedAt?: string | null;
   replacedReason?: string | null;
   replacedWith?: string | null;
+  /** Phase 33: the person this note is about (it is theirs: only they and admins see it), or null when it is shared. */
+  about?: { memberId: string; name: string | null; you: boolean } | null;
 }
 /** Phase 26.9: the growth map (server growth-map/map.ts GrowthMapView). */
 export type TethrAreaId =
@@ -1455,6 +1493,8 @@ export const tethrKeys = {
   usage: (c: string) => ["tethr", c, "usage", "accounts"] as const,
   usageHold: (c: string) => ["tethr", c, "usage", "hold"] as const,
   needsYou: (c: string) => ["tethr", c, "needs-you"] as const,
+  /** Everyone's list (admins): under the same key, so one refresh covers both. */
+  needsYouEveryone: (c: string) => ["tethr", c, "needs-you", "everyone"] as const,
   integrations: (c: string) => ["tethr", c, "integrations"] as const,
   connectorActivity: (c: string, label: string) => ["tethr", c, "integrations", "activity", label] as const,
   env: (c: string) => ["tethr", c, "env"] as const,
@@ -1589,12 +1629,18 @@ export const tethrApi = {
   openSideChat: (c: string, request: string, attachments: string[] = []) =>
     api.post<{ routeRunId: string; threadId: string; chat: TethrSideChat }>(`/tethr/${c}/chats`, { request, attachments }),
   /** Phase 19.1: upload a file to attach to the next chat message. */
-  uploadChatAttachment: async (c: string, file: File) => {
+  /** Open a side chat to the team, or make it its owner's alone again. */
+  shareChat: (c: string, threadId: string, shared: boolean) => api.put<{ threadId: string; shared: boolean }>(`/tethr/${c}/chats/${threadId}/share`, { shared }),
+  /** Lend one of your own connections to an agent, or take it back. */
+  lendConnection: (c: string, label: string, body: { agentTag: string; lent: boolean; loginId?: string }) =>
+    api.put<{ label: string; loginId: string; lentTo: string[] }>(`/tethr/${c}/connections/${encodeURIComponent(label)}/loans`, body),
+  uploadChatAttachment: async (c: string, file: File, threadId?: string | null) => {
     // Read the bytes now: a pasted File can lose its data once the event ends.
     const safe = new File([await file.arrayBuffer()], file.name, { type: file.type });
     const form = new FormData();
     form.append("file", safe);
-    return api.postForm<TethrChatAttachment>(`/tethr/${c}/chats/attachments`, form);
+    // The file follows its chat: one the caller can't write in refuses it.
+    return api.postForm<TethrChatAttachment>(`/tethr/${c}/chats/attachments${threadId ? `?thread=${threadId}` : ""}`, form);
   },
   removeSideChat: (c: string, threadId: string) =>
     api.delete<{ removed: boolean }>(`/tethr/${c}/chats/${threadId}`),
@@ -1683,7 +1729,7 @@ export const tethrApi = {
     return api.get<{ notes: TethrMemoryNote[]; counts: TethrNoteCounts }>(`/tethr/${c}/memory/notes?${params.toString()}`);
   },
   addMemoryNote: (c: string, target: TethrMemoryTarget, text: string) => api.post<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes`, { target, text }),
-  editMemoryNote: (c: string, id: string, patch: { text?: string; pinned?: boolean; current?: true }) => api.patch<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}`, patch),
+  editMemoryNote: (c: string, id: string, patch: { text?: string; pinned?: boolean; current?: true; aboutMemberId?: string | null }) => api.patch<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}`, patch),
   retireMemoryNote: (c: string, id: string) => api.post<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}/retire`, {}),
   removeMemoryNote: (c: string, id: string) => api.delete<{ note: TethrMemoryNote }>(`/tethr/${c}/memory/notes/${id}`),
   tidyMemory: (c: string) => api.post<{ study: TethrStudy }>(`/tethr/${c}/memory/tidy`, {}),
@@ -1763,7 +1809,7 @@ export const tethrApi = {
   answerQuestion: (c: string, id: string, body: { choice?: string; comment?: string }) =>
     api.post<{ question: TethrQuestion; routeRunId: string | null; threadId: string; startedTasks?: number }>(`/tethr/${c}/questions/${id}/answer`, body),
   /** Everything waiting on a person: approvals, questions, missing connections. */
-  needsYou: (c: string) => api.get<TethrNeedsYou>(`/tethr/${c}/needs-you`),
+  needsYou: (c: string, scope: "mine" | "everyone" = "mine") => api.get<TethrNeedsYou>(`/tethr/${c}/needs-you${scope === "everyone" ? "?scope=everyone" : ""}`),
   /** After fixing a connection from a card: close the cards it answers and start what waited. */
   tickChecklistStep: (c: string, id: string, stepId: string, done: boolean) =>
     api.post<{ checklist: TethrChecklist; routeRunId: string | null }>(`/tethr/${c}/checklists/${id}/steps/${stepId}`, { done }),

@@ -7,6 +7,7 @@ import { needsYou } from "../tethr/needs-you.js";
 import { recheckConnections } from "../tethr/team-needs.js";
 import { getAssistantRunner } from "../tethr/assistant/runner.js";
 import * as chats from "../tethr/chats.js";
+import { ownChatsService } from "../tethr/own-chats.js";
 import { adminFirstName, companyProfileService } from "../tethr/company.js";
 import { autonomyFor, getIntegrations, modeFor } from "../tethr/integrations.js";
 import { AgentSettingsError, effectiveSettings, parseAgentSettings, settingsOwner, settingsSummary, SETTINGLESS_TOOLS, type AgentSettings } from "../tethr/agent-settings.js";
@@ -19,7 +20,8 @@ import { AGENT_REPORT_SOURCE } from "../tethr/team-report.js";
 import { scheduleShort, scheduleWords, TEAM_LIMITS, TeamInputError, teamProposalBrief, validateConnectors, validateIcon } from "../tethr/team-spec.js";
 import { describePatch, teamConnectorLabels, teamService, type TeamAgent, type TeamPatch } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { refuse, requireRight } from "./tethr-people.js";
+import { refuse, requirePerson, requireRight } from "./tethr-people.js";
+import { loansView } from "./tethr-connections.js";
 import { firstNameOf } from "../tethr/company.js";
 import { canChangeAgent } from "../tethr/rights.js";
 import { cardRightsService } from "../tethr/card-rights.js";
@@ -53,6 +55,8 @@ export function tethrTeamRoutes(db: Db): Router {
     const team = teamService(db);
     const caller = await callerOf(req, db, companyId);
     const agents = await team.list(companyId);
+    // Phase 33: which agents' chats the person looking may open (theirs, or all of them for an admin).
+    const openChats = await ownChatsService(db).readable(companyId, caller, agents.map((a) => a.threadId));
     const ids = agents.map((a) => a.agentId);
     const tz = getSetup(companyId).timezone;
     const roster = getRoster(companyId);
@@ -98,6 +102,7 @@ export function tethrTeamRoutes(db: Db): Router {
           icon: a.icon,
           paused: a.paused,
           threadId: a.threadId,
+          chatOpen: openChats.has(a.threadId),
           lead: a.lead,
           leadTag: a.leadTag,
           // The learner (its chat and settings show its studies and pace).
@@ -202,6 +207,8 @@ export function tethrTeamRoutes(db: Db): Router {
       modelChoice: modelChoiceFor(companyId, agent, all),
       // Phase 32: where its work runs, once agents' work was moved off this Mac's login.
       runsOn: agentRunsOn(companyId, agent),
+      // Phase 33: the personal connections lent to it, and whose each is.
+      loans: await loansView(db, companyId, agent.tag),
       paused: agent.paused,
       // Whom it answers to, and who could be picked (a sub-agent answers to its lead's person).
       owner: agent.owner ? { memberId: agent.owner.memberId, name: agent.owner.name, title: agent.owner.title, chosen: agent.owner.chosen } : null,
@@ -333,18 +340,32 @@ export function tethrTeamRoutes(db: Db): Router {
   router.get("/tethr/:companyId/needs-you", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    const all = await needsYou(db, companyId);
-    // Phase 31: each item says whether the person looking may act on it; `count` is what waits on them.
+    if (!requirePerson(req, res, "see what needs a person")) return;
+    const caller = await callerOf(req, db, companyId);
+    const all = await needsYou(db, companyId, caller);
+    // Phase 31: each item says whether the person looking may act on it.
     const asks = [...all.questions, ...all.connections, ...all.checklists];
-    const mark = await cardRightsService(db).marker(companyId, await callerOf(req, db, companyId), all.approvals, asks);
+    const mark = await cardRightsService(db).marker(companyId, caller, all.approvals, asks);
     const marked = {
       approvals: all.approvals.map(mark.card),
       questions: all.questions.map(mark.ask),
       connections: all.connections.map(mark.ask),
       checklists: all.checklists.map(mark.ask),
     };
-    const mine = [...marked.approvals, ...marked.questions, ...marked.connections, ...marked.checklists].filter((item) => item.decide.can).length;
-    res.json({ ...marked, count: mine, total: all.count });
+    // Phase 33: the list is the caller's own (their chats' cards, their agents' cards, what is put to
+    // the admins when they are one). An admin may ask for everyone's; `count` is always what is theirs.
+    const everyone = caller.role === "admin" && req.query.scope === "everyone";
+    const shown = <T extends { yours: boolean }>(items: T[]) => (everyone ? items : items.filter((item) => item.yours));
+    const mine = [...marked.approvals, ...marked.questions, ...marked.connections, ...marked.checklists].filter((item) => item.yours).length;
+    res.json({
+      approvals: shown(marked.approvals),
+      questions: shown(marked.questions),
+      connections: shown(marked.connections),
+      checklists: shown(marked.checklists),
+      count: mine,
+      total: all.count,
+      scope: everyone ? "everyone" : "mine",
+    });
   });
 
   // After a key or a connector setting was saved from a card: close the cards it
@@ -381,7 +402,7 @@ export function tethrTeamRoutes(db: Db): Router {
     }
   });
 
-  // Ask tethr to propose a starting team in the main chat.
+  // Ask tethr to propose a starting team, in the asker's own main chat.
   router.post("/tethr/:companyId/team/propose", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -389,9 +410,10 @@ export function tethrTeamRoutes(db: Db): Router {
     if (!caller) return;
     const actor = getActorInfo(req);
     const profile = await companyProfileService(db).get(companyId);
+    // Phase 33: in the chat of the person who asked.
     const ids = await getAssistantRunner(db).send({
       companyId,
-      threadId: chats.mainThreadId(companyId),
+      threadId: (await ownChatsService(db).mainThreadFor(companyId, caller)) ?? chats.mainThreadId(companyId),
       kind: "system",
       text: teamProposalBrief(firstNameOf(caller.member?.name) ?? adminFirstName(profile)),
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
