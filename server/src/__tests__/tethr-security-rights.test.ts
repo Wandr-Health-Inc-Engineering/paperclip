@@ -492,4 +492,26 @@ describePg("rights hold on every path", () => {
     await db.update(authUsers).set({ emailVerified: true }).where(eq(authUsers.id, "u-cam"));
     expect((await request(camApp).get(url("/me")).expect(200)).body).toMatchObject({ onTeam: true, member: { id: cam!.id }, role: "member" });
   });
+
+  // ---- A7: routes an agent's key could still call ---------------------------------------------
+
+  it("A7: an agent's key changes nothing in the Drives and starts nothing (no tethr agent calls these)", async () => {
+    const NO_SUCH = "00000000-0000-4000-8000-00000000abcd";
+    for (const [p, body] of [
+      ["/drive/file", { path: "/notes/x.md", content: "x" }],
+      ["/drive/folder", { path: "/notes" }],
+      [`/drive/node/${NO_SUCH}/archive`, {}],
+      ["/fsdrive/folder", { parent: "", name: "x" }],
+      [`/agents/${NO_SUCH}/run-now`, {}],
+      ["/digest", {}],
+      ["/agents/propose", {}],
+      ["/mirror/backfill", {}],
+      ["/route", { request: "hello" }],
+    ] as const) {
+      const refused = await api("agent").post(url(p)).send(body);
+      expect(refused.status, p).toBe(403);
+    }
+    // A viewer neither.
+    expect((await api("viewer").post(url("/drive/file")).send({ path: "/notes/x.md", content: "x" })).status).toBe(403);
+  });
 });

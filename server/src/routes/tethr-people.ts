@@ -27,16 +27,6 @@ export async function requireRight(req: Request, res: Response, db: Db, companyI
   return null;
 }
 
-/**
- * For the few routes an agent's key could always call (the internal Drive, a run
- * started by hand): the agent is let through as before, and a person needs the
- * right. Returns false after replying 403.
- */
-export async function personHasRight(req: Request, res: Response, db: Db, companyId: string, right: Right, what: string = RIGHTS[right].what): Promise<boolean> {
-  if (getActorInfo(req).actorType !== "user") return true;
-  return (await requireRight(req, res, db, companyId, right, what)) !== null;
-}
-
 /** Reply 403 with who can do it instead ("Only an admin or @ads's person can …."). */
 export function refuse(res: Response, message: string): null {
   res.status(403).json({ error: message });

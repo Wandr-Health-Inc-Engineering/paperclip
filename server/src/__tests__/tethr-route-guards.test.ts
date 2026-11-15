@@ -13,6 +13,9 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 // roster (it feeds who may approve from Slack), the pause switch, the engine
 // mode, memory seeding, import, divisions, agent creation, reverting an org
 // change, revising an output, Drive folders, notifications, removing a chat.
+// Security audit 2026-11-13 (A7): the internal Drive's writes, the shared Drive's
+// folder/move/archive, run-now, digest, propose, mirror backfill and POST /route
+// let an agent's key through; now they ask a person for the right too.
 
 const support = await getEmbeddedPostgresTestSupport();
 const describePg = support.supported ? describe : describe.skip;
@@ -88,6 +91,23 @@ describePg("people-only routes refuse an agent's key", () => {
     { name: "marking a notification read", method: "post", path: `/notifications/${NO_SUCH}/read`, body: {} },
     { name: "marking every notification read", method: "post", path: "/notifications/read-all", body: {} },
     { name: "removing a chat", method: "delete", path: `/chats/${NO_SUCH}` },
+    // Security audit 2026-11-13 (A7): these let an agent's key through before. No tethr agent calls them.
+    { name: "writing a Drive file", method: "post", path: "/drive/file", body: {} },
+    { name: "tagging a Drive file", method: "post", path: `/drive/node/${NO_SUCH}/tags`, body: { tags: [] } },
+    { name: "a Drive folder", method: "post", path: "/drive/folder", body: {} },
+    { name: "moving a Drive file", method: "post", path: `/drive/node/${NO_SUCH}/move`, body: {} },
+    { name: "archiving a Drive file", method: "post", path: `/drive/node/${NO_SUCH}/archive`, body: {} },
+    { name: "an agent's run by hand", method: "post", path: `/agents/${NO_SUCH}/run-now`, body: {} },
+    { name: "a folder in the shared Drive", method: "post", path: "/fsdrive/folder", body: {} },
+    { name: "moving in the shared Drive", method: "post", path: "/fsdrive/move", body: {} },
+    { name: "archiving in the shared Drive", method: "post", path: "/fsdrive/archive", body: {} },
+    { name: "filling the shared Drive folder", method: "post", path: "/mirror/backfill", body: {} },
+  ];
+  /** Guarded too, but a person's call would start real work (a model call, a chat turn): only the agent is checked. */
+  const agentOnly = (): Array<{ name: string; method: Method; path: string; body?: Record<string, unknown> }> => [
+    { name: "a digest", method: "post", path: "/digest", body: {} },
+    { name: "proposing an agent", method: "post", path: "/agents/propose", body: {} },
+    { name: "a request to tethr", method: "post", path: "/route", body: { request: "hello" } },
   ];
   const call = (app: express.Express, r: { method: Method; path: string; body?: Record<string, unknown> }) => {
     const req = request(app)[r.method](`/api/tethr/${companyId}${r.path}`);
@@ -102,6 +122,14 @@ describePg("people-only routes refuse an agent's key", () => {
       const allowed = await call(personApp, r);
       expect(allowed.status, `a person on ${r.name}`).not.toBe(403);
       expect(allowed.status, `a person on ${r.name}`).toBeLessThan(500);
+    }
+  }, 60_000);
+
+  it("answers 403 to an agent on the routes that start work (A7)", async () => {
+    for (const r of agentOnly()) {
+      const refused = await call(agentApp, r);
+      expect(refused.status, `an agent on ${r.name}`).toBe(403);
+      expect(refused.body.error, r.name).toMatch(/^Only a person can /);
     }
   }, 60_000);
 
