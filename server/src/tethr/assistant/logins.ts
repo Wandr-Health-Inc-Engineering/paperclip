@@ -58,6 +58,10 @@ export interface Login {
   configDir: string | null;
   /** The person it belongs to (a tethr_members id), or null. This Mac's login with nobody named is the first admin's. */
   memberId: string | null;
+  /** This Mac's login: whose it was on first use (security re-review R6), so a change of admins never moves it. */
+  firstOwner?: string | null;
+  /** When a person was first named on it (R6): from then on only its person hands it to someone else. */
+  namedAt?: string | null;
   status: LoginStatus | null;
   createdAt: string | null;
 }
@@ -106,7 +110,7 @@ export const BRAIN_SETTING_LIMITS = { keyMonthlyLimitUsd: 100_000, personMonthly
 interface LoginsState {
   logins?: SavedLogin[];
   /** What a person changed about this Mac's login (it has no folder of its own to hold it). */
-  mac?: { label?: string; memberId?: string | null; status?: LoginStatus | null };
+  mac?: { label?: string; memberId?: string | null; firstOwner?: string; namedAt?: string; status?: LoginStatus | null };
   holds?: Hold[];
   settings?: Partial<BrainSettings>;
   /** The company key's month and the marks (80, 100) the admins were already told about. */
@@ -150,7 +154,16 @@ export const signOutCommand = (login: Pick<Login, "configDir">): string => inFol
 // ---- reading ----------------------------------------------------------------------
 
 function macLogin(state: LoginsState): Login {
-  return { id: MAC_LOGIN_ID, label: state.mac?.label || MAC_LOGIN_LABEL, configDir: null, memberId: state.mac?.memberId ?? null, status: state.mac?.status ?? null, createdAt: null };
+  return {
+    id: MAC_LOGIN_ID,
+    label: state.mac?.label || MAC_LOGIN_LABEL,
+    configDir: null,
+    memberId: state.mac?.memberId ?? null,
+    ...(state.mac?.firstOwner ? { firstOwner: state.mac.firstOwner } : {}),
+    ...(state.mac?.namedAt ? { namedAt: state.mac.namedAt } : {}),
+    status: state.mac?.status ?? null,
+    createdAt: null,
+  };
 }
 
 /** Every login: this Mac's first, then the added ones, oldest first. */
@@ -201,7 +214,8 @@ export async function addLogin(companyId: string, input: { label: unknown; membe
   await fsp.mkdir(configDir, { recursive: true, mode: 0o700 });
   await fsp.chmod(configDir, 0o700);
   await linkSkills(configDir);
-  const saved: SavedLogin = { id, label, configDir, memberId: input.memberId, createdAt: new Date().toISOString() };
+  const createdAt = new Date().toISOString();
+  const saved: SavedLogin = { id, label, configDir, memberId: input.memberId, ...(input.memberId ? { namedAt: createdAt } : {}), createdAt };
   await loginsStore.update(companyId, (s) => ({ ...s, logins: [...(s.logins ?? []), saved], setUpAt: s.setUpAt ?? saved.createdAt }));
   const login: Login = { ...saved, status: null };
   return { login, command: signInCommand(login) };
@@ -222,10 +236,14 @@ async function linkSkills(configDir: string): Promise<void> {
 export async function updateLogin(companyId: string, id: string, patch: { label?: unknown; memberId?: string | null }): Promise<Login> {
   if (!getLogin(companyId, id)) throw new LoginInputError("That login isn't in tethr.");
   const label = patch.label === undefined ? undefined : cleanLabel(patch.label);
+  const now = new Date().toISOString();
   await loginsStore.update(companyId, (s) => {
     const change = { ...(label !== undefined ? { label } : {}), ...(patch.memberId !== undefined ? { memberId: patch.memberId } : {}) };
-    if (id === MAC_LOGIN_ID) return { ...s, mac: { ...(s.mac ?? {}), ...change }, ...(patch.memberId ? { setUpAt: s.setUpAt ?? new Date().toISOString() } : {}) };
-    return { ...s, logins: (s.logins ?? []).map((l) => (l.id === id ? { ...l, ...change } : l)) };
+    if (id === MAC_LOGIN_ID) {
+      const mac = { ...(s.mac ?? {}), ...change, ...(patch.memberId ? { namedAt: s.mac?.namedAt ?? now } : {}) };
+      return { ...s, mac, ...(patch.memberId ? { setUpAt: s.setUpAt ?? now } : {}) };
+    }
+    return { ...s, logins: (s.logins ?? []).map((l) => (l.id === id ? { ...l, ...change, ...(patch.memberId ? { namedAt: l.namedAt ?? now } : {}) } : l)) };
   });
   return getLogin(companyId, id)!;
 }
@@ -260,13 +278,26 @@ export async function markBrainsSetUp(companyId: string, now: Date = new Date())
 
 // ---- who may touch a login ---------------------------------------------------------
 
-/** The person a login belongs to. This Mac's login with nobody named is the first admin's. */
-export function loginOwner(login: Pick<Login, "id" | "memberId">, firstAdminId: string | null): string | null {
-  return login.memberId ?? (login.id === MAC_LOGIN_ID ? firstAdminId : null);
+/**
+ * The person a login belongs to. This Mac's login with nobody named is whoever was the
+ * first admin when it was first used (security re-review R6), else the first admin now.
+ */
+export function loginOwner(login: Pick<Login, "id" | "memberId" | "firstOwner">, firstAdminId: string | null): string | null {
+  return login.memberId ?? (login.id === MAC_LOGIN_ID ? (login.firstOwner ?? firstAdminId) : null);
+}
+
+/**
+ * Pin this Mac's login to the person it belongs to on first use (security re-review R6):
+ * demoting that admin later never hands it, its connectors and its conversations, to
+ * whoever is first admin next. It isn't naming it (brains don't count as set up by this).
+ */
+export async function pinMacOwner(companyId: string, memberId: string): Promise<void> {
+  if (loginsStore.get(companyId).mac?.firstOwner) return;
+  await loginsStore.update(companyId, (s) => (s.mac?.firstOwner ? s : { ...s, mac: { ...(s.mac ?? {}), firstOwner: memberId } }));
 }
 
 /** An admin manages every login; anyone else only their own. */
-export function mayManageLogin(who: { role: string; memberId: string | null }, login: Pick<Login, "id" | "memberId">, firstAdminId: string | null): boolean {
+export function mayManageLogin(who: { role: string; memberId: string | null }, login: Pick<Login, "id" | "memberId" | "firstOwner">, firstAdminId: string | null): boolean {
   if (who.role === "admin") return true;
   return who.role === "member" && !!who.memberId && loginOwner(login, firstAdminId) === who.memberId;
 }

@@ -341,6 +341,43 @@ describePg("people and connections stay apart", () => {
     await clearTasks(ads);
   });
 
+  // ---- R6: a login, and the company's original chat, stay with their person -------------------------
+
+  it("R6: a login moves to another person only with its person's yes; this Mac's login and the company chat stay with the admin who first used them", async () => {
+    const { getLogin, loginOwner, MAC_LOGIN_ID } = await import("../tethr/assistant/logins.ts");
+    // Mark, an admin, can't take Alec's login, nor clear it and then name himself.
+    const spare = (await addLogin(companyId, { label: "Alec 2", memberId: alec.id })).login.id;
+    const taken = await api("mark").patch(url(`/logins/${spare}`)).send({ memberId: mark.id });
+    expect(taken.status).toBe(403);
+    expect(taken.body.error).toBe("This login is Alec Rivera's: only they can hand it to someone else. An admin can clear it.");
+    await api("mark").patch(url(`/logins/${spare}`)).send({ memberId: null }).expect(200);
+    expect((await api("mark").patch(url(`/logins/${spare}`)).send({ memberId: mark.id })).status).toBe(403);
+    expect(getLogin(companyId, spare)!.memberId).toBeNull();
+    // A login nobody was ever named on is an admin's to name, once.
+    const team = (await addLogin(companyId, { label: "Team", memberId: null })).login.id;
+    await api("mark").patch(url(`/logins/${team}`)).send({ memberId: bea.id }).expect(200);
+    expect((await api("mark").patch(url(`/logins/${team}`)).send({ memberId: mark.id })).status).toBe(403);
+    // A login's own person, as an admin, may hand it on (this Mac's login is Mark's).
+    await api("mark").patch(url("/logins/mac")).send({ label: "Office Mac" }).expect(200);
+
+    // Mark used the company's original chat first; then he is made a member and Noor is the first admin.
+    expect((await api("mark").get(url("/chats")).expect(200)).body.mainThreadId).toBe(companyId);
+    const [noor] = await db.insert(tethrMembers).values({ companyId, name: "Noor Haddad", email: "noor@example.test", position: "cto", title: "CTO", role: "admin", userId: "u-noor" }).returning();
+    await db.update(tethrMembers).set({ role: "member" }).where(eq(tethrMembers.id, mark.id));
+    try {
+      const noorApi = request(await appFor(session("u-noor", "owner")));
+      // Neither his conversations nor this Mac's login (with its connectors) move to Noor.
+      expect((await noorApi.get(url("/chats")).expect(200)).body.mainThreadId).not.toBe(companyId);
+      expect((await noorApi.get(url(`/chats/${companyId}/runs`))).status).not.toBe(200);
+      expect((await api("mark").get(url("/chats")).expect(200)).body.mainThreadId).toBe(companyId);
+      expect(loginOwner(getLogin(companyId, MAC_LOGIN_ID)!, noor!.id)).toBe(mark.id);
+      expect((await noorApi.patch(url("/logins/mac")).send({ memberId: noor!.id })).status).toBe(403);
+    } finally {
+      await db.update(tethrMembers).set({ role: "admin" }).where(eq(tethrMembers.id, mark.id));
+      await db.update(tethrMembers).set({ status: "removed" }).where(eq(tethrMembers.id, noor!.id));
+    }
+  });
+
   // ---- R3: a loan is to an agent for a person ------------------------------------------------
 
   /** A follow-up tethr started in an agent's chat, on a login: may it use that login's Gmail? */

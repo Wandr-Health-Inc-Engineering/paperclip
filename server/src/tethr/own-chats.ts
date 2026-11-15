@@ -7,6 +7,7 @@ import { stableThreadId } from "./ids.js";
 import { personTurnSql } from "./person-turns.js";
 import type { Who } from "./rights.js";
 import { teamService } from "./team.js";
+import { pinMacOwner } from "./assistant/logins.js";
 
 // Whose chat is it (phase 33). Every chat belongs to someone:
 // - each person has their own ongoing chat with tethr. The first admin keeps the
@@ -41,8 +42,14 @@ export interface ChatAccess {
 
 export interface ChatWorld {
   companyId: string;
-  /** Who holds the company's original chat and every chat from before chats had owners. */
+  /** The first admin now: an admin with no row on the team stands in for them. */
   firstAdminId: string | null;
+  /**
+   * Who holds the company's original chat and every chat from before chats had owners:
+   * the first admin when it was first used, kept when the admins change (security re-review
+   * R6). Left out, the first admin now.
+   */
+  originalOwnerId?: string | null;
   /** Each person's own main chat: thread id → their tethr_members id. */
   mains: Map<string, string>;
   side: Map<string, { ownerMemberId: string | null; shared: boolean }>;
@@ -80,9 +87,12 @@ function seatOf(world: ChatWorld, who: Who): Seat {
   };
 }
 
+/** Who holds the company's original chat (and the chats from before owners). */
+const originalOf = (world: Pick<ChatWorld, "firstAdminId" | "originalOwnerId">): string | null => (world.originalOwnerId !== undefined ? world.originalOwnerId : world.firstAdminId);
+
 /** The thread id of a person's own main chat. */
-export function mainThreadOf(world: Pick<ChatWorld, "companyId" | "firstAdminId">, memberId: string | null): string {
-  if (!memberId || memberId === world.firstAdminId) return chats.mainThreadId(world.companyId);
+export function mainThreadOf(world: Pick<ChatWorld, "companyId" | "firstAdminId" | "originalOwnerId">, memberId: string | null): string {
+  if (!memberId || memberId === originalOf(world)) return chats.mainThreadId(world.companyId);
   return stableThreadId(`member:${memberId}`, world.companyId);
 }
 
@@ -110,15 +120,16 @@ export function chatAccess(world: ChatWorld, who: Who, threadId: string): ChatAc
   if (world.system.has(threadId)) {
     return { kind: "system", ownerMemberId: null, shared: false, agentTag: null, read: seat.admin, write: seat.admin, manage: seat.admin };
   }
-  if (threadId === chats.mainThreadId(world.companyId)) return ownersChat("main", world.firstAdminId, seat);
+  const original = originalOf(world);
+  if (threadId === chats.mainThreadId(world.companyId)) return ownersChat("main", original, seat);
   const mainOf = world.mains.get(threadId);
   if (mainOf) return ownersChat("main", mainOf, seat);
   const side = world.side.get(threadId);
-  if (side) return ownersChat("side", side.ownerMemberId ?? world.firstAdminId, seat, side.shared);
-  if (world.removed.has(threadId)) return ownersChat("removed", world.removed.get(threadId) ?? world.firstAdminId, seat);
+  if (side) return ownersChat("side", side.ownerMemberId ?? original, seat, side.shared);
+  if (world.removed.has(threadId)) return ownersChat("removed", world.removed.get(threadId) ?? original, seat);
   // A thread tethr has no record of (a one-off request from before the chat list):
-  // whoever's message started it, else the first admin's.
-  return ownersChat("unlisted", world.starters?.get(threadId) ?? world.firstAdminId, seat);
+  // whoever's message started it, else the original chat's holder.
+  return ownersChat("unlisted", world.starters?.get(threadId) ?? original, seat);
 }
 
 /**
@@ -187,13 +198,32 @@ export function ownChatsService(db: Db) {
     return { ...w, starters: await startersOf(companyId, w, threadIds) };
   }
 
+  /**
+   * The company's original chat and this Mac's login belong to whoever was first admin
+   * when they were first looked at (security re-review R6). Pinned then, so demoting that
+   * admin later moves neither their conversations nor their connectors to the next admin.
+   */
+  async function originalHolder(companyId: string, firstAdminId: string | null): Promise<string | null> {
+    const pinned = chats.recordedMains(companyId)[chats.mainThreadId(companyId)];
+    if (pinned || !firstAdminId) return pinned ?? null;
+    await chats.recordMainChat(companyId, chats.mainThreadId(companyId), firstAdminId);
+    await pinMacOwner(companyId, firstAdminId);
+    return firstAdminId;
+  }
+
+  /** The first admin now, and who holds the company's original chat. */
+  async function baseOf(companyId: string, active: Array<{ id: string; role: string }>) {
+    const firstAdminId = active.find((m) => m.role === "admin")?.id ?? null;
+    return { companyId, firstAdminId, originalOwnerId: (await originalHolder(companyId, firstAdminId)) ?? firstAdminId };
+  }
+
   async function world(companyId: string): Promise<ChatWorld & { names: Map<string, string> }> {
     const [members, roster] = await Promise.all([people(companyId), team.list(companyId)]);
     const active = members.filter((m) => m.status === "active");
-    const base = { companyId, firstAdminId: active.find((m) => m.role === "admin")?.id ?? null };
+    const base = await baseOf(companyId, active);
     // A main chat that was used keeps its owner on record, so it stays theirs whatever happens to the team list.
     const mains = new Map<string, string>(Object.entries(chats.recordedMains(companyId)));
-    for (const m of active) if (m.id !== base.firstAdminId) mains.set(mainThreadOf(base, m.id), m.id);
+    for (const m of active) if (m.id !== base.originalOwnerId) mains.set(mainThreadOf(base, m.id), m.id);
     const removedChats = new Map<string, string | null>();
     for (const chat of chats.listRemovedChats(companyId)) removedChats.set(chat.threadId, chat.ownerMemberId);
     return {
@@ -256,7 +286,7 @@ export function ownChatsService(db: Db) {
     async mainThreadOfMember(companyId: string, memberId: string | null | undefined): Promise<string> {
       const members = await people(companyId);
       const active = members.filter((m) => m.status === "active");
-      const base = { companyId, firstAdminId: active.find((m) => m.role === "admin")?.id ?? null };
+      const base = await baseOf(companyId, active);
       const person = memberId ? active.find((m) => m.id === memberId) : null;
       if (!person) return chats.mainThreadId(companyId);
       const threadId = mainThreadOf(base, person.id);
@@ -267,7 +297,8 @@ export function ownChatsService(db: Db) {
     /** Whose own main chat this thread is, by name ("the main chat" for the first admin's), or null. */
     async mainChatOwner(companyId: string, threadId: string): Promise<{ memberId: string | null; name: string | null } | null> {
       const w = await world(companyId);
-      if (threadId === chats.mainThreadId(companyId)) return { memberId: w.firstAdminId, name: w.firstAdminId ? (w.names.get(w.firstAdminId) ?? null) : null };
+      const original = originalOf(w);
+      if (threadId === chats.mainThreadId(companyId)) return { memberId: original, name: original ? (w.names.get(original) ?? null) : null };
       const memberId = w.mains.get(threadId);
       return memberId ? { memberId, name: w.names.get(memberId) ?? null } : null;
     },
@@ -322,7 +353,7 @@ export function ownChatsService(db: Db) {
         .filter((c) => chatAccess(w, who, c.threadId).read)
         .map((c) => {
           const system = w.system.has(c.threadId);
-          const ownerId = system ? null : (c.ownerMemberId ?? w.firstAdminId);
+          const ownerId = system ? null : (c.ownerMemberId ?? originalOf(w));
           return {
             threadId: c.threadId,
             title: c.title,

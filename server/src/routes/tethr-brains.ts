@@ -13,6 +13,7 @@ import {
   getLogin,
   KEY_BRAIN,
   LoginInputError,
+  loginOwner,
   mayManageLogin,
   removeLogin,
   sanitizeBrainSettings,
@@ -154,6 +155,15 @@ export function tethrBrainRoutes(db: Db): Router {
       const named = body.memberId === null ? null : await memberById(db, companyId, String(body.memberId));
       if (body.memberId !== null && !named) {
         res.status(400).json({ error: "That person isn't on the team." });
+        return;
+      }
+      // Security re-review R6: an admin names a login's person once, while it has never been
+      // anyone's; after that it moves to another person only with its own person's yes. An
+      // admin may still clear it (it is then nobody's, and stays so).
+      const ownerId = loginOwner(login, (await firstAdmin(db, companyId))?.id ?? null);
+      if (named && named.id !== ownerId && (ownerId || login.namedAt) && ownerId !== caller.memberId) {
+        const owner = await memberById(db, companyId, ownerId);
+        refuse(res, owner ? `This login is ${owner.name}'s: only they can hand it to someone else. An admin can clear it.` : "This login was someone's: it can't be handed to another person. That person can link their own login again.");
         return;
       }
       patch.memberId = named?.id ?? null;
