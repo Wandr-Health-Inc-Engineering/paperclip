@@ -15,6 +15,7 @@ import { forbidden } from "../errors.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { gatingService } from "../tethr/gating.ts";
 import { escapeSlackText, routeInboundKickoff, safeSlackText, slackDecisionIntent, toSlackMrkdwn } from "../tethr/slack.ts";
+import { slackCardCode } from "../tethr/slack-codes.ts";
 import { setSlackChatPosterForTests } from "../tethr/slack-chat.ts";
 import { TURN_CUT_OFF_ERROR, TURN_RESENT_ERROR } from "../tethr/assistant/restart.ts";
 import { clearHolds, recordHold } from "../tethr/assistant/limits.ts";
@@ -693,7 +694,7 @@ describePg("health on a real database", () => {
       resetAssistantRunnerForTests();
     });
 
-    it("\"ok\" doesn't approve a waiting card; it is a message. \"reject\" still decides it", async () => {
+    it("\"ok\" doesn't approve a waiting card; it is a message. \"reject\" with its code still decides it", async () => {
       const [asked] = await db.insert(tethrRouteRuns).values({ companyId, requestText: "send the list", invocationSource: "chat", threadId: companyId, status: "done" }).returning();
       const [tethr] = await db.select().from(tethrAgentProfiles).where(eq(tethrAgentProfiles.companyId, companyId));
       const card = await gatingService(db).createOutput({
@@ -718,7 +719,10 @@ describePg("health on a real database", () => {
       }
       expect(slackPosts.some((p) => p.text.startsWith("Approved"))).toBe(false);
 
+      // A bare "reject" asks which card (security audit 2026-11-13, A5); with its code it decides it.
       expect(await routeInboundKickoff(db, { requestText: "reject", channel: "D0ADMIN", threadTs: "1.2", isDM: true, userId: "UADMIN001" })).toBeNull();
+      expect(await statusOf(card.id)).toBe("gated");
+      expect(await routeInboundKickoff(db, { requestText: `reject ${slackCardCode(card.id)}`, channel: "D0ADMIN", threadTs: "1.3", isDM: true, userId: "UADMIN001" })).toBeNull();
       expect(await statusOf(card.id)).toBe("rejected");
       expect(slackPosts.at(-1)!.text).toBe("Rejected: Send the partner list. Nothing was done.");
     });
