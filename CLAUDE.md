@@ -3639,12 +3639,15 @@ At a gate: print the exact commands / dashboard steps, add them to
 | 10 | Scale review vs $1M-no-hiring | excluded (needs steady-state data) |
 | 11 | Clean slate: one coordinator (@tethr) | **built + tested** (`seed/tethr-core.ts`, router resolution, Slack thread answers, 8 tests); old org archived not deleted; Slack app rename = manual **A2** |
 
-**Since that table (2026-11-12):** the "tethr for a team" plan, `tasks/enhancement-2026-11-12.md`, is
-built on the local `team-build` branch: phases **29.1** (model, effort, cost meter), **30** (one truth),
-**30b** (the live team map), **31** (identity and roles), **32** (the company key, personal logins,
-limits) and **34** (stores, backups, restart-safe work; health, alerts and the host) are built, and
-**33** (each person's own chat, notifications with a recipient, connections with an owner) is in
-progress. Each has its own section above. Nothing is pushed.
+**Since that table (2026-11-12 to 15):** the "tethr for a team" plan, `tasks/enhancement-2026-11-12.md`,
+is built and merged into `mark-sandbox`: phases **29.1** (model, effort, cost meter), **30** (one
+truth), **30b** (the live team map), **31** (identity and roles), **32** (the company key, personal
+logins, limits), **33** (each person's own chat, notifications with a recipient, connections with an
+owner) and **34** (stores, backups, restart-safe work; health, alerts and the host). Each has its own
+section above. Five security reviews and a finishing-quality review followed, every High and Medium
+finding fixed: `tasks/security-audit-2026-11-13.md`, `tasks/quality-audit-2026-11-13.md`. Nothing was
+run against the real Claude, Slack, Stripe or Google; the manual steps C6g to C6o are the first real
+checks. Nothing is pushed.
 
 Full run instructions: `docs/tethr-buildout/RUN-ALL-PROMPT.md`. Remaining human actions
 (the deliverable Mark cares about most): `docs/tethr-buildout/MANUAL-STEPS.md`.
