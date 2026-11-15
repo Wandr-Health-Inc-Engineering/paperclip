@@ -93,11 +93,11 @@ export function mayRetry(me: TethrMe | null | undefined, meta: Pick<TethrRunMeta
   return !meta?.from || meta.from.memberId === me.member?.id;
 }
 
-/** The line above an answer that ran on another brain: "Switched to Team: Personal is out until 3:45 pm." */
+/** The line above an answer that ran on another login or the key: "Switched to Team: Personal is out of usage until 3:45 pm." */
 export function switchedLine(meta: Pick<TethrRunMeta, "brain" | "switchedFrom">, now: Date = new Date()): string | null {
   if (!meta.switchedFrom) return null;
-  const to = meta.brain?.label ?? "this Mac's login";
-  return `Switched to ${to}: ${meta.switchedFrom.label} is out until ${untilWords(meta.switchedFrom.until, now)}.`;
+  const to = meta.brain?.label ?? "this computer's login";
+  return `Switched to ${to}: ${meta.switchedFrom.label} is out of usage until ${untilWords(meta.switchedFrom.until, now)}.`;
 }
 
 /** The sign-in card's first line. */
@@ -164,12 +164,12 @@ export function loginTone(login: Pick<TethrLoginView, "status" | "holds">, now: 
   return login.holds.some((h) => stillOut(h.until, now)) ? "warn" : "ok";
 }
 
-/** "Out until 3:45 pm (session limit)", or "Out of Opus until Mon 12:00 am" when one model ran out. */
+/** "Out of usage until 3:45 pm (session limit)", or "Out of Opus until Mon 12:00 am" when one model ran out. */
 export function holdLine(hold: TethrLimitHold, now: Date = new Date()): string {
   const back = untilWords(hold.until, now);
   if (hold.kind === "model") return `Out of ${tethrModelLabel(hold.model ?? "one model")} until ${back}`;
   const what = hold.kind === "weekly" ? "weekly limit" : hold.kind === "key_budget" ? "spending limit" : "session limit";
-  return `Out until ${back} (${what})`;
+  return `Out of usage until ${back} (${what})`;
 }
 
 const dollars = (usd: number) => (usd >= 100 || Number.isInteger(usd) ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`);

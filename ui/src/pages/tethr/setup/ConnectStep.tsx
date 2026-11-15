@@ -31,7 +31,7 @@ export function ConnectStep({ companyId, data, onDone, goTo }: StepProps & { goT
   return (
     <div className="space-y-3">
       <p className="text-[12.5px] text-muted-foreground">
-        tethr measures the goals with these. Connectors come from your Claude account; keys are saved to this computer's tethr settings. Fix opens
+        tethr measures the goals with these. Connectors come with your Claude login; keys are saved to this computer's tethr settings. Fix opens
         each one right here. Anything outward still asks you first.
       </p>
       <div className="tethr-inset divide-y divide-[var(--tethr-rim)]">

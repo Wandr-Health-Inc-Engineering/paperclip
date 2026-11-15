@@ -139,7 +139,7 @@ export function SignInCard({ signIn, ...card }: CardProps & { signIn: TethrRunSi
             </button>
           ) : null}
           <Link to="/tethr-settings" className={GLASS}>
-            Accounts and usage
+            Logins and usage
           </Link>
         </div>
       ) : null}

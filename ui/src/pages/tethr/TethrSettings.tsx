@@ -169,7 +169,7 @@ export function TethrSettings() {
       <section className="space-y-2">
         <div className="flex items-baseline justify-between gap-3 px-1">
           <MonoTag>connectors</MonoTag>
-          <span className="text-[11.5px] tethr-text-3">From your Claude account on this Mac</span>
+          <span className="text-[11.5px] tethr-text-3">From a Claude login, or the company's own</span>
         </div>
         <p className="px-1 text-[12px] leading-snug tethr-text-3">
           These are tethr's own settings, for your chats with it. Each agent has its own in its chat (tap its avatar, then Settings); a lead's cover its team. Off here turns a connector off for everyone.
@@ -211,7 +211,7 @@ export function TethrSettings() {
               onSave={(list) => update.mutate({ internalAddresses: list })}
             />
           </SettingRow>
-          <SettingRow title="Shell commands on this Mac" help="Off by default. Ask lets Tethr run a command after you approve it.">
+          <SettingRow title="Shell commands on this computer" help="Off by default. Ask lets Tethr run a command after you approve it.">
             <PillChoice
               value={integrations.shell}
               options={[

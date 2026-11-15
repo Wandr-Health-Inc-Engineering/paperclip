@@ -23,7 +23,7 @@ const { AccountsCard } = await import("./AccountsCard");
 const soon = () => new Date(Date.now() + 3_600_000).toISOString();
 const login = (over: Partial<TethrLoginView> = {}): TethrLoginView => ({
   id: "mac",
-  label: "This Mac's login",
+  label: "This computer's login",
   mac: true,
   status: { checkedAt: "", signedIn: true, email: "mark@example.test", organization: "Example Co", plan: "max", error: null },
   owner: { memberId: "mark", name: "Mark Karam" },
@@ -55,7 +55,7 @@ const usage = (over: Partial<TethrUsageView> = {}): TethrUsageView => ({
   ...over,
 });
 
-describe("accounts and usage", () => {
+describe("logins and usage", () => {
   let root: Root | null = null;
   let host: HTMLDivElement;
   let client: QueryClient;
@@ -90,8 +90,8 @@ describe("accounts and usage", () => {
   it("shows an admin each login with its sign-in, what runs on it and two meters", async () => {
     view = usage();
     const text = await render();
-    expect(text).toContain("accounts and usage");
-    expect(text).toContain("This Mac's login");
+    expect(text).toContain("logins and usage");
+    expect(text).toContain("This computer's login");
     expect(text).toContain("mark@example.test · Example Co · Max plan");
     expect(text).toContain("Runs Mark's chats, Agents.");
     // The session and the week; a model's own week isn't one of the two.
@@ -105,7 +105,7 @@ describe("accounts and usage", () => {
     // Nothing set up yet: it says where everything runs, and how to change that.
     expect(text).toContain("Everything runs on this computer's Claude login for now, everyone's chats included.");
     expect(text).toContain("Not set. Add TETHR_COMPANY_API_KEY on the Environment page");
-    // This Mac's login can be checked, never forgotten.
+    // This computer's login can be checked, never forgotten.
     expect(button("Check")).toBeDefined();
     expect(button("Forget")).toBeUndefined();
   });
@@ -132,7 +132,7 @@ describe("accounts and usage", () => {
     expect(addLogin).toHaveBeenCalledWith("c1", { label: "Alec", memberId: "alec" });
     expect(host.textContent).toContain('CLAUDE_CONFIG_DIR="/x/logins/claude-n1" claude auth login');
     expect(button("Copy")).toBeDefined();
-    // The new login's own Check (this Mac's login has one too, above it).
+    // The new login's own Check (this computer's login has one too, above it).
     const checks = [...host.querySelectorAll("button")].filter((b) => b.textContent === "Check");
     await act(async () => checks[checks.length - 1]!.click());
     await settle();
@@ -146,7 +146,7 @@ describe("accounts and usage", () => {
       key: { set: true, spentUsd: 255, limitUsd: 300, resetsAt: soon(), forChats: true, personCapUsd: 50, mineUsd: 12.5 },
     });
     const text = await render();
-    expect(text).toMatch(/Out until .+ \(session limit\)/);
+    expect(text).toMatch(/Out of usage until .+ \(session limit\)/);
     // A signed-out login shows the command that signs it in.
     expect(text).toContain("Not signed in");
     expect(text).toContain('CLAUDE_CONFIG_DIR="/x/logins/claude-a1" claude auth login');
@@ -226,7 +226,7 @@ describe("accounts and usage", () => {
     readUsage.mockRejectedValue(new Error("Request failed: 502"));
     await act(async () => client.invalidateQueries());
     await settle();
-    expect(host.textContent).toContain("This Mac's login");
+    expect(host.textContent).toContain("This computer's login");
     expect(host.textContent).toContain("Couldn't refresh just now. This is what was read just now.");
     act(() => root?.unmount());
     host.remove();

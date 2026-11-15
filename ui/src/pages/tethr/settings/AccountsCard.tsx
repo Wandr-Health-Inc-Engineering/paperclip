@@ -8,8 +8,8 @@ import { bucketAmount, bucketDetail } from "@/lib/tethr-model-choice";
 import { cn } from "@/lib/utils";
 import { Segmented } from "../setup/controls";
 
-// Integrations → Accounts and usage (phase 32): the Claude logins tethr can
-// think on (this Mac's, and each person's own in its own folder), how much of
+// Integrations → Logins and usage (phase 32): the Claude logins tethr can
+// think on (this computer's, and each person's own in its own folder), how much of
 // each one's session and week is used, the company's own API key with this
 // month against its limit, and what happens when one runs out.
 //
@@ -66,7 +66,7 @@ export function AccountsCard({ companyId }: { companyId: string }) {
   return (
     <section className="space-y-2">
       <div className="px-1">
-        <MonoTag>{data.admin ? "accounts and usage" : "your claude login"}</MonoTag>
+        <MonoTag>{data.admin ? "logins and usage" : "your claude login"}</MonoTag>
       </div>
       <p className="px-1 text-[12px] leading-snug tethr-text-3">{intro(data)}</p>
       {isError ? <p className="px-1 text-[12px] text-[var(--tethr-bad)]">Couldn't refresh just now. This is what was read {formatRelative(new Date(dataUpdatedAt))}.</p> : null}
@@ -86,7 +86,7 @@ export function AccountsCard({ companyId }: { companyId: string }) {
             <div className="min-w-0 flex-1">
               <p className="text-[13.5px]">When one runs out</p>
               <p className="mt-0.5 text-[12px] leading-snug text-muted-foreground">
-                Ask me shows a card with what ran out and a button to switch. Switch to the next runs the message again by itself on the next login or the key that person may use.
+                Ask me shows a card with what ran out and a button to switch. Switch to the next sends the message again by itself on the next login or the company key that person may use.
               </p>
             </div>
             <Segmented
@@ -126,7 +126,7 @@ function intro(data: TethrUsageView): string {
   const alone = data.logins.length === 1 && !data.key.set;
   return alone
     ? "Everything runs on this computer's Claude login for now, everyone's chats included. Add a login for each person, or a company key for the company's own work, and each kind of work can run where you put it (\"Where tethr thinks\", below)."
-    : "What tethr thinks on: each person's own Claude login for their chats, and the company's own key for the work you move onto it (\"Where tethr thinks\", below).";
+    : "What tethr thinks on: each person's own Claude login for their chats, and the company key for the work you move onto it (\"Where tethr thinks\", below).";
 }
 
 /** Where a dismissed notice sends the keyboard: the first control after it (the next login, Add a login). */
@@ -364,7 +364,7 @@ function KeyRow({ usage, admin, onSave }: { usage: TethrKeyUsage; admin: boolean
           {usage.set
             ? "The company's own Anthropic API key. Turns on it are billed for real and count against tethr's budgets."
             : admin
-              ? "Not set. Add TETHR_COMPANY_API_KEY on the Environment page to run the company's work on the company's own key."
+              ? "Not set. Add TETHR_COMPANY_API_KEY on the Environment page to run the company's work on the company key."
               : "Not set."}
         </p>
       </div>

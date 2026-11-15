@@ -29,7 +29,7 @@ const ROW_NOTES: Partial<Record<TethrModelJob, string>> = {
 export interface RunsOn {
   rows: TethrRunsOnRow[];
   brains: Array<{ brain: TethrBrain; label: string }>;
-  /** null puts the kind of work back on this Mac's login. */
+  /** null puts the kind of work back on this computer's login. */
   onChange: (job: TethrCompanyJob, brain: TethrBrain | null) => void;
 }
 
@@ -103,7 +103,7 @@ function JobRow({
   );
 }
 
-/** Which brain a kind of work runs on: this Mac's login, an added login, or the company key. */
+/** What a kind of work runs on: this computer's login, an added login, or the company key. */
 function RunsOnPicker({ where, brains, onPick }: { where: TethrRunsOnRow; brains: RunsOn["brains"]; onPick: (brain: TethrBrain | null) => void }) {
   const onKey = where.brain.kind === "company_key";
   return (
@@ -123,7 +123,7 @@ function RunsOnPicker({ where, brains, onPick }: { where: TethrRunsOnRow; brains
         </p>
       ))}
       {where.job === "scheduled" ? (
-        <p className="text-[11.5px] leading-snug tethr-text-3">Check-ins and the daily review run in the main chat. On another brain than that chat's, each one starts its conversation fresh, with a recap.</p>
+        <p className="text-[11.5px] leading-snug tethr-text-3">Check-ins and the daily review run in the main chat. When they run on another login or key than that chat, each one starts its conversation fresh, with a recap.</p>
       ) : null}
     </div>
   );

@@ -155,7 +155,7 @@ describe("the limit and sign-in cards", () => {
 
   it("writes the switched line above an answer, and nothing when it didn't switch", async () => {
     const text = await render(<SwitchedLine meta={{ brain: { kind: "company_key", label: "Team" }, switchedFrom: { label: "Personal", until: soon() } }} />);
-    expect(text).toMatch(/^Switched to Team: Personal is out until .+\.$/);
+    expect(text).toMatch(/^Switched to Team: Personal is out of usage until .+\.$/);
     act(() => root?.unmount());
     host.remove();
     expect(await render(<SwitchedLine meta={{}} />)).toBe("");

@@ -45,7 +45,7 @@ export const STEP_GUIDE: Record<StepKey, StepGuide> = {
       "Uses the Slack bot to post heads-ups to #tethr and to send you ideas and approvals.",
     ],
     need: [
-      "Stripe, PostHog and Gmail connected in your Claude account: claude.ai, Settings, Connectors",
+      "Stripe, PostHog and Gmail connected at claude.ai (Settings, Connectors), so they come with your Claude login",
       "Any keys you want to add (Slack bot, Google Ads, Jev). Fix on a row opens it right here, with what to paste and where to find it.",
     ],
     tip: "A green row means tethr may use it. Grey rows are optional. The goals interview is the real test: it tells you if a connection doesn't answer.",

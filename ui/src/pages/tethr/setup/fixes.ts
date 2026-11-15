@@ -23,7 +23,7 @@ export type CheckFix =
   | { kind: "info"; how: string };
 
 const CONNECTOR_HOW =
-  "Connect it in your Claude account first: claude.ai, Settings, Connectors. Then pick what tethr may do with it here. tethr can't see your Claude account from this page; the goals interview tells you if it doesn't answer.";
+  "Connect it at claude.ai first: Settings, Connectors. It comes with your Claude login. Then pick what tethr may do with it here. tethr can't see what's connected there from this page; the goals interview tells you if it doesn't answer.";
 
 const SLACK_BOT_TOKEN: EnvField = { key: "SLACK_BOT_TOKEN", label: "Bot token", placeholder: "xoxb-…", secret: true };
 const SLACK_APP_TOKEN: EnvField = { key: "SLACK_APP_TOKEN", label: "App-level token", placeholder: "xapp-…", secret: true };
@@ -31,7 +31,7 @@ const SLACK_APP_TOKEN: EnvField = { key: "SLACK_APP_TOKEN", label: "App-level to
 export const CHECK_FIX: Record<string, CheckFix> = {
   claude: {
     kind: "claude",
-    how: "tethr thinks with Claude Code, signed in on the computer tethr runs on. Run this in a terminal there, pick your account in the browser, then press Check. tethr never sees your password. More logins and the company's own key are under Integrations, Accounts and usage.",
+    how: "tethr thinks with Claude Code, signed in on the computer tethr runs on. Run this in a terminal there, pick your account in the browser, then press Check. tethr never sees your password. More logins and the company key are under Integrations, Logins and usage.",
     command: "claude auth login",
   },
   stripe: { kind: "connector", connector: "Stripe", how: CONNECTOR_HOW },

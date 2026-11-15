@@ -121,9 +121,9 @@ describe("the limit card's words", () => {
   });
 
   it("writes the line above an answer that ran on another brain", () => {
-    expect(switchedLine({ brain: { kind: "company_key", label: "Team" }, switchedFrom: { label: "Personal", until: today(15, 45) } }, NOW)).toBe("Switched to Team: Personal is out until 3:45 pm.");
-    // Back on this Mac's login, which a run doesn't name.
-    expect(switchedLine({ switchedFrom: { label: "Alec", until: monday } }, NOW)).toBe("Switched to this Mac's login: Alec is out until Mon 12:00 am.");
+    expect(switchedLine({ brain: { kind: "company_key", label: "Team" }, switchedFrom: { label: "Personal", until: today(15, 45) } }, NOW)).toBe("Switched to Team: Personal is out of usage until 3:45 pm.");
+    // Back on this computer's login, which a run doesn't name.
+    expect(switchedLine({ switchedFrom: { label: "Alec", until: monday } }, NOW)).toBe("Switched to this computer's login: Alec is out of usage until Mon 12:00 am.");
     expect(switchedLine({ brain: { kind: "company_key", label: "Team" } }, NOW)).toBeNull();
   });
 
@@ -185,8 +185,8 @@ describe("meters and accounts", () => {
     // A hold whose time has come no longer counts.
     expect(loginTone({ status, holds: [{ kind: "session", model: null, until: today(9, 0) }] }, NOW)).toBe("ok");
     expect(loginTone({ status: { ...status, signedIn: false }, holds: [] }, NOW)).toBe("bad");
-    expect(holdLine({ kind: "session", model: null, until: today(15, 45) }, NOW)).toBe("Out until 3:45 pm (session limit)");
-    expect(holdLine({ kind: "weekly", model: null, until: monday }, NOW)).toBe("Out until Mon 12:00 am (weekly limit)");
+    expect(holdLine({ kind: "session", model: null, until: today(15, 45) }, NOW)).toBe("Out of usage until 3:45 pm (session limit)");
+    expect(holdLine({ kind: "weekly", model: null, until: monday }, NOW)).toBe("Out of usage until Mon 12:00 am (weekly limit)");
     expect(holdLine({ kind: "model", model: "opus", until: monday }, NOW)).toBe("Out of Opus until Mon 12:00 am");
   });
 
