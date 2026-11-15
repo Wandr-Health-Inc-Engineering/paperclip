@@ -599,8 +599,11 @@ describePg("security fixes on real turns", () => {
       expect(timedOut.row.status).toBe("failed");
       expect(onKey(timedOut.ctx!)).toBe(true);
       expect(timedOut.meta!.billedUsd).toBeGreaterThan(0);
-      const costs = await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.billingType, "api")));
-      expect(costs.find((c) => c.inputTokens === 40_000 && c.outputTokens === 3_000)?.costCents).toBeGreaterThan(0);
+      // The runner records the cost just after it marks the run: wait for it.
+      const keyCost = async () =>
+        (await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.billingType, "api")))).find((c) => c.inputTokens === 40_000 && c.outputTokens === 3_000);
+      for (let i = 0; i < 100 && !(await keyCost()); i++) await new Promise((r) => setTimeout(r, 20));
+      expect((await keyCost())?.costCents).toBeGreaterThan(0);
     });
 
     it("never marks a turn started after boot as cut off", async () => {
