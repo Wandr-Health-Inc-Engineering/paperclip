@@ -851,6 +851,8 @@ export interface TethrIntegrations {
   defaultMode: TethrConnectorMode;
   internalAddresses: string[];
   shell: "off" | "ask";
+  /** Health alerts also post in tethr's Slack channel (an admin's switch on the Health card; off by default). */
+  alertsToSlack: boolean;
   assistant: { engine: "session" | "routing"; model: string; effort: TethrEffort; jobs: Partial<Record<TethrModelJob, TethrJobChoice>> };
   team: TethrTeamSettings;
   workspace: { dir: string; inDrive: boolean };
@@ -865,6 +867,7 @@ export interface TethrIntegrationsPatch {
   connectors?: Record<string, { mode?: TethrConnectorMode; scope?: string; autonomy?: TethrConnectorAutonomy }>;
   internalAddresses?: string[];
   shell?: "off" | "ask";
+  alertsToSlack?: boolean;
   /** `jobs`: one row per kind of work named; null puts a row back on "same as chat". */
   assistant?: { engine?: "session" | "routing"; model?: string; effort?: TethrEffort; jobs?: Partial<Record<TethrModelJob, TethrJobChoice | null>> };
   team?: Partial<Omit<TethrTeamSettings, "autonomy">> & {

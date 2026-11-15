@@ -612,4 +612,15 @@ describePg("security fixes on real turns", () => {
       await db.update(tethrRouteRuns).set({ status: "done" }).where(eq(tethrRouteRuns.id, after!.id));
     });
   });
+
+  describe("L2: Slack alerts are an admin's switch, off by default", () => {
+    it("reads off, and only an admin turns it on", async () => {
+      expect((await api("mark").get(url("/integrations")).expect(200)).body.alertsToSlack).toBe(false);
+      await api("alec").put(url("/integrations")).send({ alertsToSlack: true }).expect(403);
+      expect((await api("mark").get(url("/integrations")).expect(200)).body.alertsToSlack).toBe(false);
+      await api("mark").put(url("/integrations")).send({ alertsToSlack: true }).expect(200);
+      expect((await api("alec").get(url("/integrations")).expect(200)).body.alertsToSlack).toBe(true);
+      await api("mark").put(url("/integrations")).send({ alertsToSlack: false }).expect(200);
+    });
+  });
 });

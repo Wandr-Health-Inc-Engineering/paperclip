@@ -63,3 +63,10 @@ export function healthSummary(health: TethrHealth): string {
 export function checkedLine(health: TethrHealth, now: Date = new Date()): string {
   return `checked ${agoWords(health.checkedAt, now)}`;
 }
+
+/** The Health card's Slack switch: what it does, on or off. Alerts ring the bell for the admins either way. */
+export function slackAlertsLine(on: boolean): string {
+  return on
+    ? "On: alerts also post in tethr's Slack channel, at most once an hour each."
+    : "Off: alerts ring the bell for the admins only. Nothing is posted to Slack.";
+}

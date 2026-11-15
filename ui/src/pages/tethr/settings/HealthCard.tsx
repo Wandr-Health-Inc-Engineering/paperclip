@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { StatusDot } from "@/components/tethr/primitives";
-import { checkedLine, checksToShow, fetchHealth, healthQueryKey, healthSummary, type TethrHealthCheck } from "@/lib/tethr-health";
+import { checkedLine, checksToShow, fetchHealth, healthQueryKey, healthSummary, slackAlertsLine, type TethrHealthCheck } from "@/lib/tethr-health";
+import { Toggle } from "../setup/controls";
 
 // Health on the Integrations page (phase 34): tethr's own checks, the same ones
 // an outside pinger reads. Compact: with nothing wrong it is one line; a check
 // that warns or fails shows with its sentence; "Show all" lists every check.
-// Read-only, and the address it reads needs no sign-in, so everyone sees it.
+// Read-only, and the address it reads needs no sign-in, so everyone sees it. Its
+// one setting, whether alerts also post to Slack, is an admin's (off by default).
 
 const REFRESH_MS = 60_000;
 
@@ -22,7 +24,26 @@ function CheckRow({ check }: { check: TethrHealthCheck }) {
   );
 }
 
-export function HealthCard() {
+/** Whether health alerts also post in tethr's Slack channel: an admin switches it; anyone else reads it. */
+export interface SlackAlertsSetting {
+  on: boolean;
+  locked: boolean;
+  onChange: (on: boolean) => void;
+}
+
+function SlackAlertsRow({ setting }: { setting: SlackAlertsSetting }) {
+  return (
+    <div className="flex items-start gap-3 border-t border-[var(--tethr-rim)] pt-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-medium">Post alerts to Slack</p>
+        <p className="text-[12px] text-muted-foreground">{slackAlertsLine(setting.on)}</p>
+      </div>
+      {setting.locked ? null : <Toggle on={setting.on} onChange={setting.onChange} label="Post alerts to Slack" />}
+    </div>
+  );
+}
+
+export function HealthCard({ slackAlerts }: { slackAlerts?: SlackAlertsSetting }) {
   const [showAll, setShowAll] = useState(false);
   const { data: health, isError, isFetching, refetch } = useQuery({ queryKey: healthQueryKey, queryFn: fetchHealth, refetchInterval: REFRESH_MS, retry: false });
 
@@ -70,6 +91,7 @@ export function HealthCard() {
           </button>
         ) : null}
       </div>
+      {slackAlerts ? <SlackAlertsRow setting={slackAlerts} /> : null}
     </section>
   );
 }

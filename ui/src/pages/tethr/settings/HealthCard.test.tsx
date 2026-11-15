@@ -31,6 +31,7 @@ vi.mock("@/lib/tethr-health", async (importOriginal) => {
 });
 
 const { HealthCard } = await import("./HealthCard");
+type SlackAlerts = Parameters<typeof HealthCard>[0]["slackAlerts"];
 
 describe("the Health card", () => {
   let root: Root | null = null;
@@ -42,7 +43,7 @@ describe("the Health card", () => {
     vi.clearAllMocks();
   });
   const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
-  const render = async () => {
+  const render = async (slackAlerts?: SlackAlerts) => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -50,7 +51,7 @@ describe("the Health card", () => {
     act(() =>
       root!.render(
         <QueryClientProvider client={client}>
-          <HealthCard />
+          <HealthCard slackAlerts={slackAlerts} />
         </QueryClientProvider>,
       ),
     );
@@ -93,6 +94,21 @@ describe("the Health card", () => {
     await settle();
     expect(fetchHealth).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain("All 3 checks are fine.");
+  });
+
+  it("keeps alerts off Slack until an admin switches it on; anyone else only reads it", async () => {
+    const onChange = vi.fn();
+    await render({ on: false, locked: false, onChange });
+    expect(host.textContent).toContain("Off: alerts ring the bell for the admins only. Nothing is posted to Slack.");
+    const toggle = host.querySelector('[role="switch"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => (toggle as HTMLButtonElement).click());
+    expect(onChange).toHaveBeenCalledWith(true);
+    act(() => root?.unmount());
+    host.remove();
+    await render({ on: true, locked: true, onChange });
+    expect(host.textContent).toContain("On: alerts also post in tethr's Slack channel");
+    expect(host.querySelector('[role="switch"]')).toBeNull();
   });
 
   it("says so plainly when health can't be read at all", async () => {
