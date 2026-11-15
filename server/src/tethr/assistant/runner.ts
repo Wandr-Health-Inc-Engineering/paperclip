@@ -119,6 +119,9 @@ export interface SendInput {
   /** Phase 29.1: which kind of work a system turn is ("scheduled" for a rhythm run or a
    * check-in), for its model and effort. Left out, it follows from where the turn runs. */
   job?: TethrModelJob;
+  /** This turn's model alone (security re-review R9: a lighter model asked for by someone who
+   * may not change the chat's own). The chat's setting is left as it is. */
+  model?: string;
 }
 
 /** Phase 21: a one-off private turn (the watcher's idea check). The model gets
@@ -160,6 +163,8 @@ const slackTargets = new Map<string, SlackReplyTarget>();
 const queuedEdits = new Map<string, string>();
 /** The kind of work a caller named for a waiting turn (memory only, by run id). */
 const turnJobs = new Map<string, TethrModelJob>();
+/** A model a caller named for one waiting turn only (memory only, by run id). */
+const turnModels = new Map<string, string>();
 
 /** How a turn uses its thread's Claude session. */
 interface TurnStyle {
@@ -273,6 +278,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       void rememberSlackTarget(db, input.companyId, row.id, input.slack);
     }
     if (input.job) turnJobs.set(row.id, input.job);
+    if (input.model) turnModels.set(row.id, input.model);
     if (!input.threadId) {
       await db.update(tethrRouteRuns).set({ threadId }).where(eq(tethrRouteRuns.id, row.id));
     }
@@ -499,6 +505,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       job = turnJob({ asked: turnJobs.get(runId), studyRoom: study?.room ?? null, privateTurn: privatePrompts.has(runId), agentThread: !!member });
       turnJobs.delete(runId);
       choice = choiceForTurn({ companyId, threadId, job, agent: member, lead: (member?.leadTag && roster.find((a) => a.tag === member.leadTag)) || null });
+      const once = turnModels.get(runId);
+      turnModels.delete(runId);
+      if (once) choice = { ...choice, model: once, why: { ...choice.why, model: { from: "chat" } } };
       const setup = getSetup(companyId);
       // The team section needs Tethr's tools (create_agent, assign_task…).
       const teamText =

@@ -431,6 +431,51 @@ describePg("people and connections stay apart", () => {
     expect(await recordImpliedLoans("three-person-company", [{ tag: "@x", connectors: ["Gmail"] }], 3)).toBe(0);
   });
 
+  // ---- R9: a chat's model is its owner's to change -----------------------------------------------
+
+  it("R9: a lighter model asked for by someone who doesn't own the chat runs that message once and leaves the chat's model alone", async () => {
+    const chats = await import("../tethr/chats.ts");
+    const { listLogins } = await import("../tethr/assistant/logins.ts");
+    if (!listLogins(companyId).some((l) => l.memberId === bea.id)) await addLogin(companyId, { label: "Bea", memberId: bea.id });
+    const side = (await api("mark").post(url("/chats")).send({ request: "Plan the launch" }).expect(200)).body;
+    await settle(side.routeRunId);
+    await api("mark").put(url(`/chats/${side.threadId}/share`)).send({ shared: true }).expect(200);
+    /** A message of theirs in that chat that stopped on one model's weekly limit. */
+    const stopped = async (person: typeof tethrMembers.$inferSelect) => {
+      const [run] = await db
+        .insert(tethrRouteRuns)
+        .values({
+          companyId,
+          requestText: "Draft the launch email.",
+          invocationSource: "chat",
+          threadId: side.threadId,
+          status: "failed",
+          hops: [],
+          requestedByMemberId: person.id,
+          runMeta: {
+            model: "opus",
+            effort: "auto",
+            job: "chat",
+            tokens: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
+            apiUsd: null,
+            limit: { kind: "model", model: "opus", brain: "Bea", until: new Date(Date.now() + 3_600_000).toISOString(), lighterModel: "sonnet" },
+          } as never,
+        })
+        .returning();
+      return run!.id;
+    };
+    const before = chats.getChoice(companyId, side.threadId) ?? null;
+    // Bea (it's Mark's chat) runs her message once on the lighter model: the chat's model stays as Mark set it.
+    const hers = (await api("bea").post(url(`/chat-turns/${await stopped(bea)}/retry`)).send({ lighterModel: true }).expect(202)).body;
+    const ran = await settle(hers.routeRunId);
+    expect(ran.runMeta).toMatchObject({ model: "sonnet" });
+    expect(chats.getChoice(companyId, side.threadId) ?? null).toEqual(before);
+    // Mark, whose chat it is, changes it for the chat.
+    const his = (await api("mark").post(url(`/chat-turns/${await stopped(mark)}/retry`)).send({ lighterModel: true }).expect(202)).body;
+    await settle(his.routeRunId);
+    expect(chats.getChoice(companyId, side.threadId)).toMatchObject({ model: "sonnet" });
+  });
+
   // ---- R3: a loan is to an agent for a person ------------------------------------------------
 
   /** A follow-up tethr started in an agent's chat, on a login: may it use that login's Gmail? */
