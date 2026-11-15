@@ -938,6 +938,64 @@ Findings A1-A8, C6, Q2, Q8 and SF.10 of the 2026-11-13 review. Tests: `tethr-sec
   to the connection's approved budget only when it differs from the cap the sheet showed (the agent's
   effective cap), and only for an admin; the sheet's mode buttons no longer send the cap back.
 
+## Security re-review fixes, 2026-11-15 (people and connections)
+
+Findings R1-R9 of the re-review of phase 33 and the 2026-11-13 fixes. They matter once a second person signs
+in; a single-user install behaves as before. Tests: `tethr-security-people.test.ts`.
+
+- **SP.1 A lent connection works for what its lender asked (R1).** tethr records who asked for each task it
+  hands an agent (`team.assign` → `connections/loans.ts recordTaskAsk`, with a print of the assignee, title and
+  brief) and the gate's agent branch (`owners.ts agentRefusal`) lends a person's connection to a task only
+  when its lender or the person the loan is for asked, and only while the task is still what they asked
+  (core's issue routes let any member make, edit or reassign a task: such a task gets nothing). The agent's
+  schedule (while its run carries the brief tethr set) and follow-ups tethr starts in its chat use it as
+  before. **An admin's ask does not count**: phase 33 never lets an admin use another person's connection in
+  their own turn, and an agent is not a way round that (an admin can still change the agent, which the feed
+  records). `assign_task` from someone who may not change the agent is a new `team_task` card that the
+  agent's person decides (`rights.ts AGENT_PERSON_CARD_KINDS`; never the asker, never auto-approved);
+  approving hands the task over as the approver's ask. The ask is recorded right after the wake is queued
+  (fail closed: until it lands, a lent connection is refused).
+- **SP.2 Someone who may not change an agent gets nothing applied at once (R2).** Under Team "Automatic",
+  `update_agent` from such a speaker is a `team_change` card for an admin, whatever it asks; pausing, skills,
+  icon and model from them are still refused, as before.
+- **SP.3 A loan is to an agent for a person (R3).** A loan records the agent (by id) and the person it answers
+  to when it is lent (`LoanFor`); while the agent answers to someone else, or another agent holds the tag, it
+  waits until the lender lends it again. A loan from before this is for its lender. Giving tools (making an
+  agent, approving its card, changing its tools) lends the giver's connections only when the giver is the
+  agent's person; the card says what approving would lend (`team-spec.ts lendsLine`, teams of several only).
+  Taking a tool away or a rename drops the loan (`dropLoans`); an archived or deleted agent's loan is bound to
+  its id, so a tag used again borrows nothing. Not done: an agent's person picked by position can still
+  change when people join (it reaches the agent's chat), only the loan stops.
+- **SP.4 An answer in someone else's chat runs for its owner (R4).** A question answered, a card commented on
+  or a checklist finished in a chat the caller doesn't own (`own-chats.ts ownsChat`) is a turn tethr starts
+  there (no sender: the owner's brain and connections, like any system turn), whose text names who answered
+  and says the words are theirs; in the caller's own chat it stays their card turn. A person's own notes come
+  only with their turns in a chat that is theirs alone (`privateTo`: not shared, not an agent's, not
+  tethr's own; a team of one counts a shared chat as private).
+- **SP.5 An agent's answer stays in its chat (R5).** A task worked in an agent's chat, or in tethr's Operations
+  chat, gets a neutral line and a link to the turn (`tasks.ts chatTaskComment`), never the answer: a task is
+  open to everyone. A lead's roll-up reads its sub-team's answers from the turns (`run_meta.taskIssueId`,
+  `team-run.ts withChatResults`), so nothing is lost. `GET /runs` and `/agents/:agentId` give a core run's
+  summary, log excerpt and error only to someone who may read its chat (the agent's, else Operations); an
+  agent's key never. The classic routing engine's task comments are unchanged.
+- **SP.6 A login moves only with its person's yes (R6).** An admin names a login's person once, while it has
+  never been anyone's (`Login.namedAt`); after that only its own person (an admin) hands it on, and an admin
+  may only clear it (then it stays nobody's). This Mac's login (`firstOwner`) and the company's original chat
+  (a recorded main chat for the company id; `ChatWorld.originalOwnerId`) are pinned to the first admin on first
+  look, so demoting that admin moves neither. Pinning this Mac's login is not naming it: brains don't count as
+  set up by it. Left open: company work (ideas, check-ins, the daily review) still lands in the original chat,
+  which a demoted admin keeps.
+- **SP.7 Memory: a person's call changes at once only for an admin or its saver (R7).** The memory tool's remove
+  and patch on a person's note, a pinned note or a rule apply at once only for an admin speaker, the note's
+  saver (a person's note, by name) or the person it is about (`notes.ts mayChangeAtOnce`); anyone else, and a
+  turn nobody spoke in, gets a `memory_change` card (remove becomes retire). Replacing such a note on a typed
+  message needs that message typed by an admin or its saver (`TurnEvidence.typedBy`); `wordsBack` stays about
+  words. Ordinary notes are unchanged. An agent keeps to its own notes, as before.
+- **SP.8 Implied loans need a team of exactly one person (R8).** The boot's implied loans are recorded only
+  when the team is one person, its admin; a company nobody is on yet waits.
+- **SP.9 A chat's model is its owner's (R9).** A lighter model asked for on a stopped message sets the chat's
+  model only for its owner or an admin; anyone else's runs that message once on it (`SendInput.model`).
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.

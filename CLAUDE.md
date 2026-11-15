@@ -2514,7 +2514,13 @@ before: the implicit user is the admin.**
 - **Keep true:** never link a sign-in or a Slack account by a display name; never read the linking email from
   the request; a new route that changes state asks `requireRight`; a new card kind is classified in
   `cardDeciders` (unknown kinds fall to "the agent's person or whoever asked", so a kind that changes the team
-  or spends must be added to `ADMIN_CARD_KINDS`).
+  or spends must be added to `ADMIN_CARD_KINDS`, and one only the agent's person decides to
+  `AGENT_PERSON_CARD_KINDS`, like `team_task`).
+- **Security re-review, 2026-11-15 (R2, R7):** someone who may not change an agent gets nothing applied at once
+  by `update_agent`, Automatic or not (an admin's card); the memory tool changes a person's call (their note, a
+  pinned note, a rule) at once only for an admin speaker, its saver or the person it's about
+  (`notes.ts mayChangeAtOnce`), else a `memory_change` card, and a typed message backs replacing one only when
+  an admin or its saver typed it (`TurnEvidence.typedBy`).
 - **Not in this phase** (built in Phase 33, next section: own chats, connections with an owner): the
   chat's own tools still act for whoever is speaking (a member can ask tethr to save a goal or remove a note).
 - Tests: `tethr-identity.test.ts` (33: the rights map as a table, `fromLine`, both modes, email linking, the
@@ -2602,11 +2608,32 @@ notifications, the same connections.** Nothing was run against a real Claude acc
   - **Loans**: an agent uses a personal connection only when that login's person lent it by name
     (`PUT /tethr/:c/connections/:label/loans { agentTag, lent, loginId? }`, the owner only; `loans.ts
     setLoan`). The person who makes an agent, approves its card or changes its tools lends their own among
-    them (`owners.ts lendOnGrant`, from `team.ts`). An agent borrows from one login and runs there
-    (`brains.ts companyBrain`, "stays on <login>"). Loans show in `GET /team/:tag/settings` (`loans`), on
-    Integrations and in the change feed (not on a team of one).
-  - **Implied loans**: at boot, once per company (`healImpliedLoans`), an install with one admin records the
-    Mac login's connectors its existing agents already use. Nothing is lent to an agent made later.
+    them, **only when the agent answers to them** (`owners.ts lendOnGrant`, from `team.ts`; R3). An agent
+    borrows from one login and runs there (`brains.ts companyBrain`, "stays on <login>"). Loans show in
+    `GET /team/:tag/settings` (`loans`), on Integrations and in the change feed (not on a team of one).
+  - **Implied loans**: at boot, once per company (`healImpliedLoans`), an install whose team is exactly one
+    person, its admin, records the Mac login's connectors its existing agents already use (R8: never because
+    there is one admin among members). Nothing is lent to an agent made later.
+  - **Security re-review, 2026-11-15 (R1-R9; DECISIONS SP.1-SP.9; `tethr-security-people.test.ts`). Keep true:**
+    - A loan is to an agent (by id) **for the person it answers to when lent** (`LoanFor`); another person or
+      another agent under the tag gets nothing until the lender lends again. A tool taken away or a rename
+      drops it (`dropLoans`).
+    - An agent uses a lent connection only for work its **lender or the loan's person asked for**: a task tethr
+      handed it records its asker (`recordTaskAsk`, with a print of assignee, title and brief: an edited or
+      reassigned task, or one made on core's Issues page, gets nothing), a person's message in its chat is that
+      person's ask, an admin's ask doesn't count. Its schedule (running the brief tethr set) and follow-ups
+      tethr starts in its chat count as its own.
+    - `assign_task` from someone who may not change the agent is a **`team_task`** card its person decides
+      (`rights.ts AGENT_PERSON_CARD_KINDS`, never the asker's, never auto-approved).
+    - A card answered in a chat the caller doesn't own is a turn tethr starts there (`own-chats.ts ownsChat`,
+      `answeredByText`); personal notes load only in the sender's own unshared chat (`privateTo`).
+    - An agent's answer never goes on a core issue in full (`chatTaskComment` + a link; roll-ups read
+      `run_meta.taskIssueId`); core run text goes only to who may read that run's chat.
+    - A login's person is named once by an admin (`namedAt`), then moves only with its own person's yes; this
+      Mac's login (`firstOwner`) and the company's original chat (`originalOwnerId`) are pinned to the first
+      admin on first look.
+    - A lighter model on a retry changes the chat's model only for its owner or an admin (`SendInput.model`
+      runs it once otherwise).
   - A card that would act through a person's connection carries `meta.connectionOwnerMemberId`, and that
     person may decide it when it is tethr's own card.
 - **Company connections** (`connections/company.ts`): remote MCP servers tethr adds to a turn's MCP config
