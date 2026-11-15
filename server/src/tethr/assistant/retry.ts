@@ -3,6 +3,7 @@ import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
 import { isTethrPersonTurn, TETHR_CARD_ANSWER_SOURCE } from "@paperclipai/shared";
 import * as chats from "../chats.js";
+import { ownChatsService } from "../own-chats.js";
 import { canRunAgain, type Who } from "../rights.js";
 import { teamService } from "../team.js";
 import { brainOfRun, claimSentAgain, startWaitingWork } from "./brains.js";
@@ -101,12 +102,23 @@ export async function sendAgain(
     const agent = await teamService(db).byThread(companyId, threadId);
     if (agent) throw new RetryError(`This is ${agent.tag}'s chat: it runs on ${agent.tag}'s own model. Change it in ${agent.tag}'s settings.`);
   }
+  // The chat's own model is its owner's (or an admin's) to change (security re-review R9); anyone
+  // else's lighter model runs this message once and leaves the chat's setting as it is.
+  const setsChat = !!input.lighterModel && (input.caller.role === "admin" || (await ownChatsService(db).owns(companyId, input.caller, threadId)));
   if (!(await claim(db, row, input.how))) throw new RetryError(ALREADY_SENT_AGAIN);
   try {
-    if (input.lighterModel) await chats.setChoice(companyId, threadId, { ...(chats.getChoice(companyId, threadId) ?? {}), model: limit!.lighterModel! });
+    if (setsChat) await chats.setChoice(companyId, threadId, { ...(chats.getChoice(companyId, threadId) ?? {}), model: limit!.lighterModel! });
     if (input.how === "try_now") await clearHolds(companyId, brainOfRun(row.runMeta));
     const { getAssistantRunner } = await import("./runner.js");
-    const sent = await getAssistantRunner(db).send({ companyId, threadId, text: row.requestText, kind: row.sourceKey === TETHR_CARD_ANSWER_SOURCE ? "card" : "user", requestedByUserId: row.requestedByUserId, fromMemberId: row.requestedByMemberId });
+    const sent = await getAssistantRunner(db).send({
+      companyId,
+      threadId,
+      text: row.requestText,
+      kind: row.sourceKey === TETHR_CARD_ANSWER_SOURCE ? "card" : "user",
+      requestedByUserId: row.requestedByUserId,
+      fromMemberId: row.requestedByMemberId,
+      ...(input.lighterModel && !setsChat ? { model: limit!.lighterModel! } : {}),
+    });
     if (input.how === "try_now") await startWaitingWork(db, companyId);
     return sent;
   } catch (err) {

@@ -197,8 +197,9 @@ describePg("connections with an owner, at the gate", () => {
       { name: "Ads", title: "Ads lead", mission: "Looks after ads.", instructions: "Do the ads work carefully and report.", connectors: ["Gmail"] },
       { takenTags: await team.takenTags(companyId), connectors: teamConnectorLabels(companyId) },
     );
-    // Made by tethr on its own (nobody approved it), as an agent from before owners would be.
-    ads = await team.create(companyId, spec, { via: "auto" });
+    // Made by tethr on its own (nobody approved it), as an agent from before owners would be. It answers to Mark,
+    // the only person: a loan is for the person an agent answers to (security re-review R3).
+    ads = await team.create(companyId, { ...spec, ownerMemberId: mark.id }, { via: "auto" });
     expect(lentTo(companyId, MAC_LOGIN_ID, "Gmail")).toEqual([]);
 
     expect((await gate({ threadId: companyId, runId: await turnIn(companyId, mark) })).permissionDecision).toBe("allow");
@@ -246,12 +247,12 @@ describePg("connections with an owner, at the gate", () => {
 
   it("lets an agent use a person's connection only after that person lent it by name", async () => {
     const team = teamService(db);
-    const make = async (name: string, by?: string) => {
+    const make = async (name: string, by?: string, ownerMemberId?: string) => {
       const spec = validateTeamSpec(
         { name, title: `${name} lead`, mission: `Looks after ${name}.`, instructions: `Do the ${name} work carefully and report.`, connectors: ["Gmail"] },
         { takenTags: await team.takenTags(companyId), connectors: teamConnectorLabels(companyId) },
       );
-      return team.create(companyId, spec, by ? { userId: by, via: "approval" } : { via: "auto" });
+      return team.create(companyId, { ...spec, ...(ownerMemberId ? { ownerMemberId } : {}) }, by ? { userId: by, via: "approval" } : { via: "auto" });
     };
     const agentTurn = async (agent: { threadId: string }, brain = "login:mac") => gate({ threadId: agent.threadId, runId: await turnIn(agent.threadId, null), brain, job: "agents" });
 
@@ -290,12 +291,12 @@ describePg("connections with an owner, at the gate", () => {
     await request(apps.mark).put(url("/connections/Gmail/loans")).send({ agentTag: scout.tag, lent: false }).expect(200);
     expect((await agentTurn(scout)).permissionDecision).toBe("deny");
 
-    // The person who approves an agent's card lends it their own connections among its tools.
-    const approved = await make("Mailer", "u-mark");
+    // The person who approves an agent's card lends it their own connections among its tools, when it answers to them (R3).
+    const approved = await make("Mailer", "u-mark", mark.id);
     expect(lentTo(companyId, MAC_LOGIN_ID, "Gmail")).toContain(approved.tag);
     expect((await agentTurn(approved)).permissionDecision).toBe("allow");
     // Alec approves one: it borrows from Alec's login, runs there, and can't also borrow from another login.
-    const helper = await make("Helper", "u-alec");
+    const helper = await make("Helper", "u-alec", alec.id);
     expect(lentTo(companyId, alecLogin, "Gmail")).toEqual([helper.tag]);
     expect(agentRunsOn(companyId, helper)).toEqual({ label: "Alec", staysOn: "stays on Alec: it uses a connection lent from that login" });
     expect((await agentTurn(helper, `login:${alecLogin}`)).permissionDecision).toBe("allow");

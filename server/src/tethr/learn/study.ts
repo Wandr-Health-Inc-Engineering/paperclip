@@ -395,7 +395,9 @@ export async function applyNoteChange(db: Db, companyId: string, change: Pick<No
   }
   const note = await notes.get(companyId, first);
   if (!note || note.status !== "active") throw new StudyError("That note isn't there any more.");
-  await notes.patch(companyId, { target: note.target as "company" | "people", id: first, text: change.text ?? note.text, by: "@sage" });
+  // A card from the memory tool says who asked (R7); the tidy's are Sage's.
+  const by = "by" in change && typeof change.by === "string" ? change.by : "@sage";
+  await notes.patch(companyId, { target: note.target as "company" | "people", id: first, text: change.text ?? note.text, by });
   if (change.action === "merge") for (const id of rest) await notes.retire(companyId, id);
 }
 

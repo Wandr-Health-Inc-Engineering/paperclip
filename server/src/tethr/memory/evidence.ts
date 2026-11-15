@@ -30,14 +30,31 @@ export function resetTurnChangeLookup(): void {
   turnChangeLookup = noChangeFound;
 }
 
+/** Who is speaking, as memory checks it: an admin, and their row and name on the team. */
+export interface NoteSpeaker {
+  admin: boolean;
+  memberId: string | null;
+  name: string | null;
+}
+
 export interface TurnEvidence {
   /** What the person typed to start the turn in that chat; null for a card they answered or a turn tethr started. */
   said: string | null;
+  /** Who typed it (security re-review R7): words back a change to a person's call only from an admin or its saver. */
+  typedBy?: NoteSpeaker | null;
   /** The changes recorded in that turn. */
   changes: ChangeStated[];
 }
 
-export const NO_EVIDENCE: TurnEvidence = { said: null, changes: [] };
+export const NO_EVIDENCE: TurnEvidence = { said: null, typedBy: null, changes: [] };
+
+/** The person whose own message started this turn, as memory checks it; null for a turn tethr started (identity.ts speakerOfTurn). */
+export async function noteSpeakerOf(db: Db, companyId: string, runId: string | null | undefined): Promise<NoteSpeaker | null> {
+  const { memberById, speakerOfTurn } = await import("../identity.js");
+  const who = await speakerOfTurn(db, companyId, runId);
+  if (!who) return null;
+  return { admin: who.role === "admin", memberId: who.memberId, name: (await memberById(db, companyId, who.memberId))?.name ?? null };
+}
 
 export interface TurnRef {
   companyId: string;
@@ -63,5 +80,6 @@ export async function turnEvidence(db: Db, turn: TurnRef): Promise<TurnEvidence>
     logFailure("asking the change feed about a turn", { runId })(err);
     return [];
   });
-  return { said: isTyped(run) ? run.text : null, changes };
+  const typed = isTyped(run);
+  return { said: typed ? run.text : null, typedBy: typed ? await noteSpeakerOf(db, turn.companyId, runId) : null, changes };
 }

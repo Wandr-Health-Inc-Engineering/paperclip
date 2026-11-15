@@ -37,6 +37,8 @@ import { AGENT_SKILLS_MAX, installedPlaybooks, playbooksForJob, skillsForJob, ty
 import { inheritedSettings, settingsForTools, settingsLines, settingsUnderBudgets, widensSettings, widensSpending, type AgentSettings } from "./agent-settings.js";
 import { ModelChoiceError, parseChoicePatch } from "./assistant/model-choice.js";
 import type { FeedActor } from "./facts/settings-feed.js";
+import { dropLoans, recordTaskAsk } from "./connections/loans.js";
+import { memberForUserId } from "./identity.js";
 
 // Phase 23: tethr's team. An agent on the team is a real Paperclip agent (a
 // core agents row, a Tethr profile, a hard-stop budget policy, and a core
@@ -547,7 +549,7 @@ export function teamService(db: Db) {
   async function create(
     companyId: string,
     spec: TeamAgentSpec,
-    actor: Actor & { via: "approval" | "auto" },
+    actor: Actor & { via: "approval" | "auto"; askedByMemberId?: string | null },
     opts: { lead?: TeamAgent | null; sandbox?: boolean } = {},
   ): Promise<TeamAgent> {
     const router = await org.getRouterProfile(companyId);
@@ -662,7 +664,11 @@ export function teamService(db: Db) {
       },
     }).catch(() => {});
     await lendOwnConnections(companyId, agent, actor);
-    if (spec.firstTask) await assign(companyId, agent.tag, spec.firstTask, { agentId: lead?.agentId ?? router.agent.id });
+    if (spec.firstTask) {
+      // Its first task is asked for by whoever made it (the person who approved its card).
+      const askedByMemberId = actor.askedByMemberId !== undefined ? actor.askedByMemberId : ((await memberForUserId(db, companyId, actor.userId))?.id ?? null);
+      await assign(companyId, agent.tag, spec.firstTask, { agentId: lead?.agentId ?? router.agent.id, askedByMemberId });
+    }
     return agent;
   }
 
@@ -670,7 +676,7 @@ export function teamService(db: Db) {
    * Phase 33: a person who gives an agent its tools (made it, approved its card, changed its tools)
    * lends it their own personal connections among them. Best effort: the agent exists either way.
    */
-  async function lendOwnConnections(companyId: string, agent: Pick<TeamAgent, "tag" | "connectors">, actor: Actor): Promise<void> {
+  async function lendOwnConnections(companyId: string, agent: Pick<TeamAgent, "tag" | "agentId" | "connectors" | "owner">, actor: Actor): Promise<void> {
     if (!actor.userId) return;
     const { lendOnGrant } = await import("./connections/owners.js");
     await lendOnGrant(db, companyId, agent, actor.userId).catch(logFailure("lending a person's connections to an agent", { tag: agent.tag }));
@@ -746,7 +752,12 @@ export function teamService(db: Db) {
     }).catch(() => {});
     const updated = (await get(companyId, agent.tag))!;
     await feedChanges(companyId, agent, updated, actor);
-    if (patch.connectors) await lendOwnConnections(companyId, updated, actor);
+    if (patch.connectors) {
+      // A tool it no longer has takes its loan with it (security re-review R3): given back later, it is lent again by name.
+      const removed = agent.connectors.filter((label) => !patch.connectors!.includes(label));
+      if (removed.length) await dropLoans(companyId, agent.tag, removed);
+      await lendOwnConnections(companyId, updated, actor);
+    }
     return updated;
   }
 
@@ -782,12 +793,17 @@ export function teamService(db: Db) {
     return updated;
   }
 
-  /** Hand an agent a task (a core issue assigned to it) and wake it. */
+  /**
+   * Hand an agent a task (a core issue assigned to it) and wake it. `askedByMemberId`:
+   * the person who asked for it (worked out from `userId` when left out). It is
+   * remembered with what was asked, so a connection lent to the agent works for the
+   * task only when its lender asked (connections/owners.ts).
+   */
   async function assign(
     companyId: string,
     tag: string,
     task: TeamTask,
-    from: { agentId?: string | null; userId?: string | null; parentIssueId?: string | null },
+    from: { agentId?: string | null; userId?: string | null; parentIssueId?: string | null; askedByMemberId?: string | null },
   ): Promise<{ issueId: string; identifier: string | null; agent: TeamAgent }> {
     const agent = await get(companyId, tag);
     if (!agent) throw new TeamInputError(`There's no agent ${tag} on the team. Check team_list.`);
@@ -833,6 +849,10 @@ export function teamService(db: Db) {
       requestedByActorType: from.userId ? "user" : "agent",
       requestedByActorId: from.userId ?? from.agentId ?? null,
     });
+    // Recorded once the wake is on its way (the turn's first tool call is seconds off); until it
+    // lands a lent connection is refused, never given, so the order can only fail closed.
+    const askedBy = from.askedByMemberId !== undefined ? from.askedByMemberId : ((await memberForUserId(db, companyId, from.userId))?.id ?? null);
+    if (askedBy) await recordTaskAsk(companyId, issue, askedBy);
     return { issueId: issue.id, identifier: issue.identifier ?? null, agent };
   }
 

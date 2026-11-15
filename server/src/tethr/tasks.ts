@@ -33,6 +33,7 @@ export const TETHR_DELEGATION_ORIGIN = "tethr:delegation";
 type IssueRow = typeof issues.$inferSelect;
 
 export interface TaskChildSummary {
+  id: string;
   identifier: string | null;
   title: string;
   status: string;
@@ -136,6 +137,17 @@ export function buildTaskResultComment(input: {
   return `${parts.join("\n\n")}\n\n— ${input.agentTag}`;
 }
 
+/**
+ * The comment a task gets when it was worked in a chat (security re-review R5): a
+ * neutral line and a link to that turn. A task is open to everyone at the company,
+ * and the answer belongs to the chat, so it is never copied here. Pure.
+ */
+export function chatTaskComment(input: { agentTag: string; done: boolean; href: string }): string {
+  return input.done
+    ? `${input.agentTag} worked on this in its chat in tethr. The result is there, not copied here: ${input.href}`
+    : `${input.agentTag} didn't finish this. What happened is in its chat in tethr: ${input.href}`;
+}
+
 /** Which status a task lands in after its agent's run. Pure. */
 export function nextTaskStatus(input: {
   runStatus: string;
@@ -204,6 +216,7 @@ export function taskService(db: Db) {
     for (const ch of childRows) {
       const [last] = (await svc.listComments(ch.id, { order: "desc", limit: 1 })) as Array<{ body: string }>;
       children.push({
+        id: ch.id,
         identifier: ch.identifier ?? null,
         title: ch.title,
         status: ch.status,
@@ -309,17 +322,20 @@ export function taskService(db: Db) {
       outputs: Array<{ outputId: string; title: string; status: string; gated: boolean }>;
     };
     delegated: TaskRunState["delegated"];
+    /** The whole comment, in place of the run's text (a chat turn's answer stays in its chat: chatTaskComment). */
+    comment?: string;
   }): Promise<string | null> {
     const ctx = await load(input.issueId);
     if (!ctx) return null;
     await comment(
       input.issueId,
-      buildTaskResultComment({
-        agentTag: input.agentTag,
-        resultText: input.run.resultText,
-        outputs: input.run.outputs,
-        delegated: input.delegated,
-      }),
+      input.comment ??
+        buildTaskResultComment({
+          agentTag: input.agentTag,
+          resultText: input.run.resultText,
+          outputs: input.run.outputs,
+          delegated: input.delegated,
+        }),
       { agentId: input.agentId, runId: input.runId },
     );
     const openChildren = ctx.children.filter((c) => c.status !== "done" && c.status !== "cancelled").length;

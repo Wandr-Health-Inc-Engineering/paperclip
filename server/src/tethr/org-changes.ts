@@ -393,6 +393,9 @@ export async function applyOrgChange(db: Db, input: ApplyOrgChangeInput) {
         }
       }
     });
+    // A person's connection was lent to the agent under its old tag: the loan ends with it, never carried to whoever takes that tag.
+    const { dropLoans } = await import("./connections/loans.js");
+    await dropLoans(companyId, oldTag);
   } else if (spec.op === "update_profile") {
     await db
       .update(agents)

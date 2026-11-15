@@ -9,7 +9,7 @@ import { addNote } from "../chats.js";
 import { isUuid } from "../ids.js";
 import { overlap } from "../learn/lessons.js";
 import { HEALTH_REFUSAL, injectionReason, personalHealthReason } from "../screen.js";
-import { NO_EVIDENCE, type TurnEvidence } from "./evidence.js";
+import { NO_EVIDENCE, type NoteSpeaker, type TurnEvidence } from "./evidence.js";
 import { aboutChange, conflictingFigure, differingFigure, figuresIn, noteMarks, RATE_SIGNAL, STATE_SIGNAL, wordsBack, type ChangeStated } from "./truth.js";
 
 // tethr's memory without a ceiling (2026-11-10). Every note lives in
@@ -29,6 +29,13 @@ import { aboutChange, conflictingFigure, differingFigure, figuresIn, noteMarks, 
 
 export type Note = typeof tethrMemoryNotes.$inferSelect;
 export class NoteError extends Error {}
+
+/** A change to a person's call that the one asking may not make at once (R7): the caller asks an admin on a card. */
+export class NoteNeedsAdmin extends Error {
+  constructor(readonly note: Note) {
+    super("That note is a person's call: changing it needs an admin's yes.");
+  }
+}
 
 export const CORE_HIGH = 0.85;
 export const CORE_LOW = 0.7;
@@ -249,7 +256,27 @@ export const isRuleNote = (note: Pick<Note, "text">): boolean => /^(?:rule|how w
  * pinned note or a rule. From an agent's chat it is replaced only on a card, and
  * a change recorded in a turn never stands in for a person's word on it.
  */
-const personsCall = (note: Note): boolean => isPersonNote(note) || note.pinned || isRuleNote(note);
+export const personsCall = (note: Note): boolean => isPersonNote(note) || note.pinned || isRuleNote(note);
+
+/**
+ * May this person change, remove or replace this note at once (security re-review R7)?
+ * A person's call (their note, a pinned note, a rule) only for an admin, the person who
+ * saved it, or the person it is about; anyone else (and a turn nobody spoke in) asks an
+ * admin on a card. Every other note, anyone, as before.
+ */
+export function mayChangeAtOnce(note: Note, by: NoteSpeaker | null | undefined): boolean {
+  if (!personsCall(note)) return true;
+  if (!by) return false;
+  if (by.admin || (!!note.memberId && note.memberId === by.memberId)) return true;
+  return isPersonNote(note) && !!by.name && note.savedBy === by.name;
+}
+
+/** A note after a change by `oldText` (the memory tool, as in Hermes): that part replaced, or the whole note when it is all of it. */
+export function patchedText(note: Pick<Note, "text">, oldText: string | undefined, content: string): string {
+  const text = oneLine(content).trim();
+  const wanted = oneLine(oldText ?? "").trim();
+  return !wanted || note.text === wanted ? text : replaceOnce(note.text, wanted, text);
+}
 
 /** A recorded change, as notes are checked against it. Its `reason` is shown on each marked note. */
 export interface ConflictInput extends ChangeStated {
@@ -522,7 +549,9 @@ export function notesService(db: Db) {
     const evidence = input.evidence ?? NO_EVIDENCE;
     if (older.savedBy === (input.agentTag ?? input.by)) return "its own newer note";
     const theirs = personsCall(older);
-    if (evidence.said !== null && !(input.agentTag && theirs) && wordsBack(evidence.said, older.text, input.text)) return "in a turn a person started in that chat";
+    // Words are about what they say, not who said them (truth.ts wordsBack): a person's call is backed only by an admin or its saver typing it (R7).
+    const typedByWhoMay = !theirs || mayChangeAtOnce(older, evidence.typedBy);
+    if (evidence.said !== null && !(input.agentTag && theirs) && typedByWhoMay && wordsBack(evidence.said, older.text, input.text)) return "in a turn a person started in that chat";
     if (!theirs && evidence.changes.some((c) => aboutChange(older, c))) return "a change was recorded in that turn";
     return null;
   }
@@ -639,14 +668,16 @@ export function notesService(db: Db) {
    * in Hermes): `text` replaces that part of the one note containing it, or the
    * whole note when `oldText` is all of it.
    */
-  async function patch(companyId: string, input: { target: MemoryTarget; oldText?: string; id?: string; text: string; by: string; area?: string | null; agentTag?: string | null; view?: NoteView }): Promise<Note> {
+  async function patch(
+    companyId: string,
+    input: { target: MemoryTarget; oldText?: string; id?: string; text: string; by: string; area?: string | null; agentTag?: string | null; view?: NoteView; atOnce?: (note: Note) => boolean },
+  ): Promise<Note> {
     if (!input.id) await serialized(`${companyId}:${input.target}`, () => syncFromCore(companyId, input.target));
     const note = input.id ? await get(companyId, input.id) : await find(companyId, input.target, input.oldText ?? "", input.view);
     if (!note || note.status !== "active") throw new NoteError("That note isn't there any more.");
     mayChange(note, input.agentTag);
-    const content = oneLine(input.text).trim();
-    const wanted = oneLine(input.oldText ?? "").trim();
-    const text = input.id || !wanted || note.text === wanted ? content : replaceOnce(note.text, wanted, content);
+    if (input.atOnce && !input.atOnce(note)) throw new NoteNeedsAdmin(note);
+    const text = input.id ? oneLine(input.text).trim() : patchedText(note, input.oldText, input.text);
     const refused = noteRefusal(text);
     if (refused) throw new NoteError(refused);
     await db
@@ -670,11 +701,12 @@ export function notesService(db: Db) {
   }
 
   /** Remove a note for good (a person or tethr asked to; curation never deletes). */
-  async function remove(companyId: string, input: { target: MemoryTarget; oldText?: string; id?: string; agentTag?: string | null; view?: NoteView }): Promise<Note> {
+  async function remove(companyId: string, input: { target: MemoryTarget; oldText?: string; id?: string; agentTag?: string | null; view?: NoteView; atOnce?: (note: Note) => boolean }): Promise<Note> {
     if (!input.id) await serialized(`${companyId}:${input.target}`, () => syncFromCore(companyId, input.target));
     const note = input.id ? await get(companyId, input.id) : await find(companyId, input.target, input.oldText ?? "", input.view);
     if (!note) throw new NoteError("That note isn't there any more.");
     mayChange(note, input.agentTag);
+    if (input.atOnce && !input.atOnce(note)) throw new NoteNeedsAdmin(note);
     if (note.inCore) await changeMemory(companyId, note.target as MemoryTarget, [{ action: "remove", old_text: note.text }], { by: "removed" });
     await clearMarksFrom(note.id);
     await db.delete(notes).where(eq(notes.id, note.id));

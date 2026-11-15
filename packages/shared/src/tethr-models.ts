@@ -114,6 +114,8 @@ export interface TethrRunMeta {
   switchedFrom?: { label: string; until: string } | null;
   /** A person sent this stopped message again from its card (ISO): it is sent once, and the card's buttons are gone. */
   sentAgain?: string | null;
+  /** The task an agent's turn worked (team-run.ts): a lead's roll-up reads its sub-team's results here, never from a task's comments. */
+  taskIssueId?: string | null;
 }
 
 export interface TethrRunBrain {

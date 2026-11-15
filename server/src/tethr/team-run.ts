@@ -1,6 +1,8 @@
-import { and, eq, gte, notInArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { issues } from "@paperclipai/db";
+import { issues, tethrRouteRuns } from "@paperclipai/db";
+import { chatHref } from "./chats.js";
+import { chatTaskComment } from "./tasks.js";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { chatTaskResult, turnOutputs, waitForTurn, type ChatTaskResult } from "./assistant/turns.js";
 import { openQuestions } from "./assistant/questions.js";
@@ -59,6 +61,32 @@ async function childrenSince(db: Db, issueId: string, since: Date): Promise<numb
     .from(issues)
     .where(and(eq(issues.parentId, issueId), gte(issues.createdAt, since)));
   return rows.length;
+}
+
+/** Which task an agent's turn worked, on the turn's own record (its answer stays in its chat: security re-review R5). */
+async function rememberTaskOfRun(db: Db, routeRunId: string, issueId: string): Promise<void> {
+  await db
+    .update(tethrRouteRuns)
+    .set({ runMeta: sql`${tethrRouteRuns.runMeta} || ${JSON.stringify({ taskIssueId: issueId })}::jsonb` })
+    .where(and(eq(tethrRouteRuns.id, routeRunId), isNotNull(tethrRouteRuns.runMeta)));
+}
+
+/**
+ * A lead's sub-team results for its roll-up: each sub-agent's answer from its chat
+ * (a task's comments carry only a link, R5), else the task's last comment.
+ */
+async function withChatResults(db: Db, companyId: string, children: ChildResult[]): Promise<ChildResult[]> {
+  const ids = children.map((c) => c.id).filter((id): id is string => !!id);
+  if (!ids.length) return children;
+  const taskOf = sql<string>`${tethrRouteRuns.runMeta}->>'taskIssueId'`;
+  const rows = await db
+    .select({ issueId: taskOf, text: tethrRouteRuns.resultText })
+    .from(tethrRouteRuns)
+    .where(and(eq(tethrRouteRuns.companyId, companyId), inArray(taskOf, ids), isNotNull(tethrRouteRuns.resultText)))
+    .orderBy(desc(tethrRouteRuns.createdAt));
+  const answer = new Map<string, string>();
+  for (const row of rows) if (row.text && !answer.has(row.issueId)) answer.set(row.issueId, row.text);
+  return children.map((c) => (c.id && answer.has(c.id) ? { ...c, lastComment: answer.get(c.id)! } : c));
 }
 
 /** Run one task (or, with `rollup`, the roll-up of its sub-tasks) in the agent's chat, and report the result. */
@@ -132,6 +160,7 @@ export async function runTaskInAgentChat(
   } finally {
     issueByRun.delete(routeRunId);
   }
+  await rememberTaskOfRun(db, routeRunId, issue.id).catch(logFailure("noting which task a turn worked", { routeRunId }));
   // Its brain ran out of usage: the task is held (executeTeamTask), not reported as a failure.
   if (result.held) return result;
   // Handed parts to its sub-team: the report comes with the roll-up (even if
@@ -212,7 +241,7 @@ export async function executeTeamTask(
       await tasks.setStatus(issueId, "blocked", { agentId: ctx.agent.id });
       return { ...base, exitCode: 0, summary: `${agent.tag}: ${issue.identifier ?? "the task"} is waiting on its sub-team.` };
     }
-    rollup = children;
+    rollup = await withChatResults(db, companyId, children);
   }
 
   // Phase 27: a job that depends on a connection that's missing doesn't run, so it
@@ -240,7 +269,7 @@ export async function executeTeamTask(
   // (the task would otherwise close as done with no roll-up).
   if (out.status === "delegated" && (await openChildren(db, issueId)) === 0) {
     const children = (await tasks.load(issueId))?.children ?? [];
-    out = await runTaskInAgentChat(db, { companyId, agent, issue, rollup: children });
+    out = await runTaskInAgentChat(db, { companyId, agent, issue, rollup: await withChatResults(db, companyId, children) });
   }
   // finish() moves the task: done, or blocked while sub-tasks are open. Cards the
   // turn left for the person (a proposed agent, an outward action) are their
@@ -257,6 +286,8 @@ export async function executeTeamTask(
       outputs: out.outputs.map((o) => ({ ...o, gated: false })),
     },
     delegated: [],
+    // The answer stays in the agent's chat; the task, open to everyone, gets a line and a link (R5).
+    ...(out.runId ? { comment: chatTaskComment({ agentTag: agent.tag, done: out.status === "done" || out.status === "delegated", href: chatHref(companyId, agent.threadId, out.runId) }) } : {}),
   });
   // A failed or capped run waits for a person (no automatic retries that burn
   // runs); a run skipped while agents were paused is simply missed.

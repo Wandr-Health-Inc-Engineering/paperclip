@@ -105,7 +105,8 @@ export function tethrConnectionRoutes(db: Db): Router {
       return;
     }
     try {
-      const tags = await setLoan(companyId, { loginId: login.login.id, label, agentTag: agent.tag, lent: body.lent });
+      // A loan is to this agent for the person it answers to now (security re-review R3).
+      const tags = await setLoan(companyId, { loginId: login.login.id, label, agentTag: agent.tag, lent: body.lent, for: { agentId: agent.agentId, memberId: agent.owner?.memberId ?? null } });
       const actor = getActorInfo(req);
       await recordLoanChange(db, companyId, { loginId: login.login.id, label, agentTag: agent.tag, lent: body.lent, byUserId: actor.actorId, byName: caller.name });
       await logActivity(db, {

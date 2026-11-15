@@ -506,10 +506,31 @@ export function goalLine(goal: TeamGoal | null, opts: { pending?: boolean } = {}
   return `New goal: ${goal.title}${metric}${opts.pending === false ? "" : " (saved when you approve)"}`;
 }
 
+/**
+ * A card's line about a person's own connections among an agent's tools (security
+ * re-review R3): approving lends them only when the person it answers to says yes,
+ * from their own Claude login. Null when it has none.
+ */
+export function lendsLine(personal: string[], owner: { name: string; admin: boolean } | null): string | null {
+  if (!personal.length) return null;
+  const list = personal.join(", ");
+  if (owner?.admin) return `Lends: ${owner.name}'s own ${list} (from their Claude login), only when ${owner.name} approves this. Anyone else's yes lends nothing.`;
+  return `Lends: nothing by approving. ${list} ${personal.length === 1 ? "is" : "are"} a person's own; ${owner?.name ?? "the person it answers to"} lends ${personal.length === 1 ? "it" : "them"} on Integrations.`;
+}
+
 /** The approval card's body: everything the agent will be, in plain text. */
 export function teamSpecText(
   spec: TeamAgentSpec,
-  opts: { ownerName?: string; timezone?: string; why?: string; leadTag?: string | null; /** Where each of its needs stands now. */ needs?: Array<{ key: string; ok: boolean }> } = {},
+  opts: {
+    ownerName?: string;
+    timezone?: string;
+    why?: string;
+    leadTag?: string | null;
+    /** Where each of its needs stands now. */
+    needs?: Array<{ key: string; ok: boolean }>;
+    /** What approving lends it (lendsLine). */
+    lends?: string | null;
+  } = {},
 ): string {
   const boss = opts.leadTag ?? "tethr";
   const lines = [
@@ -525,6 +546,7 @@ export function teamSpecText(
     opts.leadTag
       ? `Part of ${opts.leadTag}'s team: it reports to ${opts.leadTag}, which reports to tethr.`
       : `Answers to: ${opts.ownerName ?? "the admin"}: its approval cards and questions go to them. It reports to tethr in the main chat.`,
+    ...(opts.lends ? [opts.lends] : []),
   ];
   if (spec.lead) lines.push(`Lead: it can build and run a small sub-team of its own (up to ${TEAM_LIMITS.subAgentsMax} agents); each one is a card like this.`);
   if (spec.schedule) lines.push("", "Each scheduled run:", spec.schedule.brief);
@@ -631,6 +653,8 @@ export function agentTaskText(agent: AgentIdentity, task: { identifier?: string 
 }
 
 export interface ChildResult {
+  /** The sub-task (a core issue). */
+  id?: string;
   identifier: string | null;
   title: string;
   assigneeTag: string | null;

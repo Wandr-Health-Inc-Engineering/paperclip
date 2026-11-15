@@ -280,6 +280,8 @@ describePg("live map: the team's activity", () => {
     lead = await makeAgent({ name: "Paid Ads", connectors: ["Google Ads"], lead: true, schedule: { cron: "0 9 * * 1", brief: "Review the account." } });
     sub = await makeAgent({ name: "Keyword Scout", title: "Keyword research", connectors: [] }, lead);
     mailer = await makeAgent({ name: "Mailer", title: "Partner outreach", mission: "Writes partner outreach.", connectors: ["Gmail"] });
+    // @mailer answers to Dana, so approving it lent nothing of Sam's (security re-review R3): Sam lends it his Gmail on Integrations.
+    await request(app).put(`/api/tethr/${companyId}/connections/Gmail/loans`).send({ agentTag: mailer.tag, lent: true }).expect(200);
 
     // A person's message in the main chat. Everything it said and was given is marked SECRET.
     mainTurn = await run({

@@ -121,6 +121,9 @@ export interface SendInput {
    * check-in), for its model, effort and login. Left out, it follows from where the turn runs.
    * Scheduled work in a person's chat takes that chat's model and effort (model-choice.ts rowJob). */
   job?: TethrModelJob;
+  /** This turn's model alone (security re-review R9: a lighter model asked for by someone who
+   * may not change the chat's own). The chat's setting is left as it is. */
+  model?: string;
 }
 
 /** Phase 21: a one-off private turn (the watcher's idea check). The model gets
@@ -162,6 +165,8 @@ const slackTargets = new Map<string, SlackReplyTarget>();
 const queuedEdits = new Map<string, string>();
 /** The kind of work a caller named for a waiting turn (memory only, by run id). */
 const turnJobs = new Map<string, TethrModelJob>();
+/** A model a caller named for one waiting turn only (memory only, by run id). */
+const turnModels = new Map<string, string>();
 
 /** How a turn uses its thread's Claude session. */
 interface TurnStyle {
@@ -275,6 +280,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       void rememberSlackTarget(db, input.companyId, row.id, input.slack);
     }
     if (input.job) turnJobs.set(row.id, input.job);
+    if (input.model) turnModels.set(row.id, input.model);
     if (!input.threadId) {
       await db.update(tethrRouteRuns).set({ threadId }).where(eq(tethrRouteRuns.id, row.id));
     }
@@ -508,6 +514,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       job = turnJob({ asked: turnJobs.get(runId), studyRoom: study?.room ?? null, privateTurn: privatePrompts.has(runId), agentThread: !!member });
       turnJobs.delete(runId);
       choice = choiceForTurn({ companyId, threadId, job, agent: member, lead: (member?.leadTag && roster.find((a) => a.tag === member.leadTag)) || null });
+      const once = turnModels.get(runId);
+      turnModels.delete(runId);
+      if (once) choice = { ...choice, model: once, why: { ...choice.why, model: { from: "chat" } } };
       const setup = getSetup(companyId);
       // The team section needs Tethr's tools (create_agent, assign_task…).
       const teamText =
@@ -693,9 +702,17 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         : [];
     // Phase 31: a person's message opens with who it is from, by the team list's name for them.
     const sender = personTurn ? await memberById(db, companyId, row.requestedByMemberId) : null;
-    // Phase 33: the notes about this person come with their own turns in tethr's chats, and with nobody else's.
-    const theirs =
+    // Phase 33: the notes about this person come with their own turns in tethr's chats, and with nobody else's;
+    // only in a chat that is theirs alone (security re-review R4), never someone else's chat or a shared one.
+    const privateChat =
       sender && !member && style === SESSION_TURN
+        ? await (await import("../own-chats.js"))
+            .ownChatsService(db)
+            .privateTo(companyId, sender.id, threadId)
+            .catch(() => false)
+        : false;
+    const theirs =
+      sender && privateChat
         ? await notesService(db)
             .personalFor(companyId, sender.id)
             .catch((err: unknown) => {
@@ -880,6 +897,29 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     }
     for (const hop of turn.hops) if (hop.status === "running") hop.status = status === "done" ? "ok" : "failed";
 
+    // Spend, before the run reads as finished (so whatever waits on it, an agent's next turn
+    // and its hard stop included, sees the cost): subscription turns record tokens at 0¢; a turn on the company key records
+    // its real cost (brains.ts), so the budgets tethr already has bind. A key turn that
+    // was stopped or timed out has no usage from the adapter: what streamed is recorded.
+    const usage = result?.usage ?? (ended.cost ? { inputTokens: ranMeta.tokens.input, cachedInputTokens: ranMeta.tokens.cacheRead, outputTokens: ranMeta.tokens.output } : null);
+    if (usage) {
+      const subscription = String(result?.billingType ?? "").startsWith("subscription");
+      await costService(db)
+        .createEvent(companyId, {
+          heartbeatRunId: null,
+          agentId: actor.id,
+          provider: result?.provider ?? "anthropic",
+          biller: result?.biller ?? "anthropic",
+          billingType: ended.cost?.billingType ?? result?.billingType ?? "unknown",
+          model: result?.model ?? choice.model,
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens ?? 0,
+          outputTokens: usage.outputTokens,
+          costCents: ended.cost?.costCents ?? (subscription ? 0 : Math.round((result?.costUsd ?? 0) * 100)),
+          occurredAt: new Date(),
+        })
+        .catch(() => {});
+    }
     await finish(runId, {
       status,
       resultText: text,
@@ -889,6 +929,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       durationMs: Date.now() - started,
       runMeta: { ...ranMeta, ...(sender ? { from: { memberId: sender.id, name: sender.name } } : {}), ...ended.meta },
     });
+    // The key's month is summed from finished runs (brains.ts keySpendUsd): told once this one is.
+    if (usage && ended.cost) void keyTurnRecorded(db, companyId);
 
     // Session bookkeeping (a private turn keeps none).
     if (result && style.savesSession) {
@@ -914,29 +956,6 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     // Phase 25: the finished turn goes into Hermes, so recall can find it later.
     if (style.savesSession && status === "done") indexTurnSoon(db, runId, companyId);
 
-    // Spend: subscription turns record tokens at 0¢; a turn on the company key records
-    // its real cost (brains.ts), so the budgets tethr already has bind. A key turn that
-    // was stopped or timed out has no usage from the adapter: what streamed is recorded.
-    const usage = result?.usage ?? (ended.cost ? { inputTokens: ranMeta.tokens.input, cachedInputTokens: ranMeta.tokens.cacheRead, outputTokens: ranMeta.tokens.output } : null);
-    if (usage) {
-      const subscription = String(result?.billingType ?? "").startsWith("subscription");
-      await costService(db)
-        .createEvent(companyId, {
-          heartbeatRunId: null,
-          agentId: actor.id,
-          provider: result?.provider ?? "anthropic",
-          biller: result?.biller ?? "anthropic",
-          billingType: ended.cost?.billingType ?? result?.billingType ?? "unknown",
-          model: result?.model ?? choice.model,
-          inputTokens: usage.inputTokens,
-          cachedInputTokens: usage.cachedInputTokens ?? 0,
-          outputTokens: usage.outputTokens,
-          costCents: ended.cost?.costCents ?? (subscription ? 0 : Math.round((result?.costUsd ?? 0) * 100)),
-          occurredAt: new Date(),
-        })
-        .catch(() => {});
-      if (ended.cost) void keyTurnRecorded(db, companyId);
-    }
     await logActivity(db, {
       companyId,
       actorType: "agent",

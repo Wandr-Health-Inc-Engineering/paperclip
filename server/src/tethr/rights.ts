@@ -59,6 +59,8 @@ export function canChangeAgent(who: Who, agent: { ownerMemberId: string | null }
 
 /** Cards that change who is on the team, what it may spend or what it knows: an admin's call. */
 export const ADMIN_CARD_KINDS: ReadonlySet<string> = new Set(["team_agent", "team_change", "agent_proposal", "org_change", "budget_change", "skill_change", "memory_change"]);
+/** Cards about an agent's own work (a task someone else asked it for): its person's call, else an admin's. Never the asker's. */
+export const AGENT_PERSON_CARD_KINDS: ReadonlySet<string> = new Set(["team_task"]);
 /** Cards that reach outside the company, remove something, or touch anything medical. */
 export const OUTWARD_SENSITIVITIES: ReadonlySet<string> = new Set(["public", "external", "destructive", "medical"]);
 
@@ -77,6 +79,7 @@ export interface CardFacts {
 export type CardDeciders = "admin" | "owner" | "owner_or_asker";
 
 export function cardDeciders(card: CardFacts): CardDeciders {
+  if (AGENT_PERSON_CARD_KINDS.has(card.kind)) return card.ownerMemberId ? "owner" : "admin";
   if (ADMIN_CARD_KINDS.has(card.kind) || card.sensitivity === "org") return "admin";
   // Money: the agent's person, only inside the approved budget. An amount that can't be read is an admin's.
   if (card.sensitivity === "spend") return card.ownerMemberId && card.withinBudget === true ? "owner" : "admin";

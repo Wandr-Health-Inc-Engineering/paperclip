@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { getLogin, MAC_LOGIN_ID } from "../assistant/logins.js";
 import { companyStore } from "../company-store.js";
 import { companyEntryFor } from "./company.js";
@@ -8,14 +9,34 @@ import { labelOfServer, splitMcpTool } from "./labels.js";
 // the gate's person check (owners.ts) so the brain picker can read a loan
 // without pulling in the team.
 
+/** Who asked for a task tethr handed an agent, and a print of what was asked (assignee, title, brief). */
+export interface TaskAsk {
+  memberId: string;
+  print: string;
+  at: string;
+}
+
+/** Whom a loan is for: that agent (by id, so a tag used again later gets nothing) and the person it answered to then. */
+export interface LoanFor {
+  agentId: string;
+  memberId: string | null;
+}
+
 interface CompanyOwners {
   /** The connectors seen on each login in real turns: login id → label → tool names. */
   seen?: Record<string, Record<string, string[]>>;
   /** Personal connections lent to agents: login id → label → agent tags. */
   lent?: Record<string, Record<string, string[]>>;
+  /** Whom each loan is for: login id → label → agent tag → that agent and its person when it was lent. Missing: the lender. */
+  lentFor?: Record<string, Record<string, Record<string, LoanFor>>>;
+  /** Who asked for each task tethr handed an agent: core issue id → the ask. */
+  asked?: Record<string, TaskAsk>;
   /** When the loans existing agents already relied on were recorded (once). */
   impliedAt?: string;
 }
+
+/** How many task asks are kept (the newest); a task older than that runs as asked by nobody. */
+const ASKS_KEPT = 500;
 
 const store = companyStore<CompanyOwners>("TETHR_CONNECTION_OWNERS_FILE", "tethr-connection-owners.json");
 export const CONNECTION_OWNERS_STORE = store.ref;
@@ -72,10 +93,22 @@ export function lenderOf(companyId: string, agentTag: string): string | null {
   return loansOf(companyId, agentTag)[0]?.loginId ?? null;
 }
 
+/**
+ * Whom a loan is for: the agent and its person when it was lent. Undefined for a
+ * loan from before this was recorded (it counts as lent for its lender's own work).
+ */
+export function loanFor(companyId: string, loginId: string, label: string, agentTag: string): LoanFor | undefined {
+  return store.get(companyId).lentFor?.[loginId]?.[label]?.[agentTag];
+}
+
 export class LoanError extends Error {}
 
-/** Lend a login's connection to an agent by name, or take it back. An agent borrows from one login at a time. */
-export async function setLoan(companyId: string, input: { loginId: string; label: string; agentTag: string; lent: boolean }): Promise<string[]> {
+/**
+ * Lend a login's connection to an agent by name, or take it back. An agent borrows
+ * from one login at a time. A loan is to the agent for its person (`for`): when the
+ * agent answers to someone else, it waits until the lender lends it again.
+ */
+export async function setLoan(companyId: string, input: { loginId: string; label: string; agentTag: string; lent: boolean; for?: LoanFor }): Promise<string[]> {
   const login = getLogin(companyId, input.loginId);
   if (!login) throw new LoanError("That login isn't set up here any more.");
   if (!isPersonalLabel(input.label)) throw new LoanError(`${input.label} is the company's connection: an agent gets it in its own settings, not as a loan.`);
@@ -91,21 +124,61 @@ export async function setLoan(companyId: string, input: { loginId: string; label
     else tags.delete(input.agentTag);
     if (tags.size) mine[input.label] = [...tags].sort();
     else delete mine[input.label];
-    return { ...s, lent: { ...(s.lent ?? {}), [input.loginId]: mine } };
+    const forLabel = { ...(s.lentFor?.[input.loginId]?.[input.label] ?? {}) };
+    if (input.lent && input.for) forLabel[input.agentTag] = input.for;
+    else if (!input.lent) delete forLabel[input.agentTag];
+    const forLogin = { ...(s.lentFor?.[input.loginId] ?? {}), [input.label]: forLabel };
+    return { ...s, lent: { ...(s.lent ?? {}), [input.loginId]: mine }, lentFor: { ...(s.lentFor ?? {}), [input.loginId]: forLogin } };
   });
   return next.lent?.[input.loginId]?.[input.label] ?? [];
 }
 
 /**
- * Agents made before connections had owners already use the connectors of this
- * Mac's login. On an install with one admin that stays so: each such agent's
- * personal connections are recorded as lent by that login, once. Nothing is
- * lent to an agent made later, and nothing at all where several admins could
- * each have meant something else.
+ * Take back every loan an agent holds, or only those of some connections (one it
+ * no longer has as a tool). The agent was renamed, archived or lost the tool: a
+ * loan is never carried over to whatever holds the tag next.
  */
-export async function recordImpliedLoans(companyId: string, team: Array<{ tag: string; connectors: string[] }>, admins: number): Promise<number> {
+export async function dropLoans(companyId: string, agentTag: string, labels?: string[]): Promise<Array<{ loginId: string; label: string }>> {
+  const dropped = loansOf(companyId, agentTag).filter((loan) => !labels || labels.includes(loan.label));
+  for (const loan of dropped) await setLoan(companyId, { ...loan, agentTag, lent: false });
+  return dropped;
+}
+
+// ---- who asked for a task --------------------------------------------------------------
+
+/** What was asked: which agent, and the task's words. Someone who edits or reassigns the task changes it. */
+export function taskPrint(issue: { assigneeAgentId: string | null; title: string; description: string | null }): string {
+  return crypto.createHash("sha256").update(JSON.stringify([issue.assigneeAgentId, issue.title, issue.description ?? ""])).digest("hex");
+}
+
+/** Remember who asked for a task tethr just handed an agent. */
+export async function recordTaskAsk(companyId: string, issue: { id: string; assigneeAgentId: string | null; title: string; description: string | null }, memberId: string): Promise<void> {
+  await store.update(companyId, (s) => {
+    const asked = { ...(s.asked ?? {}), [issue.id]: { memberId, print: taskPrint(issue), at: new Date().toISOString() } };
+    const kept = Object.entries(asked)
+      .sort(([, a], [, b]) => b.at.localeCompare(a.at))
+      .slice(0, ASKS_KEPT);
+    return { ...s, asked: Object.fromEntries(kept) };
+  });
+}
+
+/** Who asked for this task, while it is still what they asked for; null when tethr has no such record. */
+export function taskAskOf(companyId: string, issue: { id: string; assigneeAgentId: string | null; title: string; description: string | null }): TaskAsk | null {
+  const ask = store.get(companyId).asked?.[issue.id];
+  return ask && ask.print === taskPrint(issue) ? ask : null;
+}
+
+/**
+ * Agents made before connections had owners already use the connectors of this
+ * Mac's login. On an install whose team is one person (`people`: how many are on
+ * it, that one the admin) that stays so: each such agent's personal connections
+ * are recorded as lent by that login, once. Nothing is lent to an agent made
+ * later, and nothing at all on a team of several (security re-review R8): one
+ * admin among members never lends members' agents the admin's connectors.
+ */
+export async function recordImpliedLoans(companyId: string, team: Array<{ tag: string; connectors: string[] }>, people: number): Promise<number> {
   if (store.get(companyId).impliedAt) return 0;
-  const loans = admins <= 1 ? team.flatMap((agent) => agent.connectors.filter((label) => isPersonalLabel(label)).map((label) => ({ tag: agent.tag, label }))) : [];
+  const loans = people === 1 ? team.flatMap((agent) => agent.connectors.filter((label) => isPersonalLabel(label)).map((label) => ({ tag: agent.tag, label }))) : [];
   await store.update(companyId, (s) => {
     if (s.impliedAt) return s;
     const mac = { ...(s.lent?.[MAC_LOGIN_ID] ?? {}) };
