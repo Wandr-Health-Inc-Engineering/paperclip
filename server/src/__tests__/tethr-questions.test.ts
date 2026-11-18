@@ -13,7 +13,9 @@ import { runTethrTool, TETHR_TOOL_DEFS } from "../tethr/assistant/tethr-tools.ts
 import { classify } from "../tethr/assistant/policy.ts";
 import { sandboxRefusal } from "../tethr/assistant/sandbox.ts";
 import { answerText, getQuestion, openQuestions, parseAsk, QUESTION_LIMITS, QuestionInputError, questionStore, type Question } from "../tethr/assistant/questions.ts";
-import { questionDmText } from "../tethr/assistant/person-tools.ts";
+import { waitingLine } from "../tethr/slack-waiting.ts";
+import { needsPersonReason } from "../tethr/screen.ts";
+import { slackCardCode } from "../tethr/slack-codes.ts";
 import { agentDenyRules, agentToolRefusal, TEAM_TOOL_NAMES, validateTeamSpec } from "../tethr/team-spec.ts";
 import { executeTeamTask } from "../tethr/team-run.ts";
 import { healTeamIcons, teamConnectorLabels, teamService } from "../tethr/team.ts";
@@ -94,14 +96,14 @@ describe("questions as cards: the pure parts", () => {
     expect(agentToolRefusal(scout, "mcp__tethr__score_list", "Tethr tools")).toMatch(/isn't set up to use Tethr tools/);
   });
 
-  it("tells an owner on Slack that a question waits, without anyone's health details", () => {
-    expect(questionDmText("@paid-ads", question({ question: "Approve a $1,200 test budget?" }))).toContain("*Approve a $1,200 test budget?*");
-    const withHealth = questionDmText("@paid-ads", question({ question: "Reply to Jane Doe about her malaria prescription?" }));
-    expect(withHealth).toBe("@paid-ads has a question for you. Answer it in tethr (Needs you, or the chat).");
-    // A chat that has read connector data: the question's words stay in tethr.
-    expect(questionDmText("tethr", question({ question: "Refund the Acme order?" }), { tainted: true })).toBe("tethr has a question for you. Answer it in tethr (Needs you, or the chat).");
-    // A missing connection is tethr's own wording, so it always goes.
-    expect(questionDmText("@paid-ads", question({ question: "@paid-ads needs Google Ads", connection: { key: "Google Ads" } }), { tainted: true })).toContain("*@paid-ads needs Google Ads*");
+  it("puts a question on its person's Slack waiting list with its words, never someone's health details", () => {
+    // Phase 35: the waiting list (slack-waiting.ts) replaced the "a question is waiting" ping.
+    const q = question({ question: "Approve a $1,200 test budget?" });
+    expect(waitingLine({ id: q.id, kind: "question", from: "@paid-ads", title: q.question })).toBe(
+      `• @paid-ads asks: Approve a $1,200 test budget? · reply *${slackCardCode(q.id)} yes* or *${slackCardCode(q.id)} no*`,
+    );
+    expect(needsPersonReason("Reply to Jane Doe about her malaria prescription?")).not.toBeNull();
+    expect(waitingLine({ id: q.id, kind: "question", from: "@paid-ads", title: "Reply to Jane Doe about her malaria prescription?", private: true })).not.toMatch(/Jane|malaria/);
   });
 });
 

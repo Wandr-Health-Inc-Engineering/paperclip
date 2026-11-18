@@ -118,6 +118,9 @@ export async function maybeAutoSeed(db: Db): Promise<void> {
   // that stays bad reach Slack and the bell.
   const { startHealthWatch } = await import("./health/watch.js");
   startHealthWatch(db);
+  // Phase 35: one living "waiting on you" Slack message per person, kept current.
+  const { startWaitingWatch } = await import("./slack-waiting.js");
+  startWaitingWatch(db);
 }
 
 /**

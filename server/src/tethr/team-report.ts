@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { tethrRouteRuns } from "@paperclipai/db";
+import { tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import type { TethrRouteHop } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { logFailure } from "./best-effort.js";
@@ -10,6 +10,12 @@ import { ownChatsService } from "./own-chats.js";
 import { teamService, type TeamAgent } from "./team.js";
 import { leadNudgeText, reportBody, splitSlackSummary } from "./team-spec.js";
 import type { SlackPoster } from "./watch.js";
+import { openChecklists } from "./assistant/checklists.js";
+import { openQuestions } from "./assistant/questions.js";
+import { maskPrivate, needsPersonReason } from "./screen.js";
+import { postOnlyClient, slackClient, slackReady, type SlackClient } from "./slack-client.js";
+import { prepareForSlack, sendWithFiles, turnFiles, type PrepareDeps, type PreparedFiles } from "./slack-files.js";
+import { countWords, listWords, slackLine, tethrLink } from "./slack-words.js";
 
 // Phase 23: an agent reports back. When an agent finishes work tethr started
 // (a task, or the follow-up after an approval), the result lands in four
@@ -20,9 +26,13 @@ import type { SlackPoster } from "./watch.js";
 //    in the side panel;
 // 2. a note on that chat's next turn, so tethr knows what came back;
 // 3. the bell, for that person;
-// 4. Slack: a DM to the agent's owner (the roster person for its role, else
-//    the admin), else #tethr. Only the headline and the agent's one-line
-//    "Slack summary", never the report (it can mention customers).
+// 4. Slack, only when it's worth it (phase 35): it carries files, something
+//    waits on the person, or the urgency check says now. One message to the
+//    agent's owner (the person it answers to, else the admin), else #tethr: the
+//    agent's name, one sentence of result, what waits on them, a link, and the
+//    files the turn wrote attached. Never the report itself (it can mention
+//    customers), never a task id or "finished … scheduled run". A daily limit, a
+//    pause, a missing connection or an approved action's follow-up never goes.
 
 export const AGENT_REPORT_SOURCE = "tethr-agent-report";
 
@@ -40,6 +50,11 @@ export interface AgentReport {
   runId: string | null;
   /** A sub-task its lead handed out (the lead rolls those up; no nudge). */
   partOfLeadTask?: boolean;
+  /**
+   * Phase 35: the follow-up after a person approved an action. The chat and the
+   * change feed already have it, so nothing goes to Slack.
+   */
+  afterApproval?: boolean;
 }
 
 /** "@scout finished WD-12: Check competitor prices" and friends. */
@@ -104,11 +119,87 @@ async function ownerChannel(db: Db, companyId: string, agent: TeamAgent): Promis
   return admin?.slackId ?? slack.slackChannel();
 }
 
-/** The Slack heads-up: headline, the agent's one-line summary, a link. Never the report. */
-export function reportSlackText(r: AgentReport, summary: string | null): string {
-  const base = (process.env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
-  const link = base ? `\n<${base}/chat?chat=${r.agent.threadId}|Open ${r.agent.tag}'s chat in tethr>` : "";
-  return `*${r.agent.name}* · ${reportHeadline(r)}${summary ? `\n${summary}` : ""}${link}`;
+/** Outcomes that are work done (or not done) for the person: the others (a daily limit, a pause, a missing connection) never reach Slack. */
+const FINISHED_WORK: ReadonlySet<ReportOutcome> = new Set(["done", "update", "waiting", "failed"]);
+
+/** What waits on the agent's person from this agent and its sub-team. */
+export interface WaitingCounts {
+  approvals: number;
+  questions: number;
+  checklists: number;
+}
+
+const waitingTotal = (w: WaitingCounts) => w.approvals + w.questions + w.checklists;
+
+async function waitingFrom(db: Db, companyId: string, agent: TeamAgent): Promise<WaitingCounts> {
+  const team = [agent, ...(agent.lead ? await teamService(db).subTeam(companyId, agent.tag) : [])];
+  const pending = await db
+    .select({ id: tethrOutputs.id })
+    .from(tethrOutputs)
+    .where(and(eq(tethrOutputs.companyId, companyId), inArray(tethrOutputs.agentId, team.map((a) => a.agentId)), inArray(tethrOutputs.status, ["gated", "changes_requested"])));
+  return {
+    approvals: pending.length,
+    questions: team.reduce((n, a) => n + openQuestions(companyId, { agentTag: a.tag }).length, 0),
+    checklists: team.reduce((n, a) => n + openChecklists(companyId, { agentTag: a.tag }).length, 0),
+  };
+}
+
+/** Markdown down to plain words on one line (no marks; a link as its text). */
+function plainWords(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
+    .replace(/[*_`~|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^report\s*:\s*/i, "");
+}
+
+/** A report's first sentence (agents are told to make it the result and what they need). */
+export function leadSentence(body: string): string {
+  const text = plainWords(body);
+  const end = text.search(/[.!?](\s|$)/);
+  return slackLine(end >= 0 ? text.slice(0, end + 1) : text, 240);
+}
+
+/**
+ * The one sentence of result a report's Slack message carries: the agent's
+ * "Slack summary:" line, else its report's first sentence. Either only when it
+ * holds nothing private (a person's health details, a key, an email, a phone
+ * number, a link). The first sentence is the report's own words, so it goes only
+ * to a person's DM and never from a chat that has read connector data. With
+ * neither, a plain line by the outcome.
+ */
+export function reportSentence(r: Pick<AgentReport, "agent" | "outcome" | "identifier">, summary: string | null, body: string, where: { dm: boolean; tainted: boolean }): string {
+  const clean = (text: string) => slackLine((r.identifier ? text.split(r.identifier).join("") : text).replace(/\s+([.,;:])/g, "$1"), 240);
+  const safe = (text: string | null): text is string => !!text && needsPersonReason(text) === null && maskPrivate(text) === text;
+  if (safe(summary)) return clean(summary);
+  const lead = r.agent.sandbox || !where.dm || where.tainted ? null : leadSentence(body);
+  if (safe(lead)) return clean(lead);
+  switch (r.outcome) {
+    case "waiting":
+      return "It needs your approval to go on.";
+    case "failed":
+      return "It couldn't finish this time; the report says why.";
+    default:
+      return "It has a new report for you.";
+  }
+}
+
+/** The Slack message for a report: the agent's name, one sentence, what waits on the person, a link to the report. */
+export function reportSlackText(input: { name: string; sentence: string; waiting: WaitingCounts; href: string | null }): string {
+  const w = input.waiting;
+  const parts = [w.approvals ? countWords(w.approvals, "approval") : null, w.questions ? countWords(w.questions, "question") : null, w.checklists ? countWords(w.checklists, "checklist") : null].filter((p): p is string => !!p);
+  return [
+    `*${slackLine(input.name, 80).replace(/\*/g, "")}*`,
+    input.sentence,
+    parts.length ? `Waiting on you: ${listWords(parts)} (in your waiting list here, or in tethr).` : null,
+    input.href ? tethrLink(input.href, "Open the report in tethr") : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /**
@@ -123,7 +214,16 @@ async function changedInTurn(db: Db, r: Pick<AgentReport, "companyId" | "runId">
   return changes.length ? ` In that turn it changed, by tethr's record: ${changeSummaries(changes).join("; ")}.` : "";
 }
 
-export async function deliverAgentReport(db: Db, r: AgentReport, deps: { post?: SlackPoster } = {}): Promise<{ cardRunId: string }> {
+export interface ReportDeps {
+  /** A stand-in that can only post (older tests). */
+  post?: SlackPoster;
+  /** A full stand-in for Slack (post, edit, delete, upload). */
+  client?: SlackClient;
+  /** How Markdown becomes a PDF (a stand-in for Chromium). */
+  files?: PrepareDeps;
+}
+
+export async function deliverAgentReport(db: Db, r: AgentReport, deps: ReportDeps = {}): Promise<{ cardRunId: string }> {
   const split = splitSlackSummary(r.text);
   const body = reportBody(split.body);
   // Phase 26.6: a sandboxed agent read the open web, so its own summary never
@@ -194,23 +294,35 @@ export async function deliverAgentReport(db: Db, r: AgentReport, deps: { post?: 
     })
     .catch(logFailure("agent report bell", { tag: r.agent.tag }));
 
-  // Phase 26.4: Jev may judge whether it needs the owner now (report.urgency).
-  // A report that can wait is held for the daily review only when that kind is
-  // Automatic and Jev is above its confidence bar.
-  const { reportUrgency } = await import("./decide/points.js");
+  // Phase 26.4: Jev may judge whether it needs the owner now (report.urgency;
+  // a suggestion shows on the card). A report that can wait is held for the daily
+  // review only when that kind is Automatic and Jev is above its confidence bar.
+  const { reportUrgency, URGENCY_NOW } = await import("./decide/points.js");
   const urgency = await reportUrgency(db, r.companyId, { cardRunId: card.id, agentTag: r.agent.tag, headline, summary, body }).catch(() => null);
-  if (!urgency?.hold) await postReportToSlack(db, r, summary, deps.post);
-  return { cardRunId: card.id };
-}
-
-async function postReportToSlack(db: Db, r: AgentReport, summary: string | null, poster: SlackPoster | undefined): Promise<void> {
-  const slack = await import("./slack.js");
-  // Under tests Slack is never configured; an injected poster stands in.
-  if (!poster && !slack.slackConfigured()) return;
-  const post: SlackPoster = poster ?? ((message) => slack.postSlackMessage(message));
+  // Phase 35: Slack only for finished work, and only when it's worth a person's attention.
+  if (urgency?.hold || r.afterApproval || !FINISHED_WORK.has(r.outcome)) return { cardRunId: card.id };
+  const client = deps.client ?? (deps.post ? postOnlyClient(deps.post) : slackReady() ? slackClient() : null);
+  if (!client) return { cardRunId: card.id };
   const channel = await ownerChannel(db, r.companyId, r.agent);
-  const result = await post({ channel, text: reportSlackText(r, summary) }).catch((err) => ({ ok: false, error: String(err) }));
-  if (!result.ok) logger.warn({ companyId: r.companyId, tag: r.agent.tag, error: (result as { error?: string }).error }, "[tethr] agent report Slack post failed");
+  const dm = /^[UWD][A-Z0-9]+$/.test(channel);
+  const tainted = chats.isTainted(r.companyId, r.agent.threadId);
+  // Files the turn wrote: never from a sealed room, never into a channel from a chat that read connector data.
+  const written = r.agent.sandbox || (!dm && tainted) ? [] : turnFiles(await fileHops(db, r.runId));
+  const waiting = await waitingFrom(db, r.companyId, r.agent).catch(() => ({ approvals: 0, questions: 0, checklists: 0 }));
+  if (!written.length && !waitingTotal(waiting) && urgency?.pick !== URGENCY_NOW) return { cardRunId: card.id };
+  const files: PreparedFiles = written.length ? await prepareForSlack(written, deps.files).catch(() => ({ upload: [], inTethr: [], notSent: [] })) : { upload: [], inTethr: [], notSent: [] };
+  const text = reportSlackText({
+    name: r.agent.name,
+    sentence: reportSentence(r, summary, body, { dm, tainted }),
+    waiting,
+    href: chats.chatHref(r.companyId, threadId, card.id),
+  });
+  const sent = await sendWithFiles(client, { channel, text, files }).catch((err) => {
+    logger.warn({ err, tag: r.agent.tag }, "[tethr] agent report Slack post failed");
+    return { ok: false, filesSent: false };
+  });
+  if (!sent.ok) logger.warn({ companyId: r.companyId, tag: r.agent.tag }, "[tethr] agent report Slack post failed");
+  return { cardRunId: card.id };
 }
 
 /** tethr added an agent on its own (Automatic): the bell, and a Slack heads-up to the admin. */

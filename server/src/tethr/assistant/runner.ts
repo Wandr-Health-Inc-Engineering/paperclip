@@ -990,6 +990,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         outcome: status !== "done" ? "failed" : approved ? "done" : "update",
         text: text || error || "",
         runId,
+        // Phase 35: an approved action finishing is in the chat and the change feed; no Slack receipt.
+        afterApproval: approved,
       }).catch(() => {});
     }
   }
@@ -1029,7 +1031,14 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     place.queue.splice(place.index, 1);
     queuedEdits.delete(runId);
     turnJobs.delete(runId);
+    // Phase 35: a message asked in Slack and taken back says so where its "Working on it…" was.
+    const slackTarget = slackTargets.get(runId);
     slackTargets.delete(runId);
+    if (slackTarget?.placeholder) {
+      void import("../slack-chat.js")
+        .then((m) => m.postToSlackTarget(slackTarget, "Taken back before it ran."))
+        .catch(logFailure("telling Slack a message was taken back", { runId }));
+    }
     await db.delete(tethrRouteRuns).where(and(eq(tethrRouteRuns.id, runId), eq(tethrRouteRuns.status, "queued")));
     return true;
   }

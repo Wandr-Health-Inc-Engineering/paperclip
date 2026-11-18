@@ -141,6 +141,7 @@ async function slackFacts(): Promise<SlackFacts> {
     socketConnected: socket.connected,
     starting: process.uptime() * SECOND < SLACK_STARTING_MS,
     signingSecret: Boolean(process.env.SLACK_SIGNING_SECRET?.trim()),
+    filesBlocked: (await import("./slack-client.js")).slackFilesBlockedSince() !== null,
   };
 }
 

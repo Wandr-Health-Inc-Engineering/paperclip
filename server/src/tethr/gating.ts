@@ -14,9 +14,10 @@ import { driveService } from "./drive.js";
 import { instantiateAgentFromSpec } from "./factory.js";
 import type { Decider } from "./identity.js";
 import type { ReplaceChange } from "./memory/notes.js";
-import { slackDecisionWords } from "./slack-codes.js";
 import { notificationService } from "./notify.js";
 import { trackerService, type TrackerName } from "./state.js";
+import { madeInPersonTurn } from "./person-turns.js";
+import { waitingChanged } from "./waiting-events.js";
 
 // The compliance layer. Anything medical / public-facing / spend / PR is
 // created as a *gated* output with a linked core approval. The ONLY way an
@@ -206,29 +207,16 @@ export function gatingService(db: Db) {
       }
     }
 
-    // Buzz the responsible agent's overseer on Slack (heartbeat FYIs + things
-    // that still need a human). Best-effort; dynamic import dodges a cycle.
-    try {
-      const { dmOverseer } = await import("./slack.js");
-      // A card asked from a Slack conversation (phase 26.1) is asked there instead.
+    // Phase 35: a card that waits joins its person's "waiting on you" list on Slack
+    // (slack-waiting.ts), instead of a DM per card. An agent's card, or one from work
+    // tethr started, tells them once per batch. One made in a person's own turn (they're
+    // looking at it), one asked in a Slack conversation (asked there) or one applied on
+    // its own only keeps the list current. Nothing is posted for a deliverable that
+    // was simply filed: it shows in the chat and the Drive.
+    if (gated) {
       const askedInSlack = Boolean((input.meta as Record<string, unknown> | undefined)?.slack);
-      if (gated && !autoApproved && !askedInSlack) {
-        await dmOverseer(
-          db,
-          input.companyId,
-          input.agentTag,
-          approvalDmText(input.agentTag, input.title, output.id),
-        );
-      } else if (input.heartbeatRunId) {
-        await dmOverseer(
-          db,
-          input.companyId,
-          input.agentTag,
-          `${input.agentTag} filed: *${input.title}* — open it in the Drive (00 Tethr).`,
-        );
-      }
-    } catch (err) {
-      logger.warn({ err }, "[tethr] overseer buzz failed");
+      const loud = !autoApproved && !askedInSlack && !(await madeInPersonTurn(db, input.routeRunId).catch(() => false));
+      waitingChanged(input.companyId, loud ? { loud: output.id } : {});
     }
 
     return getOutput(input.companyId, output.id);
@@ -435,6 +423,8 @@ export function gatingService(db: Db) {
    */
   async function decide(input: DecideInput) {
     const result = await decideOutput(input);
+    // Phase 35: whoever decided it, wherever, the Slack "waiting on you" lists follow.
+    waitingChanged(input.companyId);
     try {
       const after = await getOutput(input.companyId, input.outputId);
       const meta = (after?.meta ?? {}) as Record<string, unknown>;
@@ -1282,15 +1272,6 @@ export function cardClosedByCommentNote(title: string): string {
 export function cardCommentText(title: string, comment: string): string {
   const about = title.length > 120 ? `${title.slice(0, 120)}…` : title;
   return `About your request "${about}": ${comment}`;
-}
-
-/** The Slack DM for a card that needs a person: who's asking, what for, and a
- * link straight to it when tethr has a public URL. */
-export function approvalDmText(agentTag: string, title: string, outputId: string): string {
-  const base = (process.env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
-  const where = base ? `<${base}/queue/${outputId}|Review it in tethr>` : "Review it in tethr's Queue or the chat.";
-  // A reply decides it only by naming its code (security audit 2026-11-13, A5).
-  return `${agentTag} needs your approval: *${title}*. ${where} Or ${slackDecisionWords(outputId)} here.`;
 }
 
 function labelForSensitivity(s: TethrSensitivity): string {

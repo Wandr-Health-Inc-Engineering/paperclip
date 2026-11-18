@@ -49,9 +49,10 @@ import { handlePostToolUse, handlePreToolUse } from "../tethr/assistant/hook-han
 import { runTethrTool, TETHR_TOOL_DEFS, TETHR_TOOLS_LABEL, TETHR_TOOLS_SERVER } from "../tethr/assistant/tethr-tools.js";
 import { classify, decide, kindsForConnector } from "../tethr/assistant/policy.js";
 import { AGENT_ALWAYS_TOOLS, agentToolRefusal, TEAM_TOOL_NAMES, TeamInputError } from "../tethr/team-spec.js";
-import { answerQuestion, answerText, closeQuestionsAnsweredInChat, getQuestion, QUESTION_LIMITS, QuestionInputError, questionsByRun } from "../tethr/assistant/questions.js";
+import { closeQuestionsAnsweredInChat, QUESTION_LIMITS, questionsByRun } from "../tethr/assistant/questions.js";
 import { checklistDismissedNote, checklistDoneText, ChecklistInputError, checklistsByRun, dismissChecklist, getChecklist, setChecklistStep } from "../tethr/assistant/checklists.js";
-import { settleConnectionCard, stillMissing, withAccess } from "../tethr/team-needs.js";
+import { withAccess } from "../tethr/team-needs.js";
+import { AnswerRefused, answerQuestionAs, sendCardAnswer as sendCardAnswerInChat } from "../tethr/answer-question.js";
 import { connectionCardsOnCreationTurns, needsYouOnReportCards } from "../tethr/needs-you.js";
 import { teamService } from "../tethr/team.js";
 import {
@@ -101,7 +102,7 @@ import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { isInstanceAdmin, refuse, requirePerson, requireRight } from "./tethr-people.js";
 import { chatGuards } from "./tethr-chat-access.js";
 import { actedBy, callerOf, deciderOf, meView, signInNames, type Caller } from "../tethr/identity.js";
-import { canAnswer, canChangeAgent, canChangeMessage } from "../tethr/rights.js";
+import { canAnswer, canChangeMessage } from "../tethr/rights.js";
 import { cardRightsService, shownReviewer, withoutSignIns, type AskedItem } from "../tethr/card-rights.js";
 import { cardVisibilityService } from "../tethr/card-visibility.js";
 import { connectionRefusal } from "../tethr/connections/owners.js";
@@ -120,7 +121,7 @@ import { sealedThreadTag } from "../tethr/learn/learner.js";
 import { roomDir } from "../tethr/learn/rooms.js";
 import { STUDY_CARD_SOURCE } from "../tethr/learn/study.js";
 import { studyCardOf } from "../tethr/learn/studies.js";
-import { answeredByText, systemThreads } from "../tethr/own-chats.js";
+import { systemThreads } from "../tethr/own-chats.js";
 
 const execFileAsync = promisify(execFile);
 let cachedSha: string | null = null;
@@ -178,13 +179,8 @@ export function tethrRoutes(db: Db) {
    * brain, with their connections), naming who answered: the answerer's login, connections
    * and notes never enter a conversation that isn't theirs.
    */
-  const sendCardAnswer = async (caller: Caller, companyId: string, threadId: string, text: string, requestedByUserId: string | null) => {
-    const runner = getAssistantRunner(db);
-    if (await chatGuard.own.owns(companyId, caller, threadId)) {
-      return runner.send({ companyId, threadId, text, kind: "card", requestedByUserId, fromMemberId: caller.memberId });
-    }
-    return runner.send({ companyId, threadId, kind: "system", text: answeredByText(caller.name ?? "Someone on the team", text) });
-  };
+  const sendCardAnswer = (caller: Caller, companyId: string, threadId: string, text: string, requestedByUserId: string | null) =>
+    sendCardAnswerInChat(db, companyId, { role: caller.role, memberId: caller.memberId, name: caller.name, userId: requestedByUserId }, threadId, text);
   /**
    * Security re-review R5: a core run of a team agent or of tethr is a turn of a chat (the
    * agent's own, or tethr's Operations chat), and its summary, log excerpt and error carry
@@ -1098,41 +1094,24 @@ export function tethrRoutes(db: Db) {
     if (refuseTooLong(res, req.body?.comment, QUESTION_LIMITS.comment, "comment")) return;
     const actor = getActorInfo(req);
     const userId = actor.actorType === "user" ? actor.actorId : null;
-    let question;
-    let startedTasks = 0;
     try {
-      // A connection card settles the need before it closes, so a "connected" that
-      // isn't true yet leaves the card open and says what's still missing.
-      const asked = getQuestion(companyId, req.params.id as string);
-      if (asked && !(await mayAnswer(caller, companyId, asked, res))) return;
-      const choice = typeof req.body?.choice === "string" ? req.body.choice : "";
-      if (asked?.status === "open" && asked.connection && (choice === "connected" || choice === "without" || choice === "grant" || choice === "grant_auto")) {
-        // "Give it access" is for an agent's card about a connection that works.
-        if ((choice === "grant" || choice === "grant_auto") && !asked.agentTag) throw new QuestionInputError("Only an agent's card can give access.");
-        // Giving a tool changes the agent's settings: its person or an admin, not merely whoever was asked.
-        if ((choice === "grant" || choice === "grant_auto") && !canChangeAgent(caller, await cardRights.askFactsFor(companyId, asked))) {
-          refuse(res, `Only an admin or ${asked.agentTag}'s person can give it access.`);
-          return;
-        }
-        const missing = choice !== "without" ? stillMissing(companyId, asked.connection.key) : null;
-        if (missing) throw new QuestionInputError(missing);
-        ({ startedTasks } = await settleConnectionCard(db, companyId, asked, choice, { userId }));
+      // Phase 35: one path for every door (a reply in Slack answers the same way).
+      const answerer = { role: caller.role, memberId: caller.memberId, name: caller.name, by: actor.actorId, userId };
+      const { question, startedTasks, ids } = await answerQuestionAs(db, companyId, answerer, req.params.id as string, { choice: req.body?.choice, comment: req.body?.comment });
+      // Work that was waiting on it has started: the news rides along as a note, not as a second turn.
+      if (startedTasks > 0 || !ids) {
+        res.json({ question, startedTasks, threadId: question.threadId, routeRunId: null });
+        return;
       }
-      question = await answerQuestion(companyId, req.params.id as string, { choice: req.body?.choice, comment: req.body?.comment, ...answererOf(caller, actor.actorId) });
+      res.json({ question, ...ids });
     } catch (err) {
-      if (err instanceof QuestionInputError || err instanceof TeamInputError) {
-        res.status(409).json({ error: err.message });
+      if (err instanceof AnswerRefused) {
+        if (err.status === 403) refuse(res, err.message);
+        else res.status(409).json({ error: err.message });
         return;
       }
       throw err;
     }
-    // Work that was waiting on it has started: the news rides along as a note, not as a second turn.
-    if (startedTasks > 0) {
-      res.json({ question, startedTasks, threadId: question.threadId, routeRunId: null });
-      return;
-    }
-    const ids = await sendCardAnswer(caller, companyId, question.threadId, answerText(question), userId);
-    res.json({ question, ...ids });
   });
 
   // A checklist tethr or an agent handed the person: tick steps as they go. Ticking

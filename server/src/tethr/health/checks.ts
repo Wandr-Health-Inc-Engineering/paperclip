@@ -104,16 +104,22 @@ export interface SlackFacts {
   starting: boolean;
   /** A signing secret is set: the Events address checks who is calling. */
   signingSecret: boolean;
+  /** Phase 35: Slack refused tethr's last file upload for a missing permission (files:write). */
+  filesBlocked?: boolean;
 }
+
+/** What the Slack check says when everything else is fine but files can't go. */
+export const SLACK_FILES_BLOCKED = "Slack can't receive files: add the files:write scope.";
 
 export function slackCheck(facts: SlackFacts): HealthCheck {
   if (!facts.botToken) return check("slack", "Slack", "warn", "Slack isn't connected, so alerts and reports reach only the bell in tethr.");
+  const ok = (detail: string) => (facts.filesBlocked ? check("slack", "Slack", "warn", SLACK_FILES_BLOCKED) : check("slack", "Slack", "ok", detail));
   if (facts.socketMode) {
-    if (facts.socketConnected) return check("slack", "Slack", "ok", "Slack is connected: tethr can post and hears messages.");
+    if (facts.socketConnected) return ok("Slack is connected: tethr can post and hears messages.");
     if (facts.starting) return check("slack", "Slack", "warn", "Slack is still connecting after a restart.");
     return check("slack", "Slack", "bad", "The connection to Slack is down, so tethr can't hear messages sent there.");
   }
-  if (facts.signingSecret) return check("slack", "Slack", "ok", "tethr can post to Slack, and Slack's events are checked with the signing secret.");
+  if (facts.signingSecret) return ok("tethr can post to Slack, and Slack's events are checked with the signing secret.");
   return check("slack", "Slack", "warn", "tethr can post to Slack but can't hear it: no app token or signing secret is set.");
 }
 

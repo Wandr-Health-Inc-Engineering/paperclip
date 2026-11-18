@@ -19,6 +19,9 @@ import { takeNotes } from "../tethr/chats.ts";
 import { updateIntegrations } from "../tethr/integrations.ts";
 import { setRoster } from "../tethr/overseers.ts";
 import { deliverAgentReport, reportHeadline } from "../tethr/team-report.ts";
+import { resetSlackFilesStateForTests, setSlackClientForTests, slackFilesBlockedSince } from "../tethr/slack-client.ts";
+import { slackCheck } from "../tethr/health/checks.ts";
+import { fakeSlack } from "./helpers/fake-slack.js";
 import { teamService, agentThreadId, type TeamAgent } from "../tethr/team.ts";
 import {
   agentDenyRules,
@@ -388,34 +391,100 @@ describePg("tethr team — agents that work in their own chats and report back",
     }
   });
 
-  it("reports to the owner on Slack (else the admin, else #tethr), with only the headline and summary", async () => {
+  it("reports to the owner on Slack only when it's worth it: files, something waiting, or urgent", async () => {
     await setRoster(companyId, { growth: { name: "Mark", slackId: "U0GROWTH" } });
-    const posts: Array<{ channel?: string; text: string }> = [];
-    const post = async (m: { channel?: string; text: string }) => {
-      posts.push(m);
-      return { ok: true };
-    };
-    await deliverAgentReport(
-      db,
-      { companyId, agent: scout, title: "Check prices", identifier: "WD-50", outcome: "done", text: "Acme raised prices for customer jane@x.com.\n\nSlack summary: One competitor raised prices.", runId: null },
-      { post },
-    );
-    expect(posts).toHaveLength(1);
-    expect(posts[0].channel).toBe("U0GROWTH");
-    expect(posts[0].text).toContain("@price-scout finished WD-50: Check prices");
-    expect(posts[0].text).toContain("One competitor raised prices.");
-    expect(posts[0].text).not.toContain("jane@x.com");
+    const fake = fakeSlack();
+    const report = (patch: Partial<Parameters<typeof deliverAgentReport>[1]> = {}) =>
+      deliverAgentReport(
+        db,
+        { companyId, agent: scout, title: "Check prices", identifier: "WD-50", outcome: "done", text: "Acme raised prices for customer jane@x.com.\n\nSlack summary: One competitor raised prices.", runId: null, ...patch },
+        { client: fake.client, files: { renderPdf: async (title, md) => Buffer.from(`PDF ${title}: ${md.length}`) } },
+      );
+
+    // Routine progress with nothing to show or decide: the card and the bell, no Slack.
+    await report();
+    expect(fake.posts).toHaveLength(0);
+
+    // Something waits on its person: one message, the agent's name, one sentence, what waits.
+    const waiting = await gatingService(db).createOutput({ companyId, agentId: scout.agentId, agentTag: scout.tag, kind: "external_action", title: "Email the price table", body: "x", sensitivity: "external" });
+    try {
+      await report();
+      expect(fake.posts).toHaveLength(1);
+      expect(fake.posts[0]!.channel).toBe("U0GROWTH");
+      expect(fake.posts[0]!.text.split("\n")).toEqual(["*Price Scout*", "One competitor raised prices.", "Waiting on you: 1 approval (in your waiting list here, or in tethr)."]);
+      expect(fake.posts[0]!.text).not.toMatch(/WD-50|finished|scheduled run|jane@x\.com/);
+
+      // A daily limit, a pause or a missing connection isn't finished work: never Slack, waiting or not.
+      fake.reset();
+      for (const outcome of ["capped", "skipped", "held"] as const) await report({ outcome });
+      // Nor is an approved action's follow-up: the chat and the change feed have it.
+      await report({ afterApproval: true, title: "Email the price table (after your approval)" });
+      expect(fake.posts).toHaveLength(0);
+      expect(fake.uploads).toHaveLength(0);
+    } finally {
+      await gatingService(db).decide({ companyId, outputId: waiting!.id, decision: "reject", reviewer: "mark" });
+    }
+
+    // Files the turn wrote go with it, as real files: Markdown as a PDF.
+    const filesDir = path.join(dir, "workspace", "files", "pricing");
+    fs.mkdirSync(filesDir, { recursive: true });
+    fs.writeFileSync(path.join(filesDir, "week.md"), "# Prices\n\n| Clinic | Price |\n|---|---|\n| A | $49 |\n");
+    fs.writeFileSync(path.join(filesDir, "raw.csv"), "clinic,price\nA,49\n");
+    const hop = (file: string) => ({ layer: "tool" as const, actorTag: "tethr", decision: "wrote a file", reason: "", at: new Date().toISOString(), tool: "Write", status: "ok" as const, file });
+    const [turn] = await db
+      .insert(tethrRouteRuns)
+      .values({ companyId, requestText: "Task WD-51: Check prices", invocationSource: "chat", threadId: scout.threadId, sourceKey: "chat-system", status: "done", hops: [hop("files/pricing/week.md"), hop("files/pricing/raw.csv"), hop("Memory.md")] })
+      .returning();
+    fake.reset();
+    await report({ text: "Report:\nPrices are in this week's table.\n\nSlack summary: Two competitors raised prices.", runId: turn!.id });
+    expect(fake.posts).toHaveLength(0);
+    expect(fake.uploads).toHaveLength(1);
+    expect(fake.uploads[0]!.channel).toBe("U0GROWTH");
+    expect(fake.uploads[0]!.files.map((f) => f.name)).toEqual(["week.pdf", "raw.csv"]);
+    expect(fake.uploads[0]!.files[0]!.data.toString()).toMatch(/^PDF week:/);
+    expect(fake.uploads[0]!.comment).toBe("*Price Scout*\nTwo competitors raised prices.");
+
+    // Without the files:write scope the files can't go: the text goes alone, naming them, and health says how to fix it.
+    fake.reset();
+    fake.uploadError = "missing_scope";
+    await report({ text: "Report:\nPrices are in this week's table.\n\nSlack summary: Two competitors raised prices.", runId: turn!.id });
+    expect(fake.posts).toHaveLength(1);
+    expect(fake.posts[0]!.text).toBe("*Price Scout*\nTwo competitors raised prices.\nFiles in tethr: week.md and raw.csv.");
+    expect(slackFilesBlockedSince()).not.toBeNull();
+    expect(slackCheck({ botToken: true, socketMode: true, socketConnected: true, starting: false, signingSecret: false, filesBlocked: true })).toMatchObject({ status: "warn", detail: "Slack can't receive files: add the files:write scope." });
+    fake.uploadError = null;
+    await report({ text: "Slack summary: Two competitors raised prices.", runId: turn!.id });
+    expect(slackFilesBlockedSince()).toBeNull();
+
+    // A file with a person's health details isn't sent: it's named instead.
+    fs.writeFileSync(path.join(filesDir, "raw.csv"), "name,note\nJane Doe,Jane Doe was diagnosed with malaria last week\n");
+    fake.reset();
+    await report({ text: "Slack summary: Two competitors raised prices.", runId: turn!.id });
+    expect(fake.uploads[0]!.files.map((f) => f.name)).toEqual(["week.pdf"]);
+    expect(fake.uploads[0]!.comment).toContain("Not attached: raw.csv (it has private details). Open it in tethr.");
+    resetSlackFilesStateForTests();
     expect(reportHeadline({ agent: scout, title: "Check prices", identifier: null, outcome: "waiting" })).toBe("@price-scout needs your approval to finish Check prices");
   });
 
   it("reports an agent's follow-up after an approval, and writes the team into CLAUDE.md", async () => {
     const before = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, companyId), eq(tethrRouteRuns.sourceKey, "tethr-agent-report")));
-    await getAssistantRunner(db).send({ companyId, threadId: scout.threadId, kind: "system", text: "Approved: Share the pricing table with the team" });
-    const after = await waitFor(async () => {
-      const rows = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, companyId), eq(tethrRouteRuns.sourceKey, "tethr-agent-report")));
-      return rows.length > before.length ? rows : null;
-    });
-    expect(after.some((r) => r.requestText === "@price-scout finished Share the pricing table with the team (after your approval)")).toBe(true);
+    // Phase 35: an approved action finishing never goes to Slack, even with something else waiting on its person.
+    const fake = fakeSlack();
+    setSlackClientForTests(fake.client);
+    const waiting = await gatingService(db).createOutput({ companyId, agentId: scout.agentId, agentTag: scout.tag, kind: "external_action", title: "Email the price table", body: "x", sensitivity: "external" });
+    try {
+      await getAssistantRunner(db).send({ companyId, threadId: scout.threadId, kind: "system", text: "Approved: Share the pricing table with the team" });
+      const after = await waitFor(async () => {
+        const rows = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, companyId), eq(tethrRouteRuns.sourceKey, "tethr-agent-report")));
+        return rows.length > before.length ? rows : null;
+      });
+      expect(after.some((r) => r.requestText === "@price-scout finished Share the pricing table with the team (after your approval)")).toBe(true);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(fake.posts).toHaveLength(0);
+    } finally {
+      setSlackClientForTests(null);
+      await gatingService(db).decide({ companyId, outputId: waiting!.id, decision: "reject", reviewer: "mark" });
+    }
     const claudeMd = fs.readFileSync(path.join(dir, "workspace", "CLAUDE.md"), "utf8");
     expect(claudeMd).toContain("## Your team");
     expect(claudeMd).toContain("- @price-scout (Price Scout): Competitor pricing watch.");

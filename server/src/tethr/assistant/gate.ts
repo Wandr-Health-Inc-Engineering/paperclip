@@ -24,6 +24,8 @@ export interface SlackReplyTarget {
   dm: boolean;
   /** Who asked (Slack member ID): an answer that shouldn't go in a channel goes to them. */
   askedBy: string;
+  /** Phase 35: the "Working on it…" message posted when it was asked; the answer edits it. */
+  placeholder?: { channel: string; ts: string };
 }
 
 export interface HookTokenContext {

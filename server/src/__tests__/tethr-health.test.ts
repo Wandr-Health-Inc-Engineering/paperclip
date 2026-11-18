@@ -106,6 +106,10 @@ describe("each health check: ok, warn and bad", () => {
     expect(slackCheck({ ...off, botToken: true, socketMode: true, socketConnected: true })).toMatchObject({ status: "ok" });
     expect(slackCheck({ ...off, botToken: true, socketMode: true, starting: true })).toMatchObject({ status: "warn", detail: "Slack is still connecting after a restart." });
     expect(slackCheck({ ...off, botToken: true, socketMode: true })).toMatchObject({ status: "bad", detail: "The connection to Slack is down, so tethr can't hear messages sent there." });
+    // Phase 35: Slack refused a file upload for a missing permission: one plain sentence, no names.
+    expect(slackCheck({ ...off, botToken: true, socketMode: true, socketConnected: true, filesBlocked: true })).toMatchObject({ status: "warn", detail: "Slack can't receive files: add the files:write scope." });
+    expect(slackCheck({ ...off, botToken: true, signingSecret: true, filesBlocked: true })).toMatchObject({ status: "warn", detail: "Slack can't receive files: add the files:write scope." });
+    expect(slackCheck({ ...off, botToken: true, socketMode: true, filesBlocked: true })).toMatchObject({ status: "bad" });
   });
 
   it("the Drive folder counts only when one is set", () => {
