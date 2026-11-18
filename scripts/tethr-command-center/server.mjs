@@ -241,6 +241,7 @@ async function readBody(req) {
 // then read this folder from the browser; such a request carries that domain in
 // its Host header, so anything else is refused.
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const ALLOWED_ORIGINS = new Set([...ALLOWED_HOSTS].map((h) => `http://${h}`));
 
 const server = createServer(async (req, res) => {
   if (!ALLOWED_HOSTS.has(String(req.headers.host ?? "").toLowerCase())) {
@@ -255,6 +256,15 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/api/file") return sendJson(res, 200, await apiFile(url.searchParams.get("path")));
 
     if (req.method === "POST") {
+      // A page on another site can send a "simple" POST here without asking first (no-cors):
+      // only JSON from this app's own page may change anything (audit M5, 2026-11-11).
+      // A JSON content type forces the browser to ask first, which this server never answers,
+      // and a browser always names the page's origin on a POST.
+      const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+      const origin = req.headers.origin;
+      if (type !== "application/json" || (origin !== undefined && !ALLOWED_ORIGINS.has(String(origin).toLowerCase()))) {
+        return sendJson(res, 403, { error: "Changes come only from the Command Center's own page" });
+      }
       const body = await readBody(req);
       if (path === "/api/folder") return sendJson(res, 200, await apiFolder(body));
       if (path === "/api/rename") return sendJson(res, 200, await apiRename(body));

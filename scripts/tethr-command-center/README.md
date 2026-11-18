@@ -30,8 +30,9 @@ open "build/Tethr Command Center.app"       # or double-click it in Finder
   `/Applications` or the Dock. Rebuild to pick up UI changes.
 - First launch may show macOS Gatekeeper ("unidentified developer") — **right-click → Open**
   once, or the build already ad-hoc-signs + clears quarantine so it usually opens directly.
-- The `Open Tethr Command Center.command` in the **00 Tethr** Drive folder opens this app if
-  it's built (else falls back to the browser version).
+- Open it from `/Applications` or the Dock. **Never keep a launcher (a `.command` or any script)
+  in the shared 00 Tethr folder:** anyone who can edit that folder could change what it runs on
+  your Mac when you double-click it (security audit M8, 2026-11-11).
 
 ## Browser version
 
