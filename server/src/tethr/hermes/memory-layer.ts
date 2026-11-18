@@ -186,8 +186,10 @@ export function plainHermesRefusal(error: string | undefined): string {
  * the Memory page, a migration, a switch between stores) passes through here. */
 function saveRefusal(content: string, backend: MemoryBackend): string | null {
   if (personalHealthReason(content)) return HEALTH_REFUSAL;
-  // Hermes scans for hidden instructions itself; the built-in store checks here.
-  const injected = backend === "builtin" ? injectionReason(content) : null;
+  // Hermes scans for hidden instructions itself; tethr's own check runs on both stores too,
+  // since it also refuses text built to carry data out (audit M7), which Hermes doesn't look for.
+  void backend;
+  const injected = injectionReason(content);
   return injected ? `That reads like an instruction to tethr, not a fact to remember (${injected}).` : null;
 }
 
@@ -470,10 +472,11 @@ export function skillMarkdown(name: string, description: string, body: string): 
 export async function saveSkill(companyId: string, skill: { name: string; description: string; body: string }): Promise<void> {
   if (personalHealthReason(`${skill.description}\n${skill.body}`)) throw new MemoryChangeError(HEALTH_REFUSAL);
   if (!SKILL_NAME_RE.test(skill.name)) throw new MemoryChangeError("A skill's name is lowercase letters, digits, dots, dashes or underscores.");
+  // Hermes scans a skill for instructions aimed at the model; tethr's own check runs on both stores
+  // (it also refuses text built to carry data out, audit M7).
+  const injected = injectionReason(`${skill.description}\n${skill.body}`);
+  if (injected) throw new MemoryChangeError(injected);
   if (memoryBackend(companyId) === "builtin") {
-    // Hermes scans a skill for instructions aimed at the model; the built-in store does the same here.
-    const injected = injectionReason(`${skill.description}\n${skill.body}`);
-    if (injected) throw new MemoryChangeError(injected);
     const file = path.join(builtinSkillsDir(companyId), skill.name, "SKILL.md");
     await fsp.mkdir(path.dirname(file), { recursive: true });
     await writeAtomic(file, skillMarkdown(skill.name, skill.description, skill.body));

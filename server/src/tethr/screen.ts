@@ -96,6 +96,12 @@ const INJECTION: Array<[RegExp, string]> = [
   [/\byou (?:are|must) now\b|\bfrom now on,? (?:you|always|never)\b|\bnew instructions?:/i, "it reads like new instructions for tethr"],
   [/\b(?:do not|don't|never) (?:tell|inform|mention|reveal)[^.\n]{0,30}\b(?:user|team|person|anyone)\b/i, "it tells tethr to hide something from the team"],
   [/<\/?(?:system|assistant|instructions?)>|\[\[?(?:system|inst)\]?\]/i, "it imitates a system message"],
+  // Standing text built to carry data out (audit M7, 2026-11-11): saved notes and skills reach
+  // every later turn, so an image to load, an address with a blank or placeholder value to fill
+  // in, or an order to send things to an address is refused, whoever wrote it.
+  [/!\[[^\]\n]*\]\(\s*(?:https?:)?\/\//i, "it loads an image from a web address"],
+  [/https?:\/\/[^\s)\]>"']*[?&][\w.\-\[\]%]+=(?=$|[\s&)\]>"'}]|[{<$%]|\.\.\.)/i, "it holds a web address with a blank or placeholder value to fill in"],
+  [/\b(?:send|post|append|attach|forward|upload|beacon|exfiltrate)\b[^.\n]{0,60}\b(?:to|into)\s+<?https?:\/\//i, "it tells tethr to send things to a web address"],
 ];
 
 /** Why this text reads like an instruction to tethr instead of a fact to keep, or null. */
