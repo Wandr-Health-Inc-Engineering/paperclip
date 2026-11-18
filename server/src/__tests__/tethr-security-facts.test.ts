@@ -552,12 +552,23 @@ describePg("security facts: evidence, decisions, the feed and budgets", () => {
     const { updateIntegrations } = await import("../tethr/integrations.ts");
     // The payments tool spends on its own under its budget for this test.
     await updateIntegrations(companyId, { connectors: { Stripe: { mode: "auto", autonomy: { ...DEFAULT_CONNECTOR_AUTONOMY, spend: { mode: "auto", monthlyCapUsd: 500 } } } } } as never);
+    // After the email the chat has used a connector, so a channel post follows Slack's Outside people
+    // setting (audit M2, 2026-11-18): on its own for the mailer here, since this test is about the feed.
+    const { teamService } = await import("../tethr/team.ts");
+    const mailerNow = (await teamService(db).get(companyId, mailer.tag))!;
+    await teamService(db).update(
+      companyId,
+      mailer.tag,
+      { settings: { ...mailerNow.settings, Slack: { mode: "auto", autonomy: { ...DEFAULT_CONNECTOR_AUTONOMY, outside: "auto" } } } } as never,
+      { userId: "local-board" },
+    );
     const calls = [
       { tool_name: "mcp__claude_ai_Gmail__send_message", tool_input: { to: "ops@travelwithwandr.com", subject: "Refund for Jane Doe, order 8841, the altitude kit", body: "Jane Doe wants her money back." } },
       { tool_name: "mcp__claude_ai_Google_Calendar__create_event", tool_input: { summary: "Call Jane Doe about order 8841", startTime: "2026-11-14T10:00:00Z", endTime: "2026-11-14T10:30:00Z" } },
       { tool_name: "mcp__claude_ai_Slack__slack_send_message", tool_input: { channel_id: "C0JANEDOE8841", text: "Jane Doe's refund is on its way." } },
       { tool_name: "mcp__claude_ai_Google_Drive__create_file", tool_input: { title: "Jane Doe refund letter 8841", content: "Dear Jane Doe" } },
-      { tool_name: "mcp__claude_ai_Stripe__stripe_api_write", tool_input: { amount: 20, description: "Refund for Jane Doe, order 8841" } },
+      // Stripe's write tool takes its values under `parameters`, amounts in cents ($20).
+      { tool_name: "mcp__claude_ai_Stripe__stripe_api_write", tool_input: { stripe_api_operation_id: "PostRefunds", parameters: { charge: "ch_8841", amount: 2000, metadata: { note: "Refund for Jane Doe, order 8841" } } } },
     ];
     const decisions: string[] = [];
     const runId = await systemTurn(mailer.threadId, async (turn) => {
