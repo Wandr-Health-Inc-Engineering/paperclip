@@ -3,6 +3,7 @@ import {
   applyCompanyPrefix,
   extractCompanyPrefixFromPath,
   isBoardPathWithoutPrefix,
+  TETHR_ROUTE_ROOTS,
   toCompanyRelativePath,
 } from "./company-routes";
 
@@ -34,5 +35,14 @@ describe("company routes", () => {
     expect(applyCompanyPrefix("/search", "PAP")).toBe("/PAP/search");
     expect(applyCompanyPrefix("/search?q=hello%20world", "PAP")).toBe("/PAP/search?q=hello%20world");
     expect(toCompanyRelativePath("/PAP/search?q=foo")).toBe("/search?q=foo");
+  });
+
+  it("never reads a bare tethr page as a company prefix", () => {
+    for (const root of TETHR_ROUTE_ROOTS) {
+      expect(isBoardPathWithoutPrefix(`/${root}`)).toBe(true);
+      expect(extractCompanyPrefixFromPath(`/${root}`)).toBeNull();
+      expect(applyCompanyPrefix(`/${root}`, "WD")).toBe(`/WD/${root}`);
+    }
+    expect(applyCompanyPrefix("/chat?chat=new", "WD")).toBe("/WD/chat?chat=new");
   });
 });

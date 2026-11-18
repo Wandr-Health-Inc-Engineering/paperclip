@@ -52,6 +52,7 @@ import { BoardClaimPage } from "./pages/BoardClaim";
 import { CliAuthPage } from "./pages/CliAuth";
 import { InviteLandingPage } from "./pages/InviteLanding";
 import { NotFoundPage } from "./pages/NotFound";
+import { TETHR_ROUTE_ROOTS } from "./lib/company-routes";
 import { TethrChat } from "./pages/tethr/TethrChat";
 import { TethrGrowth } from "./pages/tethr/TethrGrowth";
 import { TethrSkills } from "./pages/tethr/TethrSkills";
@@ -350,6 +351,7 @@ export function App() {
           <Route path="execution-workspaces/:workspaceId/runtime-logs" element={<UnprefixedBoardRedirect />} />
           <Route path="execution-workspaces/:workspaceId/issues" element={<UnprefixedBoardRedirect />} />
           <Route path="execution-workspaces/:workspaceId/routines" element={<UnprefixedBoardRedirect />} />
+          {TETHR_ROUTE_ROOTS.map((root) => <Route key={root} path={`${root}/*`} element={<UnprefixedBoardRedirect />} />)}
           <Route path=":companyPrefix" element={<Layout />}>
             {boardRoutes()}
           </Route>

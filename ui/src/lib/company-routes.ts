@@ -1,3 +1,24 @@
+// tethr's own pages. A bare one (/chat) is sent to the company like /issues is
+// (App.tsx), and none of these can be read as a company prefix.
+export const TETHR_ROUTE_ROOTS = [
+  "growth",
+  "growth-map",
+  "learning",
+  "chat",
+  "console",
+  "company-view",
+  "queue",
+  "drive",
+  "runs",
+  "budgets",
+  "audit",
+  "crew",
+  "tethr-settings",
+  "environment",
+  "setup",
+  "memory",
+] as const;
+
 const BOARD_ROUTE_ROOTS = new Set([
   "dashboard",
   "companies",
@@ -20,22 +41,7 @@ const BOARD_ROUTE_ROOTS = new Set([
   "design-guide",
   "search",
   // Tethr operate screens (see DECISIONS.md "Core changes")
-  "growth",
-  "growth-map",
-  "learning",
-  "chat",
-  "console",
-  "company-view",
-  "queue",
-  "drive",
-  "runs",
-  "budgets",
-  "audit",
-  "crew",
-  "tethr-settings",
-  "environment",
-  "setup",
-  "memory",
+  ...TETHR_ROUTE_ROOTS,
 ]);
 
 const GLOBAL_ROUTE_ROOTS = new Set(["auth", "invite", "board-claim", "cli-auth", "docs", "instance"]);

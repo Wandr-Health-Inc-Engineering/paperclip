@@ -1130,6 +1130,7 @@ Every core file touched, with reason. Everything else Tethr lives in new files.
 | `.gitignore` | + `.tethr-data/`, Terraform state files, the Command Center's built app, and the nested `tethr-site/` repository | local data and build output |
 | `.env.example` | + Tethr vars (commented, blank) | 12-factor |
 | `README.md` | + a 5-line fork banner above the upstream header pointing at `TETHR-ENGINEERING.md` + `CLAUDE.md` | an engineer landing on the repo has to be told this is a fork and where the map is; upstream's README body is untouched below it |
+| `ui/src/App.tsx`, `ui/src/lib/company-routes.ts` | 2026-11-18: tethr's page names are one exported list, `TETHR_ROUTE_ROOTS` (spread into `BOARD_ROUTE_ROOTS`), and App.tsx sends each bare one to the company with `UnprefixedBoardRedirect` (one line + import). Before, `localhost:3100/chat` was read as a company called "CHAT" and landed on `/chat/chat`, Company not found | the same redirect core already uses for bare `/issues` and `/agents`; one list keeps the two places in step |
 
 **Reconciled against upstream, 2026-11-13 (phase 34).** `git diff --diff-filter=M --name-only
 $(git merge-base upstream/master HEAD) HEAD` lists **98 files the fork changed that exist upstream**
