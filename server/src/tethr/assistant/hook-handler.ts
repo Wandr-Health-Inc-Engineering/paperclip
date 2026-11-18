@@ -5,7 +5,7 @@ import { autonomyFor, getIntegrations, modeFor } from "../integrations.js";
 import { effectiveSettings, settingsOwner } from "../agent-settings.js";
 import { spendAdapterFor } from "../spend/adapters.js";
 import { approvalPastBudget } from "../spend/approved.js";
-import { checkSpend, type SpendCheck } from "../spend/guard.js";
+import { checkSpend, withSpendLock, type SpendCheck } from "../spend/guard.js";
 import { actionAllowed, actionSettled, approverName } from "../facts/actions.js";
 import { holdFor, teamOf } from "../facts/holds.js";
 import { ownsSpendingConnection } from "../facts/owners.js";
@@ -131,124 +131,137 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
   // An agent goes by its own settings (a sub-agent by its lead's); tethr by Integrations.
   const lead = member?.leadTag ? (roster.find((a) => a.tag === member.leadTag) ?? null) : null;
   const { mode, autonomy } = member ? effectiveSettings(cfg, settingsOwner(member, lead), c.connector) : { mode: modeFor(cfg, c.connector), autonomy: autonomyFor(cfg, c.connector) };
-  // Spending: whether this call spends more (an account tethr can read knows a
-  // budget cut isn't), and whether it stays under the cap that applies.
-  // Money approved on cards and not yet run counts like money spent (audit A4).
-  const hash = inputHash(toolName, toolInput);
-  let spend: SpendCheck | null = null;
-  if (c.connector && (mode === "auto" || mode === "ask") && (c.cls === "money" || (c.cls === "write" && spendAdapterFor(c.connector)))) {
-    spend = await checkSpend(ctx.companyId, c, toolInput, autonomy, await committedByApprovals(db, ctx.companyId, c.connector, { threadId: ctx.threadId, hash }));
-    c = spend.classified;
-  }
-  // The learner's research room holds nothing private, so a taint on its chat doesn't hold back its pages.
-  const tainted = room === "research" ? false : isTainted(ctx.companyId, ctx.threadId);
-  // Someone else owns the account, or changed this last: it asks whatever the settings say.
-  let held: string | null;
-  try {
-    held = await holdFor(db, ctx.companyId, { cfg, roster, classified: c, toolName, toolInput, actor: member });
-  } catch {
-    return preDecision("deny", "Tethr approval gate: couldn't check who changed this last, so this was not done. Try again.");
-  }
-  const d = decide(c, { mode, shell: cfg.shell, tainted, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote, held });
-  // What a connector did is logged here; tethr's own tools are logged where they run (the tools endpoint).
-  const logsHere = !!c.connector && c.server !== "tethr" && c.cls !== "read" && c.cls !== "draft";
-  const actorTag = member?.tag ?? "@tethr";
-  const logged = { connector: c.connector ?? "", tool: toolName, summary: c.summary, cls: c.cls, by: actorTag, team: teamOf(member), amount: spend?.amount ?? null, threadId: ctx.threadId, runId: ctx.runId };
-
-  if (d.action === "allow") {
-    const blocked = await webBlocked();
-    if (blocked) return blocked;
-    // Once a thread's session has seen connector data, web pages outside Wandr
-    // need approval for the rest of that session (a URL can carry data out).
-    // Tethr's own tools bring in no private data, so they don't count, except
-    // recall: past answers can quote what a connector returned (phase 25).
-    if (bringsPrivateData(toolName, c)) {
-      try {
-        await markTainted(ctx.companyId, ctx.threadId);
-      } catch {
-        return preDecision("deny", "Tethr approval gate: couldn't note that this chat read private data, so this was not done. Try again.");
-      }
+  // A call that may spend runs its check and its record under one lock per connection,
+  // so turns side by side can't each fit under the cap and go over it together (audit M9).
+  const spends = !!c.connector && (mode === "auto" || mode === "ask") && (c.cls === "money" || (c.cls === "write" && !!spendAdapterFor(c.connector)));
+  const finish = async (): Promise<HookReply> => {
+    // Spending: whether this call spends more (an account tethr can read knows a
+    // budget cut isn't), and whether it stays under the cap that applies.
+    // Money approved on cards and not yet run counts like money spent (audit A4).
+    const hash = inputHash(toolName, toolInput);
+    let spend: SpendCheck | null = null;
+    if (spends) {
+      spend = await checkSpend(ctx.companyId, c, toolInput, autonomy, await committedByApprovals(db, ctx.companyId, c.connector!, { threadId: ctx.threadId, hash }));
+      c = spend.classified;
     }
-    if (d.note === "auto") {
-      if (logsHere) await actionAllowed(ctx.companyId, { ...logged, how: "auto", hash: inputHash(toolName, toolInput) }).catch(() => {});
+    // The learner's research room holds nothing private, so a taint on its chat doesn't hold back its pages.
+    const tainted = room === "research" ? false : isTainted(ctx.companyId, ctx.threadId);
+    // Someone else owns the account, or changed this last: it asks whatever the settings say.
+    let held: string | null;
+    try {
+      held = await holdFor(db, ctx.companyId, { cfg, roster, classified: c, toolName, toolInput, actor: member });
+    } catch {
+      return preDecision("deny", "Tethr approval gate: couldn't check who changed this last, so this was not done. Try again.");
+    }
+    const d = decide(c, { mode, shell: cfg.shell, tainted, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote, held });
+    // What a connector did is logged here; tethr's own tools are logged where they run (the tools endpoint).
+    const logsHere = !!c.connector && c.server !== "tethr" && c.cls !== "read" && c.cls !== "draft";
+    const actorTag = member?.tag ?? "@tethr";
+    const logged = { connector: c.connector ?? "", tool: toolName, summary: c.summary, cls: c.cls, by: actorTag, team: teamOf(member), amount: spend?.amount ?? null, threadId: ctx.threadId, runId: ctx.runId };
+
+    if (d.action === "allow") {
+      const blocked = await webBlocked();
+      if (blocked) return blocked;
+      // Once a thread's session has seen connector data, web pages outside Wandr
+      // need approval for the rest of that session (a URL can carry data out).
+      // Tethr's own tools bring in no private data, so they don't count, except
+      // recall: past answers can quote what a connector returned (phase 25).
+      if (bringsPrivateData(toolName, c)) {
+        try {
+          await markTainted(ctx.companyId, ctx.threadId);
+        } catch {
+          return preDecision("deny", "Tethr approval gate: couldn't note that this chat read private data, so this was not done. Try again.");
+        }
+      }
+      if (d.note === "auto") {
+        if (logsHere) {
+          try {
+            await actionAllowed(ctx.companyId, { ...logged, how: "auto", hash });
+          } catch {
+            // Money that isn't on the month's record could push a later call past the cap, so it doesn't run.
+            if (c.cls === "money") return preDecision("deny", "Tethr approval gate: couldn't record this spending, so it was not done. Try again.");
+          }
+        }
+        await logActivity(db, {
+          companyId: ctx.companyId,
+          actorType: "agent",
+          // The agent that acted, not tethr for every automatic action.
+          actorId: actorTag,
+          agentId: member?.agentId ?? null,
+          action: "tethr_action_auto",
+          entityType: "tethr_route_run",
+          entityId: ctx.runId,
+          details: { tool: toolName, summary: c.summary, connector: c.connector },
+        }).catch(() => {});
+      }
+      return preDecision("allow", "Allowed by Tethr.");
+    }
+    if (d.action === "deny") return preDecision("deny", d.reason);
+
+    // Needs Mark: run it if he already approved this exact call, else hold it.
+    if (canonicalJson(toolInput).length > MAX_APPROVAL_INPUT_CHARS) {
+      return preDecision(
+        "deny",
+        `Tethr approval gate: too long to review on an approval card, so it was not done — ${c.summary}. Make it shorter or split it up.`,
+      );
+    }
+    const outOfBudget = await approvalPastBudget(db, ctx.companyId, ctx.threadId, hash);
+    if (outOfBudget) {
+      return preDecision(
+        "deny",
+        `Tethr approval gate: approved, but spending since then puts it past the approved budget, so it waits for an admin now (${shortId(outOfBudget)}) — ${c.summary}. Don't retry it; it runs once an admin approves it.`,
+      );
+    }
+    const granted = await consumeGrant(db, ctx.companyId, ctx.threadId, hash);
+    if (granted) {
+      const blocked = await webBlocked();
+      if (blocked) return blocked;
+      if (logsHere) {
+        await actionAllowed(ctx.companyId, { ...logged, how: "approved", hash, approvedBy: await approverName(db, ctx.companyId, granted) }).catch(() => {});
+      }
       await logActivity(db, {
         companyId: ctx.companyId,
         actorType: "agent",
-        // The agent that acted, not tethr for every automatic action.
         actorId: actorTag,
         agentId: member?.agentId ?? null,
-        action: "tethr_action_auto",
-        entityType: "tethr_route_run",
-        entityId: ctx.runId,
-        details: { tool: toolName, summary: c.summary, connector: c.connector },
+        action: "tethr_action_approved_run",
+        entityType: "tethr_output",
+        entityId: granted,
+        details: { tool: toolName, summary: c.summary },
       }).catch(() => {});
+      return preDecision("allow", "Approved in tethr.");
     }
-    return preDecision("allow", "Allowed by Tethr.");
-  }
-  if (d.action === "deny") return preDecision("deny", d.reason);
-
-  // Needs Mark: run it if he already approved this exact call, else hold it.
-  if (canonicalJson(toolInput).length > MAX_APPROVAL_INPUT_CHARS) {
-    return preDecision(
-      "deny",
-      `Tethr approval gate: too long to review on an approval card, so it was not done — ${c.summary}. Make it shorter or split it up.`,
-    );
-  }
-  const outOfBudget = await approvalPastBudget(db, ctx.companyId, ctx.threadId, hash);
-  if (outOfBudget) {
-    return preDecision(
-      "deny",
-      `Tethr approval gate: approved, but spending since then puts it past the approved budget, so it waits for an admin now (${shortId(outOfBudget)}) — ${c.summary}. Don't retry it; it runs once an admin approves it.`,
-    );
-  }
-  const granted = await consumeGrant(db, ctx.companyId, ctx.threadId, hash);
-  if (granted) {
-    const blocked = await webBlocked();
-    if (blocked) return blocked;
-    if (logsHere) {
-      await actionAllowed(ctx.companyId, { ...logged, how: "approved", hash, approvedBy: await approverName(db, ctx.companyId, granted) }).catch(() => {});
+    const pending = await findPending(db, ctx.companyId, ctx.threadId, hash);
+    if (pending) {
+      return preDecision(
+        "deny",
+        `Tethr approval gate: still waiting for approval in tethr (${shortId(pending.id)}) — ${c.summary}. Don't retry it; it runs once it's approved.`,
+      );
     }
-    await logActivity(db, {
-      companyId: ctx.companyId,
-      actorType: "agent",
-      actorId: actorTag,
-      agentId: member?.agentId ?? null,
-      action: "tethr_action_approved_run",
-      entityType: "tethr_output",
-      entityId: granted,
-      details: { tool: toolName, summary: c.summary },
-    }).catch(() => {});
-    return preDecision("allow", "Approved in tethr.");
-  }
-  const pending = await findPending(db, ctx.companyId, ctx.threadId, hash);
-  if (pending) {
-    return preDecision(
-      "deny",
-      `Tethr approval gate: still waiting for approval in tethr (${shortId(pending.id)}) — ${c.summary}. Don't retry it; it runs once it's approved.`,
-    );
-  }
-  try {
-    const card = await createPendingAction(db, {
-      ...ctx,
-      classified: c,
-      toolName,
-      toolInput,
-      hash,
-      note: spend?.spendNote ?? null,
-      held,
-      // Read here, where the account was just checked: an amount tethr couldn't read is never "inside the budget".
-      spend: spend ? { amountUsd: spend.amount, withinBudget: spend.withinCap && spend.amount !== null && !held } : null,
-      // A person's own connection: they may decide what goes out through it (card-rights.ts).
-      connectionOwnerMemberId: (await personalConnectionOf(db, ctx.companyId, toolName, turn))?.ownerMemberId ?? null,
-      ...(member ? { actor: { agentId: member.agentId, tag: member.tag } } : {}),
-    });
-    return preDecision(
-      "deny",
-      `Tethr approval gate: sent for approval in tethr (${shortId(card.id)}) — ${c.summary}. It runs once it's approved; don't retry it or work around it.`,
-    );
-  } catch {
-    return preDecision("deny", `Tethr approval gate: couldn't create the approval for this, so it was not done — ${c.summary}.`);
-  }
+    try {
+      const card = await createPendingAction(db, {
+        ...ctx,
+        classified: c,
+        toolName,
+        toolInput,
+        hash,
+        note: spend?.spendNote ?? null,
+        held,
+        // Read here, where the account was just checked: an amount tethr couldn't read is never "inside the budget".
+        spend: spend ? { amountUsd: spend.amount, withinBudget: spend.withinCap && spend.amount !== null && !held } : null,
+        // A person's own connection: they may decide what goes out through it (card-rights.ts).
+        connectionOwnerMemberId: (await personalConnectionOf(db, ctx.companyId, toolName, turn))?.ownerMemberId ?? null,
+        ...(member ? { actor: { agentId: member.agentId, tag: member.tag } } : {}),
+      });
+      return preDecision(
+        "deny",
+        `Tethr approval gate: sent for approval in tethr (${shortId(card.id)}) — ${c.summary}. It runs once it's approved; don't retry it or work around it.`,
+      );
+    } catch {
+      return preDecision("deny", `Tethr approval gate: couldn't create the approval for this, so it was not done — ${c.summary}.`);
+    }
+  };
+  return spends ? withSpendLock(ctx.companyId, c.connector!, finish) : finish();
 }
 
 export async function handlePostToolUse(db: Db, ctx: HookTokenContext, payload: Record<string, unknown>): Promise<HookReply> {

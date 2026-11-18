@@ -63,6 +63,9 @@ export interface Classified {
   carriesData?: boolean;
   /** An ad platform: its deletes always ask, and its ad text is screened for medical claims, not words like "prescription". */
   adPlatform?: boolean;
+  /** A write that lands where other people can see it (a channel, a shared folder or calendar, a
+   * spreadsheet): once the chat has read private data it counts as reaching outside people (audit M2). */
+  sharedPlace?: string;
 }
 
 /** The autonomy decide() needs for one connector (integrations.ts ConnectorAutonomy). */
@@ -492,6 +495,45 @@ function calendarOwner(connector: string, args: Record<string, unknown>): string
   return [id];
 }
 
+/**
+ * Where a write lands that other people can see, in words for the card, or null.
+ * A Slack channel (not a direct message to one person), a Drive file put in a
+ * folder (a copy lands beside its original, in whatever folder that is), an event
+ * on a calendar that isn't the user's own, a spreadsheet. tethr can't tell who
+ * else is there (guests, people outside the company), so after a chat has read
+ * private data such a write asks, under the connector's Outside people setting
+ * (audit M2, 2026-11-11). Before that, nothing private can be in it.
+ */
+function sharedPlaceOf(connector: string, name: string, args: Record<string, unknown>): string | null {
+  if (connector === "Slack" && /^slack_send_message$/.test(name)) {
+    const channel = String(args.channel_id ?? args.channel ?? "").trim();
+    // U…/W… is a person (a direct message), D… a direct-message channel; anything else is a channel.
+    return /^[UWD][A-Z0-9]+$/.test(channel) && args.reply_broadcast !== true ? null : "a Slack channel";
+  }
+  if (connector === "Slack" && /^slack_(create_canvas|update_canvas|add_list_record|update_list|update_list_record|schedule_message)$/.test(name)) return "a Slack space other people can see";
+  if (connector === "Google Drive" && name === "copy_file") return "a Drive folder";
+  if (connector === "Google Drive" && name === "create_file" && hasText(args.parentId)) return "a Drive folder";
+  if (connector === "Google Calendar" && /^(create_event|update_event)$/.test(name)) {
+    const id = typeof args.calendarId === "string" ? args.calendarId.trim().toLowerCase() : "primary";
+    return id === "" || id === "primary" ? null : "a shared calendar";
+  }
+  if (connector === "Google Sheets") return "a spreadsheet";
+  return null;
+}
+
+/** The text the medical check reads: the call as written, plus any text content sent as base64 (a Drive upload). */
+function medicalText(args: Record<string, unknown>): string {
+  const parts = [JSON.stringify(args)];
+  for (const key of ["base64Content", "content"]) {
+    const value = args[key];
+    if (typeof value !== "string" || value.length > 2_000_000 || !/^[A-Za-z0-9+/=\s]+$/.test(value)) continue;
+    const text = Buffer.from(value, "base64").toString("utf8");
+    // Only text that decodes cleanly (a binary file can't carry words the check reads).
+    if (!text.includes("\uFFFD")) parts.push(text);
+  }
+  return parts.join("\n");
+}
+
 /** Classify one tool call. */
 export function classify(tool: string, input: Record<string, unknown> | undefined, ctx: PolicyContext): Classified {
   const args = input ?? {};
@@ -592,9 +634,10 @@ export function classify(tool: string, input: Record<string, unknown> | undefine
     // Recipients the input doesn't name could be anyone, so those sends count as
     // leaving the company.
     if (cls === "write" && leavesForUnnamedPeople(connector, name, args, outward)) cls = "public";
-    if (MEDICAL.test(JSON.stringify(args))) cls = "medical";
+    if (MEDICAL.test(medicalText(args))) cls = "medical";
   }
-  return { tool, connector, server, cls, summary: summarize(connector, name, args), ...(adPlatform ? { adPlatform } : {}) };
+  const sharedPlace = cls === "write" ? sharedPlaceOf(connector, name, args) : null;
+  return { tool, connector, server, cls, summary: summarize(connector, name, args), ...(adPlatform ? { adPlatform } : {}), ...(sharedPlace ? { sharedPlace } : {}) };
 }
 
 /** An advertising platform, by its name (Google Ads, Meta Ads, LinkedIn Ads, Microsoft Advertising…). */
@@ -616,6 +659,8 @@ function spendsMoney(name: string, args: Record<string, unknown>): boolean {
   return false;
 }
 
+const SHARED_PLACE_CONNECTORS = new Set(["Gmail", "Google Calendar", "Google Drive", "Google Sheets", "Slack"]);
+
 /** Which sensitive kinds a connector can do, for its settings (unknown connectors: all three). */
 export function kindsForConnector(connector: string): Array<"spend" | "outside" | "deletes"> {
   if (connector === "Google Ads") return ["spend"];
@@ -627,8 +672,9 @@ export function kindsForConnector(connector: string): Array<"spend" | "outside" 
   const classes = new Set(rules.map(([, c]) => c));
   const kinds: Array<"spend" | "outside" | "deletes"> = [];
   if (classes.has("money")) kinds.push("spend");
-  // Mail and calendars reach whoever they're addressed to.
-  if (classes.has("public") || connector === "Gmail" || connector === "Google Calendar") kinds.push("outside");
+  // Mail and calendars reach whoever they're addressed to; channels, shared folders and
+  // spreadsheets reach whoever is in them once a chat has read private data (audit M2).
+  if (classes.has("public") || SHARED_PLACE_CONNECTORS.has(connector)) kinds.push("outside");
   if (classes.has("destructive")) kinds.push("deletes");
   return kinds;
 }
@@ -711,6 +757,9 @@ export function decide(
     default:
       break;
   }
+  // After the chat has read private data, a write where other people can see it reaches outside people (audit M2).
+  const shared = opts.tainted === true && c.cls === "write" && !!c.sharedPlace;
+  if (shared) c = { ...c, cls: "public" };
   const label = c.connector ?? "This connector";
   const mode = opts.mode;
   if (mode === "off") return { action: "deny", reason: `Tethr approval gate: ${label} is turned off in Tethr's Integrations.` };
@@ -723,7 +772,9 @@ export function decide(
     c.cls === "money"
       ? `spends money${opts.spendNote ? `; ${opts.spendNote}` : ""}`
       : c.cls === "public"
-        ? "goes outside the company"
+        ? shared
+          ? `goes to ${c.sharedPlace}, where other people can see it, after this chat read private data`
+          : "goes outside the company"
         : c.cls === "medical"
           ? "mentions medical details"
           : c.cls === "destructive"

@@ -1,7 +1,7 @@
 import { parseMcpTool, type Classified } from "../assistant/policy.js";
 import type { ConnectorAutonomy } from "../integrations.js";
 import { spendAdapterFor } from "./adapters.js";
-import { formatMoney, monthlyAmountOf } from "./amount.js";
+import { amountOfCall, formatMoney } from "./amount.js";
 import { spendCountUnknown, spentThisMonth } from "./log.js";
 
 // The spending check the gate makes before deciding (hook-handler.ts, and the
@@ -62,7 +62,7 @@ async function assessSpend(companyId: string, c: Classified, input: Record<strin
     }
   }
   if (c.cls !== "money") return { classified: c, withinCap: false, spendNote: null, amount: null };
-  const amount = monthlyAmountOf(input);
+  const amount = amountOfCall(c.connector, toolOf(c), input);
   if (amount === null) return { classified: c, withinCap: false, spendNote: "tethr can't tell how much this spends, so it asks", amount: null };
   const after = spentThisMonth(companyId, c.connector ?? "") + amount + committedUsd;
   return {
@@ -71,4 +71,29 @@ async function assessSpend(companyId: string, c: Classified, input: Record<strin
     spendNote: `${formatMoney(after)} through tethr this month after this${counting("USD")}; ${capText("USD")}`,
     amount,
   };
+}
+
+const spendLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * One spending decision at a time per connection (audit M9, 2026-11-11). The cap is
+ * checked, then the call is recorded (or, for tethr's own tools, run and recorded);
+ * without this, turns running side by side could each read the same month's total,
+ * each fit under the cap, and go over it together. tethr is one process per
+ * instance folder, so a lock in memory covers every turn.
+ */
+export async function withSpendLock<T>(companyId: string, connector: string, work: () => Promise<T>): Promise<T> {
+  const key = `${companyId}\u0000${connector}`;
+  const before = spendLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => (release = resolve));
+  const chain = before.then(() => mine);
+  spendLocks.set(key, chain);
+  await before.catch(() => {});
+  try {
+    return await work();
+  } finally {
+    release();
+    if (spendLocks.get(key) === chain) spendLocks.delete(key);
+  }
 }

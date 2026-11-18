@@ -74,7 +74,7 @@ import multer from "multer";
 import { autonomyFor, getIntegrations, KNOWN_CONNECTORS, modeFor, sanitizeIntegrationsPatch, updateIntegrations } from "../tethr/integrations.js";
 import { nativeConnectorOf } from "../tethr/native-connectors.js";
 import { effectiveSettings, settingsOwner } from "../tethr/agent-settings.js";
-import { checkSpend } from "../tethr/spend/guard.js";
+import { checkSpend, withSpendLock } from "../tethr/spend/guard.js";
 import { recentChanges as recentConnectorChanges, spentThisMonth } from "../tethr/spend/log.js";
 import { actionRan, approverName } from "../tethr/facts/actions.js";
 import { holdFor, teamOf } from "../tethr/facts/holds.js";
@@ -368,78 +368,83 @@ export function tethrRoutes(db: Db) {
     // An agent goes by its own settings (a sub-agent by its lead's); tethr by Integrations.
     const settings = member ? effectiveSettings(cfg, settingsOwner(member, leadOf(member)), connector) : { mode: modeFor(cfg, connector), autonomy: autonomyFor(cfg, connector) };
     const autonomy = settings.autonomy;
-    const hash = inputHash(fullName, args);
-    // Money approved on cards and not yet run counts like money spent (audit A4).
-    const spend =
-      connector !== TETHR_TOOLS_LABEL && (classified.cls === "money" || classified.cls === "write")
+    // A call that may spend is checked, run and recorded under one lock per connection,
+    // so turns side by side can't each fit under the cap and go over it together (audit M9).
+    const spends = connector !== TETHR_TOOLS_LABEL && (classified.cls === "money" || classified.cls === "write");
+    const work = async (): Promise<{ text: string; isError: boolean }> => {
+      const hash = inputHash(fullName, args);
+      // Money approved on cards and not yet run counts like money spent (audit A4).
+      const spend = spends
         ? await checkSpend(ctx.companyId, classified, args, autonomy, await committedByApprovals(db, ctx.companyId, connector, { threadId: ctx.threadId, hash }))
         : null;
-    if (spend) classified = spend.classified;
-    // Someone else owns the account, or changed this last: it runs only on an approval, as the gate decided.
-    const held = await holdFor(db, ctx.companyId, { cfg, roster, classified, toolName: fullName, toolInput: args, actor: member });
-    const decision = decide(classified, { mode: settings.mode, shell: cfg.shell, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote, held });
-    // The gate held it for a person and they approved it: the grant it just used lets it run here, once.
-    const approvedCard = decision.action === "ask" && connector !== TETHR_TOOLS_LABEL ? await claimApprovedCall(db, ctx.companyId, ctx.threadId, hash) : null;
-    const approved = !!approvedCard;
-    // The study tools exist only in the learner's rooms; the learner gets only its room's tools.
-    const room = member?.sandbox ? (ctx.room ?? "desk") : null;
-    // Phase 33: the same person check as the hook (tethr's own tools are the company's, so it passes them).
-    const notTheirs = await connectionRefusal(db, ctx.companyId, fullName, { threadId: ctx.threadId, runId: ctx.runId, brain: ctx.brain, job: ctx.job, agent: member }).catch(
-      () => "Tethr approval gate: couldn't check whose connection this is, so this was not done. Try again.",
-    );
-    const refusal =
-      notTheirs ??
-      (member && room ? sandboxRefusal(member.tag, fullName, room) : null) ??
-      (!room && STUDY_TOOL_SET.has(name) ? `Tethr approval gate: blocked. ${name} is only for the learner's study.` : null) ??
-      (member ? agentToolRefusal({ ...member, setsBudgets: ownsSpendingConnection(cfg, roster, member) }, fullName, connector) : null) ??
-      (ctx.privateTurn === true && classified.cls !== "read" ? `Tethr approval gate: blocked. ${name} isn't available in this one-off check.` : null);
-    if ((decision.action !== "allow" && !approved) || refusal) {
-      const text = refusal ?? (decision.action === "deny" ? decision.reason : `Tethr approval gate: ${name} can't run from here.`);
-      res.json({ content: [{ type: "text", text }], isError: true });
-      return;
-    }
-    const result = await runTethrTool(name, body.arguments, {
-      workspaceDir: member && room ? roomDir(member.tag, room) : workspaceDir().dir,
-      db,
-      companyId: ctx.companyId,
-      threadId: ctx.threadId,
-      runId: ctx.runId,
-      privateTurn: ctx.privateTurn === true,
-      ...(room ? { room } : {}),
-      ...(ctx.studyId ? { studyId: ctx.studyId } : {}),
-    });
-    await logActivity(db, {
-      companyId: ctx.companyId,
-      actorType: "agent",
-      actorId: member?.tag ?? "@tethr",
-      action: "tethr_tool_used",
-      entityType: "tethr_route_run",
-      entityId: ctx.runId,
-      details: { tool: name, ok: result.isError !== true, file: result.file ?? null, ...(result.meta ?? {}) },
-    }).catch(() => {});
-    if (connector !== TETHR_TOOLS_LABEL && classified.cls !== "read") {
-      await actionRan(
+      if (spend) classified = spend.classified;
+      // Someone else owns the account, or changed this last: it runs only on an approval, as the gate decided.
+      const held = await holdFor(db, ctx.companyId, { cfg, roster, classified, toolName: fullName, toolInput: args, actor: member });
+      const decision = decide(classified, { mode: settings.mode, shell: cfg.shell, autonomy, withinCap: spend?.withinCap, spendNote: spend?.spendNote, held });
+      // The gate held it for a person and they approved it: the grant it just used lets it run here, once.
+      const approvedCard = decision.action === "ask" && connector !== TETHR_TOOLS_LABEL ? await claimApprovedCall(db, ctx.companyId, ctx.threadId, hash) : null;
+      const approved = !!approvedCard;
+      // The study tools exist only in the learner's rooms; the learner gets only its room's tools.
+      const room = member?.sandbox ? (ctx.room ?? "desk") : null;
+      // Phase 33: the same person check as the hook (tethr's own tools are the company's, so it passes them).
+      const notTheirs = await connectionRefusal(db, ctx.companyId, fullName, { threadId: ctx.threadId, runId: ctx.runId, brain: ctx.brain, job: ctx.job, agent: member }).catch(
+        () => "Tethr approval gate: couldn't check whose connection this is, so this was not done. Try again.",
+      );
+      const refusal =
+        notTheirs ??
+        (member && room ? sandboxRefusal(member.tag, fullName, room) : null) ??
+        (!room && STUDY_TOOL_SET.has(name) ? `Tethr approval gate: blocked. ${name} is only for the learner's study.` : null) ??
+        (member ? agentToolRefusal({ ...member, setsBudgets: ownsSpendingConnection(cfg, roster, member) }, fullName, connector) : null) ??
+        (ctx.privateTurn === true && classified.cls !== "read" ? `Tethr approval gate: blocked. ${name} isn't available in this one-off check.` : null);
+      if ((decision.action !== "allow" && !approved) || refusal) {
+        const text = refusal ?? (decision.action === "deny" ? decision.reason : `Tethr approval gate: ${name} can't run from here.`);
+        return { text, isError: true };
+      }
+      const result = await runTethrTool(name, body.arguments, {
+        workspaceDir: member && room ? roomDir(member.tag, room) : workspaceDir().dir,
         db,
-        ctx.companyId,
-        {
-          connector,
-          tool: name,
-          summary: classified.summary,
-          cls: classified.cls,
-          how: approved ? "approved" : "auto",
-          by: member?.tag ?? "@tethr",
-          team: teamOf(member),
-          amount: spend?.amount ?? null,
-          hash,
-          ok: result.isError !== true,
-          approvedBy: await approverName(db, ctx.companyId, approvedCard),
-          threadId: ctx.threadId,
-          runId: ctx.runId,
-        },
-        result.change ?? null,
-      ).catch(logFailure("logging a connector change", { tool: name }));
-    }
-    res.json({ content: [{ type: "text", text: result.text }], isError: result.isError === true });
+        companyId: ctx.companyId,
+        threadId: ctx.threadId,
+        runId: ctx.runId,
+        privateTurn: ctx.privateTurn === true,
+        ...(room ? { room } : {}),
+        ...(ctx.studyId ? { studyId: ctx.studyId } : {}),
+      });
+      await logActivity(db, {
+        companyId: ctx.companyId,
+        actorType: "agent",
+        actorId: member?.tag ?? "@tethr",
+        action: "tethr_tool_used",
+        entityType: "tethr_route_run",
+        entityId: ctx.runId,
+        details: { tool: name, ok: result.isError !== true, file: result.file ?? null, ...(result.meta ?? {}) },
+      }).catch(() => {});
+      if (connector !== TETHR_TOOLS_LABEL && classified.cls !== "read") {
+        await actionRan(
+          db,
+          ctx.companyId,
+          {
+            connector,
+            tool: name,
+            summary: classified.summary,
+            cls: classified.cls,
+            how: approved ? "approved" : "auto",
+            by: member?.tag ?? "@tethr",
+            team: teamOf(member),
+            amount: spend?.amount ?? null,
+            hash,
+            ok: result.isError !== true,
+            approvedBy: await approverName(db, ctx.companyId, approvedCard),
+            threadId: ctx.threadId,
+            runId: ctx.runId,
+          },
+          result.change ?? null,
+        ).catch(logFailure("logging a connector change", { tool: name }));
+      }
+      return { text: result.text, isError: result.isError === true };
+    };
+    const out = spends ? await withSpendLock(ctx.companyId, connector, work) : await work();
+    res.json({ content: [{ type: "text", text: out.text }], isError: out.isError });
   });
 
   // ---- Slack inbound events (Phase 2) -------------------------------------

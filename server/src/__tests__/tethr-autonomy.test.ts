@@ -82,7 +82,8 @@ describe("autonomy: the gate, per connector", () => {
     expect(kindsForConnector("Gmail")).toEqual(["outside", "deletes"]);
     expect(kindsForConnector("Stripe")).toEqual(["spend"]);
     expect(kindsForConnector("Google Ads")).toEqual(["spend"]);
-    expect(kindsForConnector("Slack")).toEqual([]);
+    // A Slack channel reaches whoever is in it once a chat has read private data (audit M2).
+    expect(kindsForConnector("Slack")).toEqual(["outside"]);
   });
 
   it("treats tethr's Google Ads tools as their own connector", () => {
