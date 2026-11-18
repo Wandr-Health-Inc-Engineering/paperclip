@@ -119,7 +119,7 @@ export async function handlePreToolUse(db: Db, ctx: HookTokenContext, payload: R
       host = "";
     }
     return (await resolvesToPrivateHost(host))
-      ? preDecision("deny", "Tethr approval gate: blocked — the chat can't open pages on this computer or its local network.")
+      ? preDecision("deny", "Tethr approval gate: blocked — the chat can't open pages on this computer or its local network, or a page whose address couldn't be looked up.")
       : null;
   };
   // A private turn (the Slack idea check) is built from other people's Slack words,

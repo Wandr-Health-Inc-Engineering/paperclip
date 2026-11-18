@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { blankedSecrets } from "../assistant/child-env.js";
 import type {
   AgenticToolEvent,
   ClassifyInput,
@@ -67,6 +68,9 @@ function runClaude(system: string, prompt: string, model: string): Promise<CliCa
     // Tethr drives all tool use through its own protocol.
     "--allowedTools",
     "",
+    // --allowedTools "" alone leaves the built-in tools in place; --tools "" removes them (audit low).
+    "--tools",
+    "",
     // Strip Claude Code's default dynamic context to cut per-call token overhead.
     "--exclude-dynamic-system-prompt-sections",
     // Load NO MCP servers: cuts ~16k tokens of MCP-tool context per call (verified)
@@ -75,7 +79,8 @@ function runClaude(system: string, prompt: string, model: string): Promise<CliCa
     prompt,
   ];
   return new Promise((resolve, reject) => {
-    const child = spawn(CLI_BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
+    // The server's keys and tokens stay out of the CLI, as for a chat turn (assistant/child-env.ts).
+    const child = spawn(CLI_BIN, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...blankedSecrets() } });
     let out = "";
     let err = "";
     const timer = setTimeout(() => {

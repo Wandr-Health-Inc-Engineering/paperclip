@@ -1,3 +1,4 @@
+import { serialize } from "./atomic.js";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { approvals, tethrAgentProfiles, tethrOutputs, tethrRouteRuns, tethrSubagents } from "@paperclipai/db";
@@ -484,7 +485,16 @@ export function gatingService(db: Db) {
     return { output: decided, threadId };
   }
 
-  async function decideOutput(input: DecideInput) {
+  /**
+   * One decision per card at a time (audit low, 2026-11-11): two people approving the same
+   * team or money card at once could each pass the status check and both apply it. The
+   * second waits, then finds the card decided. tethr is one process per instance folder.
+   */
+  function decideOutput(input: DecideInput) {
+    return serialize(`tethr-decide:${input.outputId}`, () => decideOutputNow(input));
+  }
+
+  async function decideOutputNow(input: DecideInput) {
     const found = await getOutput(input.companyId, input.outputId);
     if (!found) throw new Error("Output not found");
     if (!found.approvalId) throw new Error("Output is not gated");

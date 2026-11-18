@@ -88,6 +88,25 @@ export function redactToken(text, token) {
   return String(text).split(token).join("[redacted]");
 }
 
+/**
+ * Text from the server, made safe to print: control characters are dropped (tabs and
+ * new lines kept), so text a model or a web page wrote can't move the cursor, rewrite
+ * the screen or write to the clipboard (OSC 52) through terminal escape codes
+ * (audit low, 2026-11-11).
+ */
+export function stripControls(text) {
+  // eslint-disable-next-line no-control-regex
+  return String(text ?? "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
+}
+
+/** Every string in a server answer, made safe to print (stripControls), at any depth. */
+export function cleanAnswer(value) {
+  if (typeof value === "string") return stripControls(value);
+  if (Array.isArray(value)) return value.map(cleanAnswer);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanAnswer(v)]));
+  return value;
+}
+
 export function truncate(text, n) {
   const s = String(text ?? "");
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
@@ -184,10 +203,11 @@ async function api(path, { method = "GET", body } = {}) {
     const reason = err?.name === "TimeoutError" ? `timed out after ${FETCH_TIMEOUT_MS / 1000}s` : err?.message;
     throw new ApiError(`Cannot reach Tethr at ${BASE_URL} (${redactToken(reason ?? "network error", TOKEN)})`, 0);
   }
-  const text = await res.text();
+  const text = stripControls(await res.text());
   let data;
   try {
-    data = text ? JSON.parse(text) : {};
+    // JSON can carry escape codes as \u001b inside its strings: they're dropped after parsing too.
+    data = text ? cleanAnswer(JSON.parse(text)) : {};
   } catch {
     data = { raw: text };
   }

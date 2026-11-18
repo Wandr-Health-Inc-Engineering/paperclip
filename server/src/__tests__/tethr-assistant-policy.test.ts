@@ -270,16 +270,17 @@ describe("tethr assistant policy — names that resolve to this machine", () => 
     expect(await resolvesToPrivateHost("travelwithwandr.com", dns)).toBe(false);
   });
 
-  it("judges literal addresses and local names without a lookup, and lets a failed lookup through", async () => {
+  it("judges literal addresses and local names without a lookup, and refuses a failed lookup", async () => {
     const never = async () => {
       throw new Error("should not look up");
     };
     expect(await resolvesToPrivateHost("localhost", never)).toBe(true);
     expect(await resolvesToPrivateHost("", never)).toBe(true);
     expect(await resolvesToPrivateHost("8.8.8.8", never)).toBe(false);
-    expect(await resolvesToPrivateHost("nowhere.invalid", lookup({}))).toBe(false);
+    // Claude Code would look the name up again itself: a lookup that fails or hangs refuses (audit low).
+    expect(await resolvesToPrivateHost("nowhere.invalid", lookup({}))).toBe(true);
     const slow = () => new Promise<Array<{ address: string }>>(() => {});
-    expect(await resolvesToPrivateHost("slow.example.com", slow, 20)).toBe(false);
+    expect(await resolvesToPrivateHost("slow.example.com", slow, 20)).toBe(true);
   });
 });
 

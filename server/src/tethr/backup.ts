@@ -38,6 +38,32 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 /** Core's database backups: "paperclip-<time>.sql.gz". */
 const isDatabaseBackup = (name: string) => name.startsWith("paperclip-") && /\.sql(\.gz)?$/.test(name);
 
+/**
+ * Is this file one of core's own database backups, under an hour old? The fresh-start
+ * wipe needs one (audit low, 2026-11-11: it used to take any recent non-empty file).
+ * It must sit in the backup folder, be named like core's backups, and start like one:
+ * gzip, or a SQL dump.
+ */
+export async function recentDatabaseBackup(file: string, now = Date.now()): Promise<boolean> {
+  try {
+    const dir = await fsp.realpath(backupDir());
+    const real = await fsp.realpath(file);
+    if (path.dirname(real) !== dir || !isDatabaseBackup(path.basename(real))) return false;
+    const stat = await fsp.stat(real);
+    if (!stat.isFile() || stat.size < 20 || now - stat.mtimeMs > 60 * 60 * 1000) return false;
+    const handle = await fsp.open(real, "r");
+    try {
+      const head = Buffer.alloc(64);
+      await handle.read(head, 0, 64, 0);
+      return real.endsWith(".gz") ? head[0] === 0x1f && head[1] === 0x8b : /^(--|SET |CREATE |\\)/.test(head.toString("utf8"));
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 export interface BackupFile {
   file: string;
   at: string;

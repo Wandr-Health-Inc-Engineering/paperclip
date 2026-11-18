@@ -26,6 +26,17 @@ export function isCoreKey(key: string): boolean {
   return /^(PAPERCLIP_|BETTER_AUTH_|DATABASE_URL$|PORT$|HOST$|NODE_ENV$)/.test(key);
 }
 
+/**
+ * Settings that decide what programs tethr starts, or what they load and where they
+ * report: changed from the page, the next process would run them at once (audit low,
+ * 2026-11-11). They're edited in the file by hand, then tethr is restarted.
+ */
+export function fileOnlyKey(key: string): boolean {
+  return /^(NODE_OPTIONS|NODE_PATH|PATH|SHELL|DYLD_\w+|LD_\w+|PYTHONPATH|PYTHONSTARTUP|TETHR_PDFTOTEXT|TETHR_CHILD_ENV_KEEP|TETHR_HOOK_URL|\w+_BIN)$/.test(key);
+}
+
+export const FILE_ONLY_ERROR = (key: string) => `${key} decides which programs tethr runs, so it's changed only in the file itself (${envFilePath()}), then tethr is restarted.`;
+
 /** Names that usually hold a secret (shown masked; everything is masked anyway). */
 export function looksSecret(key: string): boolean {
   return /(KEY|SECRET|TOKEN|PASSWORD|PASS|CREDENTIAL|PRIVATE|_SA_|AUTH)/i.test(key);
@@ -102,6 +113,7 @@ export function validEnvKey(key: unknown): key is string {
 /** Set (add or replace) one key in the file, keeping every other line as is. */
 export async function setEnv(key: string, value: string): Promise<{ ok: true } | { error: string }> {
   if (!validEnvKey(key)) return { error: "Names use letters, digits and underscores, and can't start with a digit." };
+  if (fileOnlyKey(key)) return { error: FILE_ONLY_ERROR(key) };
   const formatted = formatEnvValue(value);
   if (typeof formatted !== "string") return formatted;
   const file = envFilePath();
@@ -132,6 +144,7 @@ export async function setEnv(key: string, value: string): Promise<{ ok: true } |
 /** Remove one key from the file (and from the running server). */
 export async function deleteEnv(key: string): Promise<{ ok: true } | { error: string }> {
   if (!validEnvKey(key)) return { error: "That isn't a setting name." };
+  if (fileOnlyKey(key)) return { error: FILE_ONLY_ERROR(key) };
   const file = envFilePath();
   const result = await serialize(file, async () => {
     const text = await readText();

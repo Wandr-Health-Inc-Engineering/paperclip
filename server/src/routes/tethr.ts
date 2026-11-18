@@ -1456,9 +1456,9 @@ export function tethrRoutes(db: Db) {
       return;
     }
     const backupFile = String(req.body?.backupFile ?? "");
-    const backup = backupFile ? await fs.promises.stat(backupFile).catch(() => null) : null;
-    if (!backup?.isFile() || backup.size === 0 || Date.now() - backup.mtimeMs > 60 * 60 * 1000) {
-      res.status(400).json({ error: "Take a database backup first (it must be under an hour old) and pass its backupFile." });
+    const { recentDatabaseBackup } = await import("../tethr/backup.js");
+    if (!backupFile || !(await recentDatabaseBackup(backupFile))) {
+      res.status(400).json({ error: "Take a database backup first (one of the server's own backups, under an hour old) and pass its backupFile." });
       return;
     }
     const result = await runReset(db, prefixes);

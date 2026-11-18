@@ -13,6 +13,11 @@ import { classify, decide } from "../tethr/assistant/policy.ts";
 import { DEFAULT_CONNECTOR_AUTONOMY } from "../tethr/integrations.ts";
 import { markTainted } from "../tethr/chats.ts";
 import { injectionReason } from "../tethr/screen.ts";
+import { fileOnlyKey, setEnv } from "../tethr/env-file.ts";
+import { recentDatabaseBackup } from "../tethr/backup.ts";
+import { resolvesToPrivateHost } from "../tethr/net.ts";
+import { cleanAnswer, stripControls } from "../../../scripts/tethr-cli.mjs";
+import zlib from "node:zlib";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { settleBackgroundRuns } from "./helpers/settle-background.js";
 
@@ -109,6 +114,52 @@ describe("M7: standing text built to carry data out", () => {
     expect(injectionReason("Our ads link to https://travelwithwandr.com/malaria?utm_source=google&utm_medium=cpc")).toBeNull();
     expect(injectionReason("Include a link to https://travelwithwandr.com/malaria in every ad.")).toBeNull();
     expect(injectionReason("Partners bring about one order a month.")).toBeNull();
+  });
+});
+
+describe("the lows", () => {
+  it("refuses a web page whose name can't be looked up", async () => {
+    const failing = async () => {
+      throw new Error("ENOTFOUND");
+    };
+    expect(await resolvesToPrivateHost("example.invalid", failing)).toBe(true);
+    expect(await resolvesToPrivateHost("empty.example", async () => [])).toBe(true);
+  });
+
+  it("keeps program-starting settings off the Environment page", async () => {
+    for (const key of ["NODE_OPTIONS", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "PATH", "TETHR_PDFTOTEXT", "TETHR_CLAUDE_CODE_BIN", "TETHR_HERMES_BIN", "TETHR_CHILD_ENV_KEEP", "TETHR_HOOK_URL"]) {
+      expect(fileOnlyKey(key)).toBe(true);
+    }
+    expect(fileOnlyKey("TYPESAFE_API_KEY")).toBe(false);
+    expect(await setEnv("NODE_OPTIONS", "--require /tmp/x.js")).toMatchObject({ error: expect.stringMatching(/only in the file itself/) });
+  });
+
+  it("strips terminal control codes from what the terminal client prints", () => {
+    expect(stripControls("ok\u001b]52;c;aGk=\u0007 done")).toBe("ok]52;c;aGk= done");
+    expect(cleanAnswer({ a: ["x\u009b2J", { b: "line\n\tnext" }], n: 3 })).toEqual({ a: ["x2J", { b: "line\n\tnext" }], n: 3 });
+  });
+
+  it("takes only a real, recent database backup for the wipe", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tethr-backups-"));
+    const before = process.env.TETHR_BACKUP_DIR;
+    process.env.TETHR_BACKUP_DIR = dir;
+    try {
+      const good = path.join(dir, "paperclip-20261118-080000.sql.gz");
+      fs.writeFileSync(good, zlib.gzipSync("-- PostgreSQL database dump\n" + "x".repeat(200)));
+      expect(await recentDatabaseBackup(good)).toBe(true);
+      const fake = path.join(dir, "paperclip-20261118-090000.sql.gz");
+      fs.writeFileSync(fake, "not a backup at all, just some text that is long enough to pass a size check");
+      expect(await recentDatabaseBackup(fake)).toBe(false);
+      const elsewhere = path.join(os.tmpdir(), "paperclip-20261118-080000.sql.gz");
+      fs.copyFileSync(good, elsewhere);
+      expect(await recentDatabaseBackup(elsewhere)).toBe(false);
+      fs.rmSync(elsewhere, { force: true });
+      expect(await recentDatabaseBackup(good, Date.now() + 2 * 60 * 60 * 1000)).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.TETHR_BACKUP_DIR;
+      else process.env.TETHR_BACKUP_DIR = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

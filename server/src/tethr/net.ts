@@ -38,7 +38,8 @@ const systemLookup: HostLookup = (host) => dns.lookup(host, { all: true, verbati
 /** Does a web host's name resolve to this machine or a private network? The
  * name check above can't see that (127.0.0.1.nip.io, a LAN name), so the chat's
  * gate looks the name up before allowing a fetch. A lookup that fails or times
- * out isn't a private address (the fetch would fail on its own). */
+ * out counts as private (audit low, 2026-11-11): Claude Code looks the name up
+ * again itself, and could get an answer this lookup didn't. */
 export async function resolvesToPrivateHost(host: string, lookup: HostLookup = systemLookup, timeoutMs = 2_000): Promise<boolean> {
   if (!host || isPrivateHost(host)) return true;
   if (/^[\d.]+$/.test(host) || host.includes(":")) return false; // a literal address: already judged
@@ -50,9 +51,9 @@ export async function resolvesToPrivateHost(host: string, lookup: HostLookup = s
         timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
       }),
     ]);
-    return addrs.some((a) => isPrivateHost(a.address));
+    return addrs.length === 0 || addrs.some((a) => isPrivateHost(a.address));
   } catch {
-    return false;
+    return true;
   } finally {
     if (timer) clearTimeout(timer);
   }
