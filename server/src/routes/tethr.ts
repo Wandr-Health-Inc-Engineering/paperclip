@@ -42,7 +42,7 @@ import { routingService } from "../tethr/routing.js";
 import * as chats from "../tethr/chats.js";
 import { CARD_SOURCES, getAssistantRunner } from "../tethr/assistant/runner.js";
 import { resolveHookToken } from "../tethr/assistant/gate.js";
-import { readableRoots, workspaceDir } from "../tethr/assistant/workspace.js";
+import { FILES_DIR, readableRoots, workspaceDir } from "../tethr/assistant/workspace.js";
 import { memoryToolRefusal } from "../tethr/assistant/memory-tools.js";
 import { memoryBackend } from "../tethr/hermes/memory-layer.js";
 import { handlePostToolUse, handlePreToolUse } from "../tethr/assistant/hook-handler.js";
@@ -741,6 +741,9 @@ export function tethrRoutes(db: Db) {
       mainThreadId,
       main: { runCount: main?.runCount ?? 0, lastAt: main?.lastAt ?? null },
       sideChats,
+      // Phase 35: where the chat's files/ folder shows in the side panel, so a
+      // [link](files/…) in an answer opens there (null: no Drive, no panel).
+      filesPanelRoot: panelPathFor(FILES_DIR, workspaceDir().dir, mirrorDir()),
     });
   });
 

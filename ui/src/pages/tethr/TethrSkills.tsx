@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ChevronDown, Eye, EyeOff, FileText, X } from "lucide-react";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { OutputPanel } from "@/components/tethr/OutputPanel";
 import { StatusDot } from "@/components/tethr/primitives";
@@ -467,7 +467,7 @@ function SkillReader({ companyId, reading, use, onClose }: { companyId: string; 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
           {isLoading ? <p className="text-[12.5px] tethr-text-3">Loading…</p> : null}
           {isError ? <p className="text-[13px] text-[var(--tethr-bad)]">This skill didn't open.</p> : null}
-          {body ? <MarkdownBody className="tethr-doc-md">{body}</MarkdownBody> : null}
+          {body ? <TethrMarkdown className="tethr-doc-md">{body}</TethrMarkdown> : null}
         </div>
       </aside>
     </div>,

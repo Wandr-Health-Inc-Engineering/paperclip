@@ -1034,7 +1034,8 @@ export function teamContextText(
     const role = a.lead ? " Lead of a sub-team." : "";
     const goal = a.goalTitle ? ` Goal: ${a.goalTitle}.` : "";
     const person = a.owner ? ` and answers to ${personWords(a.owner)}` : "";
-    return `${indent}- ${a.tag} (${a.name}): ${a.title}. ${a.mission}${goal}${role} It ${runs}, reports to ${a.leadTag ?? "you"}${person}. ${a.paused ? "Paused." : "Active."}${ownChoiceWords(a)}`;
+    // Phase 35: its chat's link, so tethr can point the person to it.
+    return `${indent}- ${a.tag} (${a.name}): ${a.title}. ${a.mission}${goal}${role} It ${runs}, reports to ${a.leadTag ?? "you"}${person}. ${a.paused ? "Paused." : "Active."}${ownChoiceWords(a)} Its chat: /chat?chat=${a.threadId}.`;
   };
   const top = agents.filter((a) => !a.leadTag);
   const roster = top.length

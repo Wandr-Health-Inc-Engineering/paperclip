@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Inbox } from "lucide-react";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { tethrApi, tethrKeys, type TethrChatRun } from "@/api/tethr";
 import { Link } from "@/lib/router";
@@ -66,7 +66,7 @@ export function LessonCard({ run, companyId }: { run: TethrChatRun; companyId: s
         {lesson?.composite !== null && lesson?.composite !== undefined ? <span className="font-mono text-[10.5px]">score {lesson.composite}</span> : null}
         <span className="ml-auto shrink-0 font-mono text-[10.5px]">{formatRelative(run.createdAt)}</span>
       </div>
-      <MarkdownBody linkIssueReferences={false} className="tethr-chat-md">{run.resultText ?? ""}</MarkdownBody>
+      <TethrMarkdown linkIssueReferences={false} className="tethr-chat-md">{run.resultText ?? ""}</TethrMarkdown>
       {lesson ? (
         done ? (
           <p className="flex items-center gap-1.5 text-[12.5px] tethr-text-3">

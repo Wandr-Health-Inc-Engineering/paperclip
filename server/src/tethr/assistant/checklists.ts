@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { companyStore } from "../company-store.js";
 import { oneLine } from "../goals.js";
+import { isPrivateHost } from "../net.js";
 
 // Phase 27 follow-up (Mark, 2026-11-10: "in these situations I would like it to
 // develop a way to help me get it set up, like a checklist... this isn't
@@ -19,6 +20,7 @@ export const CHECKLIST_LIMITS = {
   step: 160,
   detail: 400,
   copy: 2_000,
+  url: 2_000,
   openPerChat: 3,
   kept: 200,
 };
@@ -31,6 +33,8 @@ export interface ChecklistStep {
   detail: string | null;
   /** Exact text to paste (a headline, a keyword list, a setting). */
   copy: string | null;
+  /** Phase 35: the page the step happens on (https only), opened with the card's Open button. */
+  url?: string;
   done: boolean;
   doneAt: string | null;
 }
@@ -69,7 +73,32 @@ function clip(value: unknown, max: number, field: string, multiline = false): st
 export interface ParsedChecklist {
   title: string;
   why: string | null;
-  steps: Array<Pick<ChecklistStep, "do" | "detail" | "copy">>;
+  steps: Array<Pick<ChecklistStep, "do" | "detail" | "copy" | "url">>;
+}
+
+/**
+ * A step's page (phase 35: "go here" should be a link the person can open). Only a
+ * plain https address on the public web: no other scheme, no user name or password
+ * in it, no address on this computer or a private network (tethr's own pages are
+ * linked by their path in the reply, not from a checklist).
+ */
+export function checklistUrl(value: unknown, field: string): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") throw new ChecklistInputError(`${field} must be a web address.`);
+  const raw = value.trim();
+  if (raw.length > CHECKLIST_LIMITS.url) throw new ChecklistInputError(`Keep ${field} to ${CHECKLIST_LIMITS.url} characters.`);
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ChecklistInputError(`${field} isn't a web address. Give the page's full https:// address, or leave url out.`);
+  }
+  if (url.protocol !== "https:") throw new ChecklistInputError(`${field} must start with https://.`);
+  if (url.username || url.password) throw new ChecklistInputError(`${field} can't carry a user name or password.`);
+  if (!url.hostname.includes(".") || isPrivateHost(url.hostname)) {
+    throw new ChecklistInputError(`${field} must be a page on the public web.`);
+  }
+  return url.href;
 }
 
 /** Check and tidy what the tool was given. Throws ChecklistInputError with a plain message. */
@@ -84,7 +113,13 @@ export function parseChecklist(input: Record<string, unknown>): ParsedChecklist 
     const o: Record<string, unknown> = s && typeof s === "object" ? (s as Record<string, unknown>) : { do: s };
     const does = clip(o.do, CHECKLIST_LIMITS.step, `step ${i + 1}`);
     if (!does) throw new ChecklistInputError(`Step ${i + 1} needs "do": what to do, in one line.`);
-    return { do: does, detail: clip(o.detail, CHECKLIST_LIMITS.detail, `step ${i + 1}'s detail`, true), copy: clip(o.copy, CHECKLIST_LIMITS.copy, `step ${i + 1}'s copy`, true) };
+    const url = checklistUrl(o.url, `step ${i + 1}'s url`);
+    return {
+      do: does,
+      detail: clip(o.detail, CHECKLIST_LIMITS.detail, `step ${i + 1}'s detail`, true),
+      copy: clip(o.copy, CHECKLIST_LIMITS.copy, `step ${i + 1}'s copy`, true),
+      ...(url ? { url } : {}),
+    };
   });
   return { title, why: clip(input.why, CHECKLIST_LIMITS.why, "why"), steps };
 }

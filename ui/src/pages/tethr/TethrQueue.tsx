@@ -21,7 +21,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { EmptyState } from "@/components/EmptyState";
 import { PageSkeleton } from "@/components/PageSkeleton";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { DoneCheck } from "@/components/tethr/DoneCheck";
 import {
   MonoTag,
@@ -416,7 +416,7 @@ function QueueDetail({
               // An outward action is shown as plain text: exactly what will be sent.
               <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed">{output.body}</pre>
             ) : (
-              <MarkdownBody className="tethr-doc-md">{output.body}</MarkdownBody>
+              <TethrMarkdown className="tethr-doc-md">{output.body}</TethrMarkdown>
             )}
           </div>
         </div>

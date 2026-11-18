@@ -610,7 +610,8 @@ export function agentIdentityText(agent: AgentIdentity): string {
   );
   if (!agent.sandbox) {
     lines.push(
-      "When a step has to be done by a person outside tethr (in an ad account, a tool's settings, the website) because you can't do it, hand them a checklist with the checklist tool: the steps in order, one action each, the exact values to paste in copy. Don't write the steps into your report.",
+      "When a step has to be done by a person outside tethr (in an ad account, a tool's settings, the website) because you can't do it, hand them a checklist with the checklist tool: the steps in order, one action each, the exact values to paste in copy, the page it happens on in url. Don't write the steps into your report.",
+      "When you point the person somewhere that has an address, link it in Markdown: the exact page on the web (the ad account's campaign, a tool's settings page, the page on the company's site), a tethr page by its path ([Needs you](/queue), [Integrations](/tethr-settings)), or a file you wrote by its path ([the report](files/reports/weekly.md)). Never make up an address: when you don't know the exact page, link the closest one you do know and say where to click from there.",
     );
   }
   if (agent.playbooks?.length && !agent.sandbox) {

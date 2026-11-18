@@ -25,6 +25,7 @@ const mockHeartbeatsApi = vi.hoisted(() => ({
 const mockOpenNewAgent = vi.hoisted(() => vi.fn());
 const mockPushToast = vi.hoisted(() => vi.fn());
 const mockSetSidebarOpen = vi.hoisted(() => vi.fn());
+const mockLocation = vi.hoisted(() => ({ pathname: "/PAP/dashboard", search: "", hash: "", state: null }));
 
 vi.mock("@/lib/router", () => ({
   Link: ({ children, to, ...props }: { children: ReactNode; to: string }) => (
@@ -48,7 +49,7 @@ vi.mock("@/lib/router", () => ({
       {children}
     </a>
   ),
-  useLocation: () => ({ pathname: "/PAP/dashboard", search: "", hash: "", state: null }),
+  useLocation: () => mockLocation,
 }));
 
 vi.mock("../context/CompanyContext", () => ({
@@ -193,6 +194,7 @@ describe("SidebarAgents", () => {
       user: { id: "user-1" },
     });
     mockHeartbeatsApi.liveRunsForCompany.mockResolvedValue([]);
+    Object.assign(mockLocation, { pathname: "/PAP/dashboard", search: "" });
     localStorage.clear();
   });
 
@@ -406,5 +408,56 @@ describe("SidebarAgents", () => {
     await flushReact();
 
     expect(mockAgentsApi.resume).not.toHaveBeenCalled();
+  });
+  // Tethr (phase 35): an agent in the sidebar opens its chat.
+  const THREAD = "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f";
+  const tethrTeam = () => [
+    makeAgent({ id: "agent-tethr", name: "Tethr", urlKey: "tethr", adapterConfig: { agentTag: "@tethr" } }),
+    makeAgent({ id: "agent-ads", name: "Paid Ads", urlKey: "paid-ads", adapterConfig: { agentTag: "@paid-ads", engine: "session", threadId: THREAD } }),
+    makeAgent({ id: "agent-old", name: "Classic", urlKey: "classic", adapterConfig: {} }),
+  ];
+  const rowLink = (name: string) =>
+    Array.from(container.querySelectorAll("a")).find((a) => a.textContent?.trim().startsWith(name)) as HTMLAnchorElement | undefined;
+
+  it("opens a team agent's chat, tethr's ongoing chat, and a classic agent's page", async () => {
+    mockAgentsApi.list.mockResolvedValue(tethrTeam());
+    await renderSidebarAgents();
+    expect(rowLink("Tethr")?.getAttribute("href")).toBe("/chat");
+    expect(rowLink("Paid Ads")?.getAttribute("href")).toBe(`/chat?chat=${THREAD}`);
+    expect(rowLink("Classic")?.getAttribute("href")).toBe("/agents/classic");
+  });
+
+  it("marks the row whose chat is open, and only that one", async () => {
+    mockAgentsApi.list.mockResolvedValue(tethrTeam());
+    Object.assign(mockLocation, { pathname: "/PAP/chat", search: `?chat=${THREAD}` });
+    await renderSidebarAgents();
+    expect(rowLink("Paid Ads")?.getAttribute("aria-current")).toBe("page");
+    expect(rowLink("Paid Ads")?.className).toContain("bg-accent");
+    expect(rowLink("Tethr")?.getAttribute("aria-current")).toBeNull();
+    expect(rowLink("Tethr")?.className).not.toContain("bg-accent text-foreground");
+  });
+
+  it("marks tethr while the ongoing chat is open", async () => {
+    mockAgentsApi.list.mockResolvedValue(tethrTeam());
+    Object.assign(mockLocation, { pathname: "/PAP/chat", search: "" });
+    await renderSidebarAgents();
+    expect(rowLink("Tethr")?.getAttribute("aria-current")).toBe("page");
+    expect(rowLink("Paid Ads")?.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("keeps the agent page one tap away in a chat row's menu", async () => {
+    mockAgentsApi.list.mockResolvedValue(tethrTeam());
+    await renderSidebarAgents();
+    await openAgentMenu("Open actions for Paid Ads");
+    const page = Array.from(document.body.querySelectorAll("a")).find((a) => a.textContent?.includes("Agent page"));
+    expect(page?.getAttribute("href")).toBe("/agents/paid-ads");
+    expect(document.body.textContent).toContain("Edit agent");
+  });
+
+  it("doesn't add an agent page item for an agent whose row is already its page", async () => {
+    mockAgentsApi.list.mockResolvedValue(tethrTeam());
+    await renderSidebarAgents();
+    await openAgentMenu("Open actions for Classic");
+    expect(Array.from(document.body.querySelectorAll("a")).some((a) => a.textContent?.includes("Agent page"))).toBe(false);
   });
 });

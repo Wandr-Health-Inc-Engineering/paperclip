@@ -31,6 +31,8 @@ interface MarkdownBodyProps {
   resolveImageSrc?: (src: string) => string | null;
   /** Called when a user clicks an inline image */
   onImageClick?: (src: string) => void;
+  /** tethr (phase 35): draws a plain link (not a wiki, issue or mention link) its own way. */
+  renderLink?: (href: string | undefined, children: ReactNode) => ReactNode;
 }
 
 let mermaidLoaderPromise: Promise<typeof import("mermaid").default> | null = null;
@@ -500,6 +502,7 @@ export function MarkdownBody({
   resolveWikiLinkHref,
   resolveImageSrc,
   onImageClick,
+  renderLink,
 }: MarkdownBodyProps) {
   const { theme } = useTheme();
   const remarkPlugins: NonNullable<Options["remarkPlugins"]> = [remarkGfm];
@@ -608,6 +611,7 @@ export function MarkdownBody({
           </a>
         );
       }
+      if (renderLink) return renderLink(href, linkChildren);
       const isGitHubLink = isGitHubUrl(href);
       const isExternal = isExternalHttpUrl(href);
       const leadingIcon = isGitHubLink ? (

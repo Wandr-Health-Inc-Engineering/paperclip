@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { Link, NavLink, useLocation } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Bot,
   ChevronRight,
   MoreHorizontal,
   PauseCircle,
@@ -29,7 +30,7 @@ import {
   type AgentSidebarSortMode,
   writeAgentSortMode,
 } from "../lib/agent-order";
-import { agentTree, descendantCount, isTethrAgent, nodeHolds, readClosed, writeClosed, type AgentNode } from "../lib/tethr-agent-tree";
+import { agentChatHref, agentTree, descendantCount, isAgentChatActive, isTethrAgent, nodeHolds, readClosed, writeClosed, type AgentNode } from "../lib/tethr-agent-tree";
 import { Nebula } from "./tethr/Nebula";
 import { AgentIcon } from "./AgentIconPicker";
 import { BudgetSidebarMarker } from "./BudgetSidebarMarker";
@@ -83,6 +84,7 @@ function SidebarAgentItem({
   activeAgentId,
   activeTab,
   agent,
+  chatActive = false,
   depth = 0,
   disabled,
   fold = null,
@@ -94,6 +96,8 @@ function SidebarAgentItem({
   activeAgentId: string | null;
   activeTab: string | null;
   agent: Agent;
+  /** Tethr: its chat (agentChatHref) is the page you're on. */
+  chatActive?: boolean;
   /** Tethr: how deep under a lead it sits (0 = top). */
   depth?: number;
   /** Tethr: set for a lead with a sub-team, which folds under it. */
@@ -105,9 +109,12 @@ function SidebarAgentItem({
   setSidebarOpen: (open: boolean) => void;
 }) {
   const routeRef = agentRouteRef(agent);
-  const href = activeTab ? `${agentUrl(agent)}/${activeTab}` : agentUrl(agent);
+  // Tethr (phase 35): an agent with a chat opens it; its page stays one tap away in the menu.
+  const chatHref = agentChatHref(agent);
+  const href = chatHref ?? (activeTab ? `${agentUrl(agent)}/${activeTab}` : agentUrl(agent));
   const editHref = `${agentUrl(agent)}/configuration`;
-  const isActive = activeAgentId === routeRef;
+  const isActive = chatHref ? chatActive : activeAgentId === routeRef;
+  const RowLink = chatHref ? Link : NavLink;
   const isPaused = agent.status === "paused";
   const isBudgetPaused = isPaused && agent.pauseReason === "budget";
   const pauseResumeLabel = isPaused ? "Resume agent" : "Pause agent";
@@ -120,9 +127,10 @@ function SidebarAgentItem({
 
   return (
     <div className="group/agent relative flex items-center">
-      <NavLink
+      <RowLink
         to={href}
         state={SIDEBAR_SCROLL_RESET_STATE}
+        aria-current={chatHref && isActive ? "page" : undefined}
         onClick={() => {
           if (isMobile) setSidebarOpen(false);
         }}
@@ -155,7 +163,7 @@ function SidebarAgentItem({
             ) : null}
           </span>
         )}
-      </NavLink>
+      </RowLink>
 
       {fold ? (
         <button
@@ -188,6 +196,19 @@ function SidebarAgentItem({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-44">
+          {chatHref ? (
+            <DropdownMenuItem asChild>
+              <Link
+                to={agentUrl(agent)}
+                onClick={() => {
+                  if (isMobile) setSidebarOpen(false);
+                }}
+              >
+                <Bot className="size-4" />
+                <span>Agent page</span>
+              </Link>
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem asChild>
             <Link
               to={editHref}
@@ -388,16 +409,22 @@ export function SidebarAgents() {
     },
   });
 
+  // Tethr (phase 35): a row whose chat is open is the active one.
+  const chatActive = (a: Agent) => {
+    const href = agentChatHref(a);
+    return href ? isAgentChatActive(href, location) : false;
+  };
   const renderNode = (node: AgentNode<Agent>, depth: number): ReactNode => {
     const { agent, children } = node;
-    // A folded team opens by itself while one of its agents is the page you're on.
-    const open = !closedLeads.has(agent.id) || nodeHolds(node, (a) => agentRouteRef(a) === activeAgentId);
+    // A folded team opens by itself while one of its agents (its page or its chat) is the page you're on.
+    const open = !closedLeads.has(agent.id) || nodeHolds(node, (a) => agentRouteRef(a) === activeAgentId || chatActive(a));
     return (
       <div key={agent.id}>
         <SidebarAgentItem
           activeAgentId={activeAgentId}
           activeTab={activeTab}
           agent={agent}
+          chatActive={chatActive(agent)}
           depth={depth}
           disabled={pendingAgentIds.has(agent.id)}
           fold={children.length ? { open, count: descendantCount(node), onToggle: () => toggleLead(agent.id) } : null}

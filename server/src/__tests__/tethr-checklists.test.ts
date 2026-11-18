@@ -258,4 +258,42 @@ describePg("checklists: handed over, ticked off, put away", () => {
     // No turn was started for it.
     expect(calls).toHaveLength(0);
   });
+  // Phase 35: a step can name the page it happens on; the card opens it.
+  it("keeps a step's page and shows it on the card; a page that isn't plain https is refused", async () => {
+    const turn = await say("Fix the URLs for me");
+    await settle(turn);
+    const withPage = {
+      title: "Add www. to the final URLs",
+      steps: [
+        { do: "Open the campaign's ads", url: "https://ads.google.com/aw/ads?campaignId=123" },
+        { do: "Edit each ad's final URL", copy: "https://www.travelwithwandr.com/malaria" },
+      ],
+    };
+    const refused = await makeChecklist({ ...withPage, steps: [{ ...withPage.steps[0], url: "javascript:alert(1)" }, withPage.steps[1]] }, companyId, turn);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/step 1's url/);
+    expect(checklistStore.get(companyId).checklists ?? []).toHaveLength(0);
+
+    expect((await makeChecklist(withPage, companyId, turn)).isError).toBeFalsy();
+    const shown = (await turnsOf()).find((r) => r.id === turn)!.checklists as Array<{ steps: Array<{ do: string; url?: string }> }>;
+    expect(shown[0]!.steps[0]).toMatchObject({ do: "Open the campaign's ads", url: "https://ads.google.com/aw/ads?campaignId=123" });
+    expect(shown[0]!.steps[1]).not.toHaveProperty("url");
+  });
+
+  it("tells the app where the chat's files show in the side panel, so a files/ link opens there", async () => {
+    // Under tests the Drive folder is off unless a test lets it on: no panel for files.
+    expect((await request(appFor(PERSON)).get(`/api/tethr/${companyId}/chats`).expect(200)).body.filesPanelRoot).toBeNull();
+    const before = { allow: process.env.TETHR_MIRROR_ALLOW_TEST, mirror: process.env.TETHR_MIRROR_DIR };
+    process.env.TETHR_MIRROR_ALLOW_TEST = "1";
+    process.env.TETHR_MIRROR_DIR = dir;
+    try {
+      // The workspace sits inside the Drive folder, so its files/ show at "workspace/files".
+      expect((await request(appFor(PERSON)).get(`/api/tethr/${companyId}/chats`).expect(200)).body.filesPanelRoot).toBe("workspace/files");
+    } finally {
+      for (const [key, value] of [["TETHR_MIRROR_ALLOW_TEST", before.allow], ["TETHR_MIRROR_DIR", before.mirror]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 });

@@ -1424,6 +1424,21 @@ a[role="button"]:active {
   }
 }
 
+/* ---- A link to a file tethr wrote (phase 35) ------------------------------
+   It opens in the chat's side panel, so it's a button; it reads as the link
+   beside it (upstream's unlayered `.paperclip-markdown a`) and keeps to the
+   line's height on touch screens. */
+.paperclip-markdown button.tethr-md-link {
+  font: inherit;
+  color: color-mix(in oklab, var(--foreground) 76%, #0969da 24%);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  min-height: 0;
+}
+.dark .paperclip-markdown button.tethr-md-link {
+  color: color-mix(in oklab, var(--foreground) 80%, #58a6ff 20%);
+}
+
 /* ---- Phones: typing never zooms the page ----------------------------------
    iPhone Safari zooms into any text field under 16px when it's tapped, and stays
    zoomed: the top bar and tabs end up off screen and the chat looks broken

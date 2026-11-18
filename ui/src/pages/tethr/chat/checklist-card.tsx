@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Copy, CornerUpLeft, ListChecks } from "lucide-react";
+import { Check, ChevronDown, Copy, CornerUpLeft, ExternalLink, ListChecks } from "lucide-react";
 import { formatRelative } from "@/components/tethr/primitives";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrChecklist } from "@/api/tethr";
 import { checklistProgress, checklistQuestionText } from "@/lib/tethr-cards";
 import { cn } from "@/lib/utils";
+import { linkHost, safeHttpsUrl } from "@/lib/tethr-links";
 import { waitingOnLine } from "@/lib/tethr-rights";
 import { CommentBox, WaitingOn } from "./decision-cards";
 
@@ -46,6 +47,27 @@ function CopyBlock({ text }: { text: string }) {
         {copied === "yes" ? "Copied" : copied === "no" ? "Select it" : "Copy"}
       </button>
     </div>
+  );
+}
+
+/** A step's page (phase 35), opened in a new tab (the desktop app's browser panel). https only. */
+export function OpenStepLink({ url }: { url: string | undefined }) {
+  const safe = safeHttpsUrl(url);
+  if (!safe) return null;
+  const host = linkHost(safe);
+  return (
+    <a
+      href={safe}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={safe}
+      aria-label={host ? `Open ${host}` : "Open the page"}
+      className="tethr-btn tethr-btn-glass tethr-touch-sized h-7 max-w-full px-2.5 text-[11.5px]"
+    >
+      <ExternalLink className="h-3 w-3 shrink-0" />
+      Open
+      {host ? <span className="min-w-0 truncate font-mono text-[10.5px] tethr-text-3">{host}</span> : null}
+    </a>
   );
 }
 
@@ -162,6 +184,11 @@ export function ChecklistCard({ checklist, companyId, from }: { checklist: Tethr
                   {isNext && progress.done > 0 ? <span className="ml-2 font-mono text-[10px] uppercase tracking-[0.08em] tethr-text-3">next</span> : null}
                 </p>
                 {step.detail && !step.done ? <p className="mt-0.5 whitespace-pre-wrap text-[12.5px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{step.detail}</p> : null}
+                {step.url && !step.done ? (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <OpenStepLink url={step.url} />
+                  </div>
+                ) : null}
                 {step.copy && !step.done ? <CopyBlock text={step.copy} /> : null}
               </div>
             </li>

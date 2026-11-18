@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Brain, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/EmptyState";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { BudgetBar, MonoTag, StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { useBreadcrumbs } from "../../context/BreadcrumbContext";
@@ -684,7 +684,7 @@ function Skills({ companyId: c, skills }: { companyId: string; skills: TethrMemo
               </div>
               {open === s.name ? (
                 <div className="tethr-inset mt-3 px-4 py-3">
-                  {skill ? <MarkdownBody className="tethr-doc-md">{skill.content}</MarkdownBody> : <p className="text-[12.5px] tethr-text-3">Loading…</p>}
+                  {skill ? <TethrMarkdown className="tethr-doc-md">{skill.content}</TethrMarkdown> : <p className="text-[12.5px] tethr-text-3">Loading…</p>}
                 </div>
               ) : null}
             </div>

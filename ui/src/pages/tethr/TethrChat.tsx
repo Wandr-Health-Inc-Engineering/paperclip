@@ -13,8 +13,6 @@ import {
   Lightbulb,
   MessageSquarePlus,
   MessagesSquare,
-  PanelLeft,
-  PanelLeftClose,
   Paperclip,
   Pin,
   Plus,
@@ -25,10 +23,12 @@ import {
   X,
 } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { RouteFlow } from "@/components/tethr/RouteFlow";
 import { CHIP_HOVER, CHIP_SURFACE } from "@/components/tethr/Chip";
 import { OutputPanel, type PanelFile } from "@/components/tethr/OutputPanel";
+import { TethrLinksProvider } from "@/components/tethr/TethrLink";
+import { filePanelPath } from "@/lib/tethr-links";
 import { ChatMapPanel, ChatMapToggle, useChatMap } from "./chat/chat-map";
 import { TethrSetupNudge } from "@/components/tethr/SetupNavItem";
 import { Orbit } from "@/components/tethr/Orbit";
@@ -64,6 +64,7 @@ import { ApprovalCard, DecidedLine, QuestionCard } from "./chat/decision-cards";
 import { useMe } from "@/components/tethr/useMe";
 import { openAgents } from "@/lib/tethr-own-chats";
 import { SideChatRow } from "./chat/side-chat-row";
+import { ChatsToggle } from "./chat/chats-toggle";
 import { ChecklistCard } from "./chat/checklist-card";
 import { useCardsLast } from "./chat/cards-last";
 import { STUDY_CARD_SOURCE, StudyCard } from "./chat/study-card";
@@ -163,6 +164,17 @@ export function TethrChat() {
     stickToBottom.current = true;
     setSearchParams(next ? { chat: next } : {});
   };
+  // Phase 35: the sidebar's agents open their chats by link, so a chat can change under
+  // this page without openChat: start the new one the same way (no file left open from the last).
+  const shownThread = useRef(threadId);
+  useEffect(() => {
+    if (shownThread.current === threadId) return;
+    shownThread.current = threadId;
+    setLimit(PAGE);
+    setPanelPath(null);
+    setSendError(null);
+    stickToBottom.current = true;
+  }, [threadId]);
 
   const { data: runs, isLoading, error: runsError } = useQuery({
     queryKey: tethrKeys.chatRuns(c, threadId ?? "none"),
@@ -299,6 +311,12 @@ export function TethrChat() {
     if (fresh.length) setPanelPath(fresh[fresh.length - 1].path);
   }, [threadFiles, runs]);
   const panelFile = panelPath ? (threadFiles.find((f) => f.path === panelPath) ?? { path: panelPath, version: "" }) : null;
+  // Phase 35: a [link](files/…) in tethr's words opens that file here, when the panel can show it.
+  const filesPanelRoot = chats?.filesPanelRoot ?? null;
+  const openWorkspaceFile = useMemo(
+    () => (filesPanelRoot ? (path: string) => setPanelPath(filePanelPath(path, filesPanelRoot)) : undefined),
+    [filesPanelRoot],
+  );
   // The running turn as a map (chat/chat-map.tsx), in the same slot as an open file.
   const turnMap = useChatMap(runs, threadId);
   const mapShown = turnMap.open && !panelFile;
@@ -606,13 +624,18 @@ export function TethrChat() {
   // Phones: the chat is a fixed frame on the page body, outside the shell's entrance
   // animation (a transform on <main> would carry a fixed frame along with it); an empty
   // anchor in the page marks where it starts.
-  return isMobile ? (
-    <>
-      <div ref={setPhoneAnchor} aria-hidden="true" />
-      {createPortal(chat, document.body)}
-    </>
-  ) : (
-    chat
+  // Links in tethr's words (phase 35): a files/ link opens in this chat's side panel.
+  return (
+    <TethrLinksProvider openFile={openWorkspaceFile}>
+      {isMobile ? (
+        <>
+          <div ref={setPhoneAnchor} aria-hidden="true" />
+          {createPortal(chat, document.body)}
+        </>
+      ) : (
+        chat
+      )}
+    </TethrLinksProvider>
   );
 }
 
@@ -693,22 +716,7 @@ function SideChats({
   return (
     <>
       <div className="flex shrink-0 items-center gap-2 justify-self-start md:absolute md:left-0 md:top-1 md:z-20">
-        <button
-          ref={toggleRef}
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-label={open ? "Hide chats" : "Show chats"}
-          aria-expanded={open}
-          title="Chats"
-          className="tethr-glass tethr-touch-sized relative grid h-9 w-9 shrink-0 place-items-center rounded-full text-foreground/80 transition-colors hover:text-foreground"
-        >
-          {open ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeft className="h-4 w-4" />}
-          {sideChats.length && !open ? (
-            <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 font-mono text-[10px] text-primary-foreground">
-              {sideChats.length}
-            </span>
-          ) : null}
-        </button>
+        <ChatsToggle ref={toggleRef} open={open} onToggle={() => setOpen((v) => !v)} />
         {isMain ? null : (
           <button
             type="button"
@@ -1177,7 +1185,7 @@ function IdeaCard({ run, companyId }: { run: TethrChatRun; companyId: string }) 
         <span>Idea from tethr · {origin}</span>
         <span className="ml-auto font-mono text-[10.5px]">{formatRelative(run.createdAt)}</span>
       </div>
-      <MarkdownBody linkIssueReferences={false} className="tethr-chat-md">{run.resultText ?? ""}</MarkdownBody>
+      <TethrMarkdown linkIssueReferences={false} className="tethr-chat-md">{run.resultText ?? ""}</TethrMarkdown>
       {idea ? (
         <div className="flex flex-wrap items-center gap-2">
           {decided ? (
@@ -1286,7 +1294,7 @@ function Turn({ run, companyId }: { run: TethrChatRun; companyId: string }) {
         ) : run.status === "failed" ? (
           <p className="text-[14px] text-[var(--tethr-bad)]">{run.error || run.resultText || "This one failed."}</p>
         ) : run.resultText ? (
-          <MarkdownBody linkIssueReferences={false} className="tethr-chat-md">{run.resultText}</MarkdownBody>
+          <TethrMarkdown linkIssueReferences={false} className="tethr-chat-md">{run.resultText}</TethrMarkdown>
         ) : null}
 
         {gated.map((o) => (

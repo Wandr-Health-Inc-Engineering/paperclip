@@ -11,7 +11,7 @@ import {
   Presentation,
   type LucideIcon,
 } from "lucide-react";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { cn } from "@/lib/utils";
 import type { DriveSource, FmItem } from "./adapters";
 
@@ -160,7 +160,7 @@ export function PreviewBody({
             ))}
           </dl>
         ) : null}
-        <MarkdownBody className={cn("tethr-doc-md", full ? "tethr-doc-lg" : "tethr-doc-sm")}>{body}</MarkdownBody>
+        <TethrMarkdown className={cn("tethr-doc-md", full ? "tethr-doc-lg" : "tethr-doc-sm")}>{body}</TethrMarkdown>
       </div>
     );
   }
@@ -319,7 +319,7 @@ function OfficePreview({ item, source, content, full }: { item: FmItem; source: 
         ))
       ) : (
         <div className={cn("mx-auto w-full", full ? "max-w-[70ch] px-6 py-8 md:px-10" : "px-5 py-5")}>
-          <MarkdownBody className={cn("tethr-doc-md", full ? "tethr-doc-lg" : "tethr-doc-sm")}>{content}</MarkdownBody>
+          <TethrMarkdown className={cn("tethr-doc-md", full ? "tethr-doc-lg" : "tethr-doc-sm")}>{content}</TethrMarkdown>
         </div>
       )}
     </div>

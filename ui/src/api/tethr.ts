@@ -343,7 +343,8 @@ export interface TethrChecklist {
   agentTag: string | null;
   title: string;
   why: string | null;
-  steps: Array<{ id: string; do: string; detail: string | null; copy: string | null; done: boolean; doneAt: string | null }>;
+  /** `url`: the page the step happens on (https), opened with the card's Open button. */
+  steps: Array<{ id: string; do: string; detail: string | null; copy: string | null; url?: string; done: boolean; doneAt: string | null }>;
   /** dismissed = put away unfinished. */
   status: "open" | "done" | "dismissed";
   createdAt: string;
@@ -755,6 +756,8 @@ export interface TethrChats {
   mainThreadId: string | null;
   main: { runCount: number; lastAt: string | null };
   sideChats: TethrSideChat[];
+  /** Phase 35: where the chat's files/ folder shows in the side panel ("tethr/files"); null when there's no panel for it. */
+  filesPanelRoot?: string | null;
 }
 
 export type TethrConnectorMode = "off" | "read" | "ask" | "auto";

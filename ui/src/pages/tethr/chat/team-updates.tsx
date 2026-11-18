@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, ChevronDown, Clock, Users } from "lucide-react";
-import { MarkdownBody } from "@/components/MarkdownBody";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { AgentGlyph, formatRelative, StatusDot } from "@/components/tethr/primitives";
 import type { TethrChatRun, TethrTeamAgent } from "@/api/tethr";
 import { cadenceWords, reportHasMore, reportLead, waitingCount } from "@/lib/tethr-cards";
@@ -61,7 +61,7 @@ function ReportItem({
       {lead && !open ? <p className="line-clamp-2 text-[13px] leading-relaxed text-muted-foreground">{lead}</p> : null}
       {open ? (
         <div className="space-y-2.5">
-          {run.resultText ? <MarkdownBody linkIssueReferences={false} className="tethr-chat-md">{run.resultText}</MarkdownBody> : null}
+          {run.resultText ? <TethrMarkdown linkIssueReferences={false} className="tethr-chat-md">{run.resultText}</TethrMarkdown> : null}
           <FileChips files={files} onOpen={onOpenFile} />
           {run.urgency ? <UrgencyRow run={run} companyId={companyId} /> : null}
         </div>

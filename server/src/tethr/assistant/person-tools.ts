@@ -69,7 +69,7 @@ export const PERSON_TOOL_DEFS: McpToolDef[] = [
   {
     name: "checklist",
     description:
-      "Hand the person a step-by-step checklist for something only they can do outside tethr (set up a campaign in Google Ads, connect a tool, change a setting in Stripe or on the website). It shows as a card they tick off as they go; each step can carry the exact text to paste. When they tick the last step you're told, so you can check it took. Use this instead of describing the steps in your reply or offering a doc. Steps in order, one action each, the way they'd click through it; put the values to paste in copy.",
+      "Hand the person a step-by-step checklist for something only they can do outside tethr (set up a campaign in Google Ads, connect a tool, change a setting in Stripe or on the website). It shows as a card they tick off as they go; each step can carry the exact text to paste. When they tick the last step you're told, so you can check it took. Use this instead of describing the steps in your reply or offering a doc. Steps in order, one action each, the way they'd click through it; put the values to paste in copy and the page it happens on in url.",
     inputSchema: {
       type: "object",
       properties: {
@@ -85,6 +85,11 @@ export const PERSON_TOOL_DEFS: McpToolDef[] = [
               do: { type: "string", description: "The action, in one line (\"In Google Ads, create a Search campaign named …\")." },
               detail: { type: "string", description: "Optional: where to find it or what to check, in a line or two." },
               copy: { type: "string", description: "Optional: exact text to paste (headlines, a keyword list, a budget)." },
+              url: {
+                type: "string",
+                description:
+                  "Optional: the https:// address of the page this step happens on (the Google Ads campaign, the Stripe setting, the Search Console report). The card shows an Open button for it. Only an address you know is right; when you don't know the exact page, give the closest one you do know and say in do where to click from there.",
+              },
             },
             required: ["do"],
           },

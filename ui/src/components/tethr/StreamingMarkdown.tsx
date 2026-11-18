@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState, type ComponentProps } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { MarkdownBody } from "@/components/MarkdownBody";
 import { SafeImg } from "@/components/tethr/SafeImg";
+import { TethrMarkdownAnchor } from "@/components/tethr/TethrLink";
+import { TethrMarkdown } from "@/components/tethr/TethrMarkdown";
 import { useTheme } from "@/context/ThemeContext";
 import { remarkSoftBreaks } from "@/lib/remark-soft-breaks";
 import { cn } from "@/lib/utils";
@@ -12,7 +13,7 @@ import { closeOpenMarkdown, MIN_CHARS_PER_SECOND, rehypeStreamWords, revealEnd, 
 // revealed word by word at a steady pace (it trails the stream by a fraction of
 // a second, so the bursts from polling disappear) and each new word fades in.
 // Once the turn is done and the reveal has caught up, it hands over to the
-// regular MarkdownBody (links, code copy buttons). A turn that's already
+// regular MarkdownBody (code copy buttons), with tethr's links either way. A turn that's already
 // finished when it first renders shows whole: only text you watch arriving
 // types out.
 
@@ -38,7 +39,7 @@ export function StreamingMarkdown({
   useEffect(() => {
     if (shown) onShownRef.current?.();
   }, [shown]);
-  if (shown) return <MarkdownBody linkIssueReferences={false} className={className}>{text}</MarkdownBody>;
+  if (shown) return <TethrMarkdown linkIssueReferences={false} className={className}>{text}</TethrMarkdown>;
   return <StreamFrame text={text.slice(0, end)} className={className} />;
 }
 
@@ -91,7 +92,8 @@ const REHYPE_PLUGINS = [rehypeStreamWords];
 // Defined once, so React keeps every element between renders (a new component
 // function per render would remount the whole answer and replay the fades).
 const STREAM_COMPONENTS: Components = {
-  a: ({ node: _node, ...props }: ComponentProps<"a"> & { node?: unknown }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+  // Phase 35: the same links as the finished answer (a tethr page in place, a file in the panel, the web in a new tab).
+  a: TethrMarkdownAnchor,
   img: ({ node: _node, ...props }: ComponentProps<"img"> & { node?: unknown }) => <SafeImg {...props} />,
   table: ({ node: _node, ...props }: ComponentProps<"table"> & { node?: unknown }) => (
     <div className="paperclip-markdown-table-scroll">

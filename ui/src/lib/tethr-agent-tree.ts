@@ -78,3 +78,25 @@ export function writeClosed(companyId: string, closed: Set<string>): void {
 export function isTethrAgent(agent: { adapterConfig?: Record<string, unknown> | null }): boolean {
   return agent.adapterConfig?.agentTag === "@tethr";
 }
+
+/**
+ * Phase 35 (Mark: "the agents on the side when I click on them should go right to
+ * chat interface"): the chat a sidebar row opens. tethr itself opens your ongoing
+ * chat; an agent on tethr's team (it has its own thread) opens its chat; anything
+ * else (a classic agent, or one whose settings this sign-in can't read) keeps its
+ * agent page (null).
+ */
+export function agentChatHref(agent: { adapterConfig?: Record<string, unknown> | null }): string | null {
+  if (isTethrAgent(agent)) return "/chat";
+  const config = agent.adapterConfig;
+  const threadId = config?.engine === "session" ? config.threadId : null;
+  return typeof threadId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId) ? `/chat?chat=${threadId}` : null;
+}
+
+/** Whether the chat `href` (from agentChatHref) is the page you're on. */
+export function isAgentChatActive(href: string, location: { pathname: string; search: string }): boolean {
+  if (!/^\/(?:[^/]+\/)?chat\/?$/.test(location.pathname)) return false;
+  const open = new URLSearchParams(location.search).get("chat");
+  const mine = new URLSearchParams(href.split("?")[1] ?? "").get("chat");
+  return mine ? open === mine : !open;
+}
