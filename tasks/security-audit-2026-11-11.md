@@ -18,6 +18,22 @@ POSTs in local_trusted) were closed by the same changes.
   claude-code backend's tools, alias fields on approval cards, the keyword medical gate, the reset's
   backup check, the decide race. The dependency updates are listed in MANUAL-STEPS C6m.
 
+**Status (2026-11-18): also fixed** (DECISIONS "Security audit fixes, 2026-11-18", tests
+`tethr-security-open.test.ts`)
+- **M9:** amounts read per connection, never from metadata, all added up; check and record under one lock
+  per connection.
+- **M2:** a channel, a shared folder or calendar, or a spreadsheet counts as outside people once the chat has
+  read private data. Writes to tethr's own files/ are accepted as the company's own workspace.
+- **M7:** notes and skills built to carry data out are refused on both stores; a learned skill says where it
+  came from. Sage's default (saves on its own) and agents' notes without a card were left as the owner chose.
+- **M5:** the Command Center takes changes only as JSON from its own page (rebuild the app).
+- **M8:** the README no longer points at a launcher in 00 Tethr; the existing file is the owner's to move.
+- Lows: the WebFetch DNS check fails closed; risky keys are file-only on the Environment page; the terminal
+  client strips control characters; the classic claude-code backend is text-only with no secrets; the reset's
+  backup check needs a real database backup; the decide race; the desktop app's URL schemes.
+- **Still open:** symlinks followed outside the folder (needs local write access); alias fields on approval
+  cards; the keyword medical gate (base64 text is now decoded for it).
+
 Read-only audit of the `phase-27` code (same as local mark-sandbox, 86c4777fb). Nothing was run against
 live tethr beyond GETs to `/api/health`; no file was changed except this report.
 

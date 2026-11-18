@@ -2738,6 +2738,31 @@ single-user install behaves as before. Tests: `tethr-security-rights.test.ts` (1
   the review's cap was not applied. Left to the memory/feed builder: `set_budget` lowering a budget at once for
   any speaker (fact-tools.ts).
 
+## Security audit fixes (2026-11-18): the 2026-11-11 report's open items, invariants to keep
+
+M2, M5, M7, M8, M9 and several lows (DECISIONS "Security audit fixes, 2026-11-18"; tests
+`tethr-security-open.test.ts`). No migration, no core file.
+- **What a call spends** (`spend/amount.ts amountOfCall`): Mercury in dollars (+$15 for an international wire),
+  Stripe in cents from top-level amounts only (a refund with no amount, another currency or nested line items
+  can't be counted), else the generic reader, which adds up every amount and never reads notes, labels or
+  metadata. Anything it can't count is null, and null asks. A new connection that moves money gets its own reader.
+- **One spending decision at a time per connection** (`spend/guard.ts withSpendLock`): the hook's check through
+  its record, and the tools endpoint's check, run and record. A new path that checks the cap must take it. An
+  automatic spend whose record can't be written doesn't run.
+- **Shared places after private data** (`policy.ts sharedPlaceOf`, `Classified.sharedPlace`): a Slack channel,
+  a Drive file put in a folder or copied, an event on a calendar that isn't the primary one, a spreadsheet
+  write. Once the chat is tainted, `decide` treats it as public, under that connector's Outside people setting.
+  A new connector whose writes land where others see them gets a rule there and joins `SHARED_PLACE_CONNECTORS`.
+- **Standing text** (`screen.ts injectionReason`) also refuses an image to load, an address with a blank or
+  placeholder value, and an order to send things to an address; it runs on both memory stores for notes and
+  skills. `skill_view` says where a skill came from.
+- **The Command Center** accepts a POST only as application/json from its own origin.
+- **File-only settings** (`env-file.ts fileOnlyKey`): what decides which programs run is never set from the
+  Environment page. **The web lookup fails closed. Deciding a card is serialized per card** (`gating.ts
+  decideOutput`): nothing inside a decision may decide the same card again. **The wipe** takes only
+  `backup.ts recentDatabaseBackup`. **The terminal client** cleans every answer (`cleanAnswer`).
+- Still open: symlinks followed outside a folder, alias fields on approval cards, the keyword medical gate.
+
 ## Six UI notes: cards that fold, agents that say when they run, level-ups, a lighter sidebar (2026-11-10)
 
 Mark's notes after using the chat with his first agents. Verified on a throwaway (tethr-verify) in Night,
