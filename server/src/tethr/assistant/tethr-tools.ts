@@ -133,13 +133,13 @@ export const TETHR_TOOL_DEFS: McpToolDef[] = [
   {
     name: "google_ads_report",
     description:
-      "Read-only numbers from the company's Google Ads account: report is overview (spend, clicks, conversions, cost per conversion), campaigns, keywords, search_terms, structure (every campaign's id, status and daily budget; with campaign_id, its ad groups, keywords and ads with their ids), or demographics (who the ads reached by age, gender and household income, per campaign, and which groups are excluded). days is the lookback (default 30). Use it for what the ads actually did, and before any change; keyword_ideas is for search volumes before spending. To change the account use the ads_ tools when you have them; without them a person makes changes, so hand them a checklist (the checklist tool) with the exact settings to enter.",
+      "Read-only from the company's Google Ads account: report is overview (spend, clicks, conversions, cost per conversion), campaigns, keywords, search_terms, structure (every campaign's id, status and daily budget; with campaign_id, its ad groups, keywords and ads with their ids), demographics (who the ads reached by age, gender and household income, per campaign, and which groups are excluded), ads (every ad: status, Google review, final URL, mobile URL, display path, headlines and descriptions with pins, URL suffix, tracking template, custom parameters, clicks and conversions), settings (the account's URL suffix, tracking template and auto-tagging; each campaign's bidding, budget, networks, dates, URL options, locations with names, languages, ad schedule and device bids), or assets (sitelinks, callouts, snippets and every other asset linked to the account, campaigns and ad groups). days is the lookback (default 30). Use it for what the ads actually did, before any change, and after one to confirm it; ads_query reads anything else. keyword_ideas is for search volumes before spending. To change the account use the ads_ tools when you have them (ads_change edits ads, URLs and settings in place); hand a person a checklist only when Google Ads is Read only and they'd rather make the change themselves.",
     inputSchema: {
       type: "object",
       properties: {
-        report: { type: "string", enum: ["overview", "campaigns", "keywords", "search_terms", "structure", "demographics"] },
+        report: { type: "string", enum: ["overview", "campaigns", "keywords", "search_terms", "structure", "demographics", "ads", "settings", "assets"] },
         days: { type: "number", description: "Lookback in days, 1 to 365 (default 30)." },
-        campaign_id: { type: "string", description: "structure: show one campaign's ad groups, keywords and ads. demographics: one campaign only." },
+        campaign_id: { type: "string", description: "structure: show one campaign's ad groups, keywords and ads. demographics, ads, settings, assets: one campaign only." },
       },
       required: ["report"],
     },
@@ -225,7 +225,7 @@ export const TETHR_TOOL_DEFS: McpToolDef[] = [
   ...PERSON_TOOL_DEFS,
   // Phase 30: an approved budget (tethr and leads) and a person's decision (everyone).
   ...FACT_TOOL_DEFS,
-  // Google Ads' own connector: listed only while Google Ads can change things (routes/tethr.ts).
+  // Google Ads' own connector: its changes listed only while Google Ads can change things, its reads while it isn't Off (routes/tethr.ts).
   ...ADS_TOOL_DEFS,
 ];
 

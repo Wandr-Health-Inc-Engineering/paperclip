@@ -318,14 +318,15 @@ export function tethrRoutes(db: Db) {
       // Memory tools only where they work (phase 25: Hermes-only ones, never in a private turn).
       const backend = memoryBackend(ctx.companyId);
       const listCfg = getIntegrations(ctx.companyId);
-      // A tool that is its own connector (Google Ads' changes) is listed only while
-      // that connector can change things, and only to an agent given it.
+      // A tool that is its own connector (Google Ads) is listed only to an agent given it:
+      // its changes while that connector can change things, its reads while it isn't Off.
       const listLead = leadOf(member);
       const nativeOk = (name: string) => {
         const connector = nativeConnectorOf(name);
         if (!connector) return true;
         const mode = member ? effectiveSettings(listCfg, settingsOwner(member, listLead), connector).mode : modeFor(listCfg, connector);
-        return (mode === "ask" || mode === "auto") && (connector !== "Google Ads" || adsBackend().configured()) && (!member || member.connectors.includes(connector));
+        const modeOk = readOnly(name) ? mode !== "off" : mode === "ask" || mode === "auto";
+        return modeOk && (connector !== "Google Ads" || adsBackend().configured()) && (!member || member.connectors.includes(connector));
       };
       const tools = (
         !member

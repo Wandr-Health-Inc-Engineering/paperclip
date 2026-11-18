@@ -2,7 +2,7 @@ import { AGENT_ICON_NAMES, TETHR_EFFORT_LABELS, tethrModelLabel, type TethrEffor
 import { METRIC_SOURCES, METRIC_UNITS } from "./goals.js";
 import { inferOverseerRole, OVERSEER_ROLES, type OverseerRole } from "./overseers.js";
 import { validCron } from "./setup.js";
-import { GOOGLE_ADS_WRITE_TOOLS, nativeConnectorOf } from "./native-connectors.js";
+import { GOOGLE_ADS_TOOLS, nativeConnectorOf } from "./native-connectors.js";
 import { serversOfLabel } from "./connections/labels.js";
 import { AgentSettingsError, parseAgentSettings, settingsForTools, settingsLines, type AgentSettings } from "./agent-settings.js";
 import { ModelChoiceError, parseChoicePatch } from "./assistant/model-choice.js";
@@ -749,7 +749,7 @@ export function agentDenyRules(allowed: string[], labels: string[], opts: { lead
   // A connector whose tools tethr runs itself (Google Ads) is denied by its tool names, not a server.
   const rules = labels
     .filter((label) => label !== "Tethr tools" && !allowed.includes(label))
-    .flatMap((label) => (label === "Google Ads" ? GOOGLE_ADS_WRITE_TOOLS.map((t) => `mcp__tethr__${t}`) : serversOfLabel(label).map((server) => `mcp__${server}`)));
+    .flatMap((label) => (label === "Google Ads" ? GOOGLE_ADS_TOOLS.map((t) => `mcp__tethr__${t}`) : serversOfLabel(label).map((server) => `mcp__${server}`)));
   if (!hasTethrTools) {
     // Without the list of the other tools there's no way to deny them one by one: deny the whole server.
     const ownConnector = (name: string) => {

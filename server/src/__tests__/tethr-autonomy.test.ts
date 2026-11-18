@@ -14,6 +14,7 @@ import { monthlyAmountOf } from "../tethr/spend/amount.ts";
 import { checkSpend } from "../tethr/spend/guard.ts";
 import { setSpendAdapterForTests, type SpendAdapter } from "../tethr/spend/adapters.ts";
 import { changeStore, recentChanges, recordChange, spentThisMonth } from "../tethr/spend/log.ts";
+import { recentChanges as feedChanges } from "../tethr/facts/changes.ts";
 import { AdsInputError, buildCreateCampaign, demographicOperations, parseCampaign, parseChanges, plannedFromBudgets } from "../tethr/tools/google-ads-ops.ts";
 import { formatDemographics } from "../tethr/tools/google-ads.ts";
 import { setAdsBackendForTests, type AdsBackend } from "../tethr/tools/google-ads-write.ts";
@@ -455,9 +456,15 @@ describePg("Google Ads on its own, through the gate", () => {
     expect(await names()).toEqual(expect.arrayContaining(["ads_create_campaign", "ads_change", "ads_set_budget"]));
     await updateIntegrations(companyId, { connectors: { "Google Ads": { mode: "read" } } });
     expect(await names()).not.toContain("ads_change");
-    expect(integrationRulesText(getIntegrations(companyId))).toContain("Google Ads: reports only");
+    // Reading stays: a GAQL query and place lookups work in any mode but Off.
+    expect(await names()).toEqual(expect.arrayContaining(["ads_query", "ads_find_location"]));
+    expect(integrationRulesText(getIntegrations(companyId))).toContain("Google Ads: read only (google_ads_report, ads_query, ads_find_location)");
+    await updateIntegrations(companyId, { connectors: { "Google Ads": { mode: "off" } } });
+    expect(await names()).not.toContain("ads_query");
     await setAds();
-    expect(integrationRulesText(getIntegrations(companyId))).toContain("Google Ads: change it with the ads_ tools");
+    const rules = integrationRulesText(getIntegrations(companyId));
+    expect(rules).toContain("Google Ads: you have full control through the ads_ tools");
+    expect(rules).toContain("Never hand a person a checklist for something these tools can do.");
     // Each connector says what it can do and how far it goes on its own (the Connections section).
     await updateIntegrations(companyId, { connectors: { Gmail: { mode: "auto" } } });
     const gmail = connectionsContextText(companyId).split("\n").find((l) => l.startsWith("- Gmail:"))!;
@@ -547,6 +554,49 @@ describePg("Google Ads on its own, through the gate", () => {
     await updateIntegrations(companyId, { connectors: { "Google Ads": { mode: "read" } } });
     expect((await gate("mcp__tethr__ads_change", input)).decision.permissionDecision).toBe("deny");
     expect((await runTool(run.id, "ads_change", back)).isError).toBe(true);
+  });
+
+  // Mark, 2026-11-17: "they have to have www. in the url ... please fix all campaigns url". The agent
+  // couldn't edit an ad's final URL in place and handed him a checklist.
+  it("edits ads and settings in place on its own (the www. fix): one batch, nothing spent, in the change feed", async () => {
+    const input = {
+      changes: [
+        { action: "update_ad", ad_id: "1~501", final_url: "https://www.travelwithwandr.com/malaria" },
+        { action: "set_url_options", level: "account", final_url_suffix: "utm_source=google" },
+        { action: "set_networks", campaign_id: "111", search_partners: false },
+        { action: "set_url_options", level: "campaign", id: "111", final_url_suffix: "utm_source=google&utm_medium=cpc" },
+      ],
+    };
+    // Spending is on ask, and nothing here raises planned spend: a plain change, no card.
+    const { run, decision } = await gate("mcp__tethr__ads_change", input);
+    expect(decision.permissionDecision).toBe("allow");
+    const done = await runTool(run.id, "ads_change", input);
+    expect(done.isError).toBe(false);
+    const ops = account.batches.at(-1)!.ops;
+    expect(account.batches.at(-1)!.validateOnly).toBe(false);
+    expect(ops).toEqual([
+      { adOperation: { update: { resourceName: "customers/123/ads/501", finalUrls: ["https://www.travelwithwandr.com/malaria"] }, updateMask: "finalUrls" } },
+      { customerOperation: { update: { resourceName: "customers/123", finalUrlSuffix: "utm_source=google" }, updateMask: "finalUrlSuffix" } },
+      // Google takes campaign 111 once a request: its two changes are one update.
+      {
+        campaignOperation: {
+          update: { resourceName: "customers/123/campaigns/111", networkSettings: { targetSearchNetwork: false }, finalUrlSuffix: "utm_source=google&utm_medium=cpc" },
+          updateMask: "networkSettings.targetSearchNetwork,finalUrlSuffix",
+        },
+      },
+    ]);
+    const [fed] = await feedChanges(db, companyId, { connector: "Google Ads", limit: 1 });
+    expect(fed).toMatchObject({ how: "auto", summary: expect.stringContaining("edit ad 1~501 in place: final URL https://www.travelwithwandr.com/malaria") });
+    expect((fed!.meta as { subjects: string[] }).subjects).toEqual(["ad_group:1", "account", "campaign:111"]);
+    // Off the company's site: refused before anything is sent.
+    const sent = account.batches.length;
+    const off = await runTool(run.id, "ads_change", { changes: [{ action: "update_ad", ad_id: "1~501", final_url: "https://elsewhere.example/" }] });
+    expect(off.isError).toBe(true);
+    expect(account.batches).toHaveLength(sent);
+    // Reading works on Read only; changing doesn't.
+    await updateIntegrations(companyId, { connectors: { "Google Ads": { mode: "read" } } });
+    expect((await gate("mcp__tethr__ads_query", { query: "SELECT ad_group_ad.ad.final_urls FROM ad_group_ad" })).decision.permissionDecision).toBe("allow");
+    expect((await gate("mcp__tethr__ads_change", input)).decision.permissionDecision).toBe("deny");
   });
 
   it("raises a budget on its own under the cap, asks above it, and asks when you changed it yourself", async () => {

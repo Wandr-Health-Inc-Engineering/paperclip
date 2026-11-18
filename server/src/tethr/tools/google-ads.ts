@@ -7,6 +7,8 @@
 // OAuth creds already in the env.
 
 import { DEMOGRAPHICS, demographicOf, type DemographicDimension } from "./google-ads-ops.js";
+import { dateRange, field, microsToAmount } from "./google-ads-rows.js";
+import { adsView, assetsView, settingsView } from "./google-ads-views.js";
 
 const OAUTH_URL = "https://oauth2.googleapis.com/token";
 
@@ -79,44 +81,31 @@ export async function adsHeaders(cfg: AdsConfig): Promise<Record<string, string>
 
 export { API_VERSIONS };
 
+/** Google's error, in a line or two (its own messages, the first few). */
+export function googleError(body: unknown, status: number): string {
+  const err = (body as { error?: { message?: string; details?: Array<{ errors?: Array<{ message?: string; trigger?: { stringValue?: string } }> }> } })?.error;
+  const details = (err?.details ?? []).flatMap((d) => d.errors ?? []).map((e) => `${e.message ?? ""}${e.trigger?.stringValue ? ` ("${e.trigger.stringValue}")` : ""}`.trim());
+  const text = (details.length ? details.slice(0, 5).join("; ") : err?.message) || `HTTP ${status}`;
+  return text.slice(0, 600);
+}
+
 /** Run a GAQL SELECT. Tries API versions until one isn't a 404. READ-ONLY. */
 export async function query(cfg: AdsConfig, gaql: string): Promise<Array<Record<string, unknown>>> {
-  const token = await getAccessToken(cfg);
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    "developer-token": cfg.developerToken,
-    "Content-Type": "application/json",
-  };
-  if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
-  let lastErr = "";
+  const headers = await adsHeaders(cfg);
   for (const v of API_VERSIONS) {
     const res = await fetch(
       `https://googleads.googleapis.com/${v}/customers/${cfg.customerId}/googleAds:search`,
       { method: "POST", headers, body: JSON.stringify({ query: gaql }) },
     );
     if (res.status === 404) continue;
-    if (!res.ok) {
-      lastErr = `${res.status} ${await res.text().catch(() => "")}`.slice(0, 300);
-      throw new Error(`google ads query failed: ${lastErr}`);
-    }
+    if (!res.ok) throw new Error(`google ads query failed: ${res.status} ${googleError(await res.json().catch(() => ({})), res.status)}`);
     const data = (await res.json()) as { results?: Array<Record<string, unknown>> };
     return data.results ?? [];
   }
-  throw new Error(`google ads query failed: no supported API version (${lastErr})`);
+  throw new Error("google ads query failed: no supported API version answered");
 }
 
-const camel = (name: string) => name.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
-
-/** A field of a REST row by its GAQL name (snake_case). The API answers in camelCase (costMicros), so both are tried. */
-export function field(row: unknown, name: string): unknown {
-  if (!row || typeof row !== "object") return undefined;
-  const r = row as Record<string, unknown>;
-  return r[name] ?? r[camel(name)];
-}
-
-export function microsToAmount(micros: number | string | undefined): number {
-  return (Number(micros) || 0) / 1_000_000;
-}
+export { field, microsToAmount } from "./google-ads-rows.js";
 
 /** Shared auth context for other Google Ads endpoints (e.g. Keyword Planner). */
 export async function adsRequestContext(): Promise<
@@ -132,13 +121,6 @@ export async function adsRequestContext(): Promise<
   };
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
   return { headers, customerId: cfg.customerId, version: API_VERSIONS[0] };
-}
-
-function dateRange(days: number): { startDate: string; endDate: string } {
-  const end = new Date();
-  const start = new Date(end.getTime() - days * 24 * 3600 * 1000);
-  const fmt = (d: Date) => d.toISOString().slice(0, 10);
-  return { startDate: fmt(start), endDate: fmt(end) };
 }
 
 const money = (n: number) => `$${n.toFixed(2)}`;
@@ -434,19 +416,26 @@ const REPORTS: Record<string, (cfg: AdsConfig, days: number, campaignId?: string
   campaigns: campaignMetrics,
   keywords: keywordMetrics,
   search_terms: searchTerms,
+  // Phase 35: what an ad says and where it sends people, every setting, and every linked asset.
+  ads: (cfg, days, campaignId) => adsView((q) => query(cfg, q), days, campaignId),
+  settings: (cfg, _days, campaignId) => settingsView((q) => query(cfg, q), campaignId),
+  assets: (cfg, _days, campaignId) => assetsView((q) => query(cfg, q), campaignId),
 };
+
+/** The report names google_ads_report takes. */
+export const GOOGLE_ADS_REPORTS = Object.keys(REPORTS);
 
 import type { TethrTool } from "./types.js";
 
 export const googleAdsReportTool: TethrTool = {
   name: "google_ads_report",
   description:
-    "READ-ONLY Google Ads performance report for analysis and recommendations. report ∈ overview|campaigns|keywords|search_terms; days = lookback (default 30). Cannot change the account or spend — recommend changes for human approval.",
+    "READ-ONLY Google Ads report for analysis and recommendations. report ∈ overview|campaigns|keywords|search_terms|structure|demographics|ads|settings|assets; days = lookback (default 30). Cannot change the account or spend — recommend changes for human approval.",
   inputSchema: {
     type: "object",
     properties: {
       report: { type: "string", enum: Object.keys(REPORTS), description: "which report" },
-      campaign_id: { type: "string", description: "structure: one campaign's ad groups, keywords and ads; demographics: one campaign only" },
+      campaign_id: { type: "string", description: "structure: one campaign's ad groups, keywords and ads; demographics, ads, settings, assets: one campaign only" },
       days: { type: "number", description: "lookback window in days (default 30)" },
     },
     required: ["report"],

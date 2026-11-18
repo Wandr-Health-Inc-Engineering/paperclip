@@ -3,34 +3,34 @@
 //
 // Built in: new campaigns start PAUSED (turning one on is spending, which the
 // gate checks), Search on Google only, ads point at the company's own website,
-// and nothing is ever removed (stopping something means pausing it). The one
-// remove is taking back a demographic exclusion, which shows ads to that group
-// again.
+// and nothing is ever removed (stopping something means pausing it). What can
+// be taken off is a setting: a demographic exclusion (which shows ads to that
+// group again), and in google-ads-edits.ts a location, a schedule slot or an
+// asset's link.
 
 import { DAYS_PER_MONTH } from "../spend/amount.js";
+import { COUNTRIES, EDIT_ACTIONS, parseEdit } from "./google-ads-edits.js";
+import {
+  ADS_LIMITS,
+  AdsInputError,
+  idOf,
+  landingUrl,
+  micros,
+  money,
+  text,
+  textList,
+  type AdsChange,
+  type Demographic,
+  type DemographicDimension,
+  type MutateOperation,
+} from "./google-ads-input.js";
 
-export const ADS_LIMITS = {
-  name: 100,
-  keywordChars: 80,
-  keywordsPerCall: 50,
-  negativesPerCall: 50,
-  headlineChars: 30,
-  minHeadlines: 3,
-  maxHeadlines: 15,
-  descriptionChars: 90,
-  minDescriptions: 2,
-  maxDescriptions: 4,
-  changesPerCall: 20,
-  maxDailyBudget: 10_000,
-  maxCpc: 100,
-};
+// What the other ads modules import from here (the checks themselves live in google-ads-input.ts).
+export { ADS_LIMITS, AdsInputError, companyDomains, landingUrl, mergeUpdates } from "./google-ads-input.js";
+export type { AdsAction, AdsChange, Demographic, DemographicDimension, MutateOperation } from "./google-ads-input.js";
 
-/** Countries a new campaign can target, by code (Google's geo target ids). */
-const COUNTRIES: Record<string, number> = { US: 2840, CA: 2124, GB: 2826, AU: 2036, NZ: 2554, IE: 2372 };
 const ENGLISH = 1000;
 const MATCH: Record<string, string> = { exact: "EXACT", phrase: "PHRASE", broad: "BROAD" };
-
-export class AdsInputError extends Error {}
 
 export interface Keyword {
   text: string;
@@ -49,24 +49,6 @@ export interface CampaignSpec {
   countries: string[];
 }
 
-export type MutateOperation = Record<string, unknown>;
-
-const micros = (amount: number) => String(Math.round(amount * 1_000_000));
-
-function text(value: unknown, field: string, max: number): string {
-  const s = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-  if (!s) throw new AdsInputError(`${field} is missing.`);
-  if (s.length > max) throw new AdsInputError(`${field} is ${s.length} characters; Google allows ${max}: "${s}".`);
-  return s;
-}
-
-function money(value: unknown, field: string, max: number): number {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/[$,\s]/g, "")) : NaN;
-  if (!Number.isFinite(n) || n <= 0) throw new AdsInputError(`${field} must be an amount above 0.`);
-  if (n > max) throw new AdsInputError(`${field} is ${n}; the most tethr sets is ${max}.`);
-  return Math.round(n * 100) / 100;
-}
-
 /** "malaria pills" / { text, match: "exact" }; a bracketed or quoted keyword is exact or phrase. */
 export function keywordOf(raw: unknown, field: string): Keyword {
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : { text: raw };
@@ -82,36 +64,6 @@ function keywordList(raw: unknown, field: string, max: number, required: boolean
   if (required && !list.length) throw new AdsInputError(`Give at least one ${field.replace(/s$/, "")}.`);
   if (list.length > max) throw new AdsInputError(`At most ${max} ${field} per call.`);
   return list.map((k, i) => keywordOf(k, `${field} ${i + 1}`));
-}
-
-function textList(raw: unknown, field: string, min: number, max: number, chars: number): string[] {
-  const list = Array.isArray(raw) ? raw : [];
-  if (list.length < min || list.length > max) throw new AdsInputError(`Give ${min} to ${max} ${field}.`);
-  return list.map((h, i) => text(h, `${field} ${i + 1}`, chars));
-}
-
-/** The company's own web domains, from Integrations' inside addresses. */
-export function companyDomains(internalAddresses: string[]): string[] {
-  return internalAddresses
-    .map((e) => e.trim().toLowerCase().replace(/^.*@/, "").replace(/^\*\./, ""))
-    .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d));
-}
-
-/** An ad's landing page: https, on the company's own website. */
-export function landingUrl(raw: unknown, domains: string[]): string {
-  const s = typeof raw === "string" ? raw.trim() : "";
-  let url: URL;
-  try {
-    url = new URL(s);
-  } catch {
-    throw new AdsInputError("final_url must be a full web address (https://…).");
-  }
-  if (url.protocol !== "https:") throw new AdsInputError("final_url must start with https://.");
-  const host = url.hostname.toLowerCase();
-  if (!domains.some((d) => host === d || host.endsWith(`.${d}`))) {
-    throw new AdsInputError(`Ads only point at the company's own website (${domains.join(", ") || "set its domain in Integrations → inside addresses"}); ${host} isn't one.`);
-  }
-  return url.toString();
 }
 
 export function parseCampaign(input: Record<string, unknown>, domains: string[]): CampaignSpec {
@@ -182,14 +134,6 @@ export function buildCreateCampaign(customerId: string, spec: CampaignSpec, stam
   ];
 }
 
-const ID = /^\d+$/;
-const PAIR = /^\d+~\d+$/;
-function idOf(raw: unknown, field: string, pair = false): string {
-  const s = String(raw ?? "").trim();
-  if (!(pair ? PAIR : ID).test(s)) throw new AdsInputError(`${field} must be ${pair ? "adGroupId~id (from google_ads_report structure)" : "a numeric id (from google_ads_report structure)"}.`);
-  return s;
-}
-
 const RESOURCE: Record<string, { path: string; op: string; pair: boolean }> = {
   campaign: { path: "campaigns", op: "campaignOperation", pair: false },
   ad_group: { path: "adGroups", op: "adGroupOperation", pair: false },
@@ -203,16 +147,6 @@ const RESOURCE: Record<string, { path: string; op: string; pair: boolean }> = {
 // as negative ad group criteria; every group is in until it's excluded, and no
 // criterion is stored until then. Parental status is refused for Search ad
 // groups (checked against Google with validateOnly, 2026-11-11), so it isn't here.
-
-export type DemographicDimension = "age" | "gender" | "income";
-
-export interface Demographic {
-  dimension: DemographicDimension;
-  /** Google's type, e.g. AGE_RANGE_65_UP. */
-  type: string;
-  /** In words: "ages 65+". */
-  words: string;
-}
 
 export const DEMOGRAPHICS: Record<DemographicDimension, { input: string; criterion: string; field: string; noun: string; values: Record<string, readonly [string, string]> }> = {
   age: {
@@ -294,36 +228,6 @@ function parseDemographics(c: Record<string, unknown>, label: string): Demograph
   return out.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type));
 }
 
-/** One change, already checked, and what it does to spending (read by the spend adapter). */
-export interface AdsChange {
-  action:
-    | "pause"
-    | "enable"
-    | "add_keywords"
-    | "add_negatives"
-    | "add_ad"
-    | "add_ad_group"
-    | "set_keyword_bid"
-    | "rename"
-    | "exclude_demographics"
-    | "include_demographics";
-  /** For pause/enable/rename: what it applies to. */
-  target?: "campaign" | "ad_group" | "keyword" | "ad";
-  id?: string;
-  /** For demographics: every ad group in this campaign, or this one ad group. */
-  campaignId?: string;
-  adGroupId?: string;
-  demographics?: Demographic[];
-  /**
-   * Demographic changes read the account before they become operations (which
-   * ad groups, who's already excluded): `operations` stays empty until
-   * resolveDemographics (google-ads-write.ts) fills it.
-   */
-  needsAccount?: boolean;
-  operations: MutateOperation[];
-  summary: string;
-}
-
 /** Who's excluded now: `${adGroupId}|${type}` → that exclusion's resource name. */
 export type Exclusions = Map<string, string>;
 
@@ -377,6 +281,9 @@ function demographicSummary(action: AdsChange["action"], demographics: Demograph
   return action === "exclude_demographics" ? `Stop showing ads to ${who} in ${where}` : `Show ads to ${who} again in ${where}`;
 }
 
+/** The actions built here; the rest (ads edited in place, URLs, assets, locations, schedules, bidding) are in google-ads-edits.ts. */
+const BASIC_ACTIONS = ["pause", "enable", "add_keywords", "add_negatives", "add_ad", "add_ad_group", "set_keyword_bid", "rename", "exclude_demographics", "include_demographics"];
+
 /** The changes an ads_change call asks for, as operations. */
 export function parseChanges(customerId: string, raw: unknown, domains: string[]): AdsChange[] {
   const list = Array.isArray(raw) ? raw : [];
@@ -387,6 +294,7 @@ export function parseChanges(customerId: string, raw: unknown, domains: string[]
     const c = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
     const action = String(c.action ?? "");
     const label = `change ${i + 1}`;
+    if (EDIT_ACTIONS.has(action)) return parseEdit(action, c, { base, domains, label, index: i });
     if (action === "pause" || action === "enable") {
       const target = String(c.target ?? "");
       const r = RESOURCE[target];
@@ -457,8 +365,13 @@ export function parseChanges(customerId: string, raw: unknown, domains: string[]
       const name = text(c.name, `${label} name`, ADS_LIMITS.name);
       return { action, target, id, operations: [{ [r.op]: { update: { resourceName: `${base}/${r.path}/${id}`, name }, updateMask: "name" } }], summary: `Rename ${target.replace("_", " ")} ${id} to "${name}"` };
     }
+    if (/^(remove|delete|trash|destroy)/i.test(action)) {
+      throw new AdsInputError(
+        `${label}: nothing is deleted in Google Ads (a campaign, ad group, ad, keyword or asset): pause it instead. A setting can be taken off: remove_locations, remove_ad_schedule, unlink_asset, include_demographics.`,
+      );
+    }
     throw new AdsInputError(
-      `${label}: action must be pause, enable, add_keywords, add_negatives, add_ad, add_ad_group, set_keyword_bid, rename, exclude_demographics or include_demographics. Nothing is removed in Google Ads; pause it instead.`,
+      `${label}: action must be one of ${[...BASIC_ACTIONS, ...EDIT_ACTIONS].filter((a) => a !== "set_match_type").join(", ")}. Nothing is removed in Google Ads; pause it instead.`,
     );
   });
 }
@@ -496,10 +409,12 @@ export function adsSubjects(tool: string, input: Record<string, unknown>): strin
       add("campaign", digits(c.campaign_id));
       add("ad_group", digits(c.ad_group_id));
       const id = digits(c.id);
-      if (c.target === "campaign") add("campaign", id);
-      if (c.target === "ad_group") add("ad_group", id);
+      if (c.target === "campaign" || c.level === "campaign") add("campaign", id);
+      if (c.target === "ad_group" || c.level === "ad_group") add("ad_group", id);
+      // A change to the whole account (its URL options, an asset linked to it).
+      if (c.level === "account") out.add("account");
       // Keywords and ads are named adGroupId~id.
-      for (const child of [c.target === "keyword" || c.target === "ad" ? id : "", digits(c.keyword_id)]) add("ad_group", child.split("~")[0] ?? "");
+      for (const child of [c.target === "keyword" || c.target === "ad" ? id : "", digits(c.keyword_id), digits(c.ad_id)]) add("ad_group", child.split("~")[0] ?? "");
     }
   }
   return [...out];

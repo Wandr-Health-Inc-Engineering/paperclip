@@ -134,15 +134,21 @@ export function connections(companyId: string): Connection[] {
   const adsMode = modeFor(cfg, GOOGLE_ADS);
   const changes =
     adsMode === "auto" || adsMode === "ask"
-      ? `tethr can change campaigns with the ads_ tools (${adsMode === "auto" ? "on its own; spending follows its Spending setting" : "each change asks first"})`
-      : "tethr can't change campaigns (Google Ads is Read only in Integrations); a person makes changes";
+      ? `tethr has full control with the ads_ tools (${adsMode === "auto" ? "on its own; spending follows its Spending setting" : "each change asks first"}). It can: edit ads in place (final URLs, paths, headlines, descriptions), URL suffixes, tracking templates and custom parameters at the account, campaign, ad group and ad, keyword URLs, bids, budgets, bidding strategies, locations, ad schedules, device bids, networks, dates, sitelinks, callouts and snippets, and who sees the ads; build campaigns; pause anything (it never deletes). Never hand a person a checklist for what these tools do`
+      : adsMode === "off"
+        ? "the ads_ tools are switched off in Integrations, so tethr can't query the account or change it"
+        : "tethr can read everything but change nothing (Google Ads is Read only in Integrations): for a change, an admin switches it to Ask or Automatic";
+  const reads =
+    adsMode === "off"
+      ? "account reports (google_ads_report)"
+      : "everything in the account is readable (google_ads_report views structure, ads, settings, assets, demographics; ads_query for any GAQL SELECT; ads_find_location for places)";
   return [
     ...connectors,
     {
       key: GOOGLE_ADS,
       ok: ads,
       detail: ads
-        ? `connected: account reports (google_ads_report) and keyword volumes (keyword_ideas). ${changes}`
+        ? `connected: ${reads} and keyword volumes (keyword_ideas). ${changes}`
         : "not set up: the GOOGLE_ADS_* settings are missing, so there are no account reports or keyword volumes",
       fixKey: FIX_KEYS[GOOGLE_ADS]!,
       seen: ads,
