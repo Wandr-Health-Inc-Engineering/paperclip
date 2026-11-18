@@ -503,6 +503,38 @@ until a second person joins the team.
 4. Agents you already had keep the connectors of this computer's login (recorded once when the server first
    starts with this build). Agents made later get yours only when you approve them or lend it.
 
+### C6p · Let tethr send files in Slack (phase 35) — ~3 min, yours alone
+
+tethr now attaches its documents (a Markdown report as a PDF, its spreadsheets, images) to the Slack
+message that carries the work. Slack needs one more permission for that.
+
+1. api.slack.com/apps → the Tethr app → OAuth & Permissions → Bot Token Scopes: add **`files:write`** (and
+   **`im:write`** if it isn't there yet).
+2. Reinstall the app to the workspace when Slack asks. The bot token stays the same.
+3. Check it: in a DM with tethr, ask it to write a short Markdown doc. You should see one message change
+   from "Working on it…" into the answer, with a PDF attached.
+
+Until then, reports and answers go as text that names their files, and Integrations → Health says "Slack
+can't receive files: add the files:write scope."
+
+### C6q · Link each teammate's Slack account (phase 35) — per person
+
+The "waiting on you" message (one per person, kept current) goes only to people on the team whose Slack
+member ID is linked. Yours is linked. For each teammate: Team → their name → Edit → Slack member ID (in
+Slack: their profile → ⋮ → Copy member ID).
+
+### C6r · The desktop app's browser panel (phase 35) — ~2 min
+
+The new launcher with its browser panel was built onto your Desktop. Quit tethr's desktop app (⌘Q) and
+open it again to get it. Then:
+
+1. Click a web link in a tethr answer: it opens in the panel at the right. ⌘-click opens it in your own
+   browser instead. Tethr menu → "Open Links in tethr" turns the panel off for links.
+2. Sign in to Google Ads in the panel once; it stays signed in. If Google refuses to sign in inside an app,
+   use the panel's "Open in your browser" button.
+3. The "Tethr is online / offline" posts in #tethr are off now. Tethr menu → "Post to Slack When tethr
+   Starts and Stops" brings them back.
+
 ### C7 · Deferred (no action needed now)
 
 - **Ads pair (Tailwind/Ledger):** excluded until Google Ads MCP auth + Chrome-action layer works

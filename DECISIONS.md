@@ -1026,12 +1026,42 @@ in; a single-user install behaves as before. Tests: `tethr-security-people.test.
 - **SP.9 A chat's model is its owner's (R9).** A lighter model asked for on a stopped message sets the chat's
   model only for its owner or an admin; anyone else's runs that message once on it (`SendInput.model`).
 
+## Phase 35 decisions (2026-11-17)
+
+- **35A.1 Account-level URL options ride googleAds:mutate's `customerOperation`**, so they share the atomic
+  batch with the rest (CustomerService's own endpoint validated too, not used).
+- **35A.2 A tracking template starts with `{lpurl}` or stays on the company's domains.** Google accepts
+  third-party trackers; tethr doesn't set one.
+- **35A.3 Blank fields leave things as they are; taking something off is an explicit `clear`**, so a model
+  that sends every field blank can't wipe an ad.
+- **35A.4 `target_cpa` is Maximize conversions with a target:** Google refuses a standalone Target CPA on
+  Search.
+- **35A.5 `ads_query` and `ads_find_location` belong to the Google Ads connector** (Off refuses them);
+  `google_ads_report` stays with Tethr tools, as before.
+- **35A.6 Bids, bidding strategies, networks, schedules, locations and dates don't raise planned spend**,
+  which stays the enabled campaigns' daily budgets × 30.4. Only budgets and turning a campaign on count.
+- **35B.1 The "waiting on you" message says "Nothing waits on you in tethr right now." when empty** instead of
+  disappearing, so a tapped notification never lands on nothing; the next new item replaces it.
+- **35B.2 A card or question made in a person's own turn doesn't ping them on Slack:** they're looking at it.
+  It joins their waiting list quietly.
+- **35B.3 The waiting list goes to people on the team with a linked Slack ID**, by the rights Needs you uses.
+  Slack IDs that were only on the overseer roster no longer get per-card messages.
+- **35B.4 The report urgency check still runs for every report, and a hold still wins over Slack.**
+- **35C.1 File links are buttons, not anchors**, so nothing navigates by itself; with no side panel they are
+  plain text.
+- **35C.2 The browser panel keeps its own website data** (macOS 14+ `forIdentifier`), apart from tethr's pages.
+- **35C.3 The launcher's Slack presence posts default to off.**
+- **35.1 In Slack, a tethr page link goes to tethr's public address, or is just its words without one;** a
+  `files/…` link is its words (the file is attached or in tethr). A web link still shows its address.
+
 ## Core changes (keep merge-safe)
 
 Every core file touched, with reason. Everything else Tethr lives in new files.
 
 | File | Change | Why |
 |------|--------|-----|
+| `ui/src/components/SidebarAgents.tsx` | Phase 35: a tethr agent's row opens its chat (`agentChatHref`), its active state follows the open chat, and its menu gains "Agent page" | Mark: "the agents on the side when I click on them should go right to chat interface" |
+| `ui/src/components/MarkdownBody.tsx` | Phase 35: an optional `renderLink` prop for plain links (after the wiki, issue and mention branches) | tethr's links: app paths through the router, `files/…` in the side panel, other schemes as plain text |
 | `packages/db/src/backup-lib.ts` | 2026-11-15: a generated column is written back as `GENERATED ALWAYS AS (...) STORED` and left out of the copied rows (the row copy names its columns instead of `SELECT *`) | every database backup failed from 2026-11-10, when migration 0099 added the generated `tethr_memory_notes.search` column ("column search is a generated column"); test in `backup-lib.test.ts`. Upstreamable. Still open, upstream's: `runDatabaseRestore` can't read the default engine's COPY blocks (psql can) |
 | `packages/db/src/schema/index.ts` | + exports for `tethr_*` schema files | barrel is the only registration point |
 | `ui/src/main.tsx` | Imports `tethr-theme.css`. 2026-11-08: the service worker registers in production only; in dev it's unregistered and its cache cleared (a request that failed during a dev-server restart made it serve hours-old source modules, e.g. the old intro) | app entry is the only place both happen |

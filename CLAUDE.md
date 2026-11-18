@@ -3509,6 +3509,107 @@ deployed, or run against Slack**: MANUAL-STEPS C6j to C6l are the first real che
   five routes), `tethr-slack.test.ts` (decision words, the link form, the signature), UI
   `lib/tethr-health.test.ts` (5), `settings/HealthCard.test.tsx` (4).
 
+## Full ads control, Slack worth reading, agents open their chat, links (phase 35, 2026-11-17)
+
+Mark after a week of use: the ads agent "couldn't" edit a URL and handed him a checklist; "The slack messages
+are basically useless... feels like spam"; sidebar agents should open their chat; drop the side-chat badge;
+links in recommendations and a browser inside the desktop app. Plan: `tasks/phase-35.md`; DECISIONS 35A.1 to
+35.1. No migration. Built in three lanes and merged.
+
+**Ads (35A).** Agents read everything in Google Ads and change, in place, what an account manager changes
+through the API. The limits are unchanged: nothing is deleted (pause instead), every click goes to https on the
+company's own domains (subdomains like `www.` count), only budgets and turning a campaign on raise planned spend.
+- **Read:** `google_ads_report` views `ads` (every ad: status, review, final and mobile URLs, paths, headlines
+  and descriptions with pins, suffix, template, custom parameters, clicks and conversions), `settings` (the
+  account, then each campaign: bidding, budget, networks, dates, URL options, locations with names, languages,
+  schedule, device bids), `assets` (links at every level with `asset_id`). Views in `tools/google-ads-views.ts`.
+  Two read tools on the Google Ads connector (`GOOGLE_ADS_READ_TOOLS`): `ads_query {query}` (one GAQL SELECT,
+  `checkSelect`, 200 rows / 40,000 characters) and `ads_find_location` (geoTargetConstants:suggest). Class
+  `read`: any mode but Off; they taint the thread.
+- **Change** (`ads_change`, builders in `tools/google-ads-edits.ts`, shared checks in `google-ads-input.ts`):
+  `update_ad` (AdService update through `adOperation`: the ad keeps its history; Google reviews it again; a
+  headline or description list replaces the whole list), `set_url_options` (account via `customerOperation`,
+  campaign, ad group), `set_keyword_url`, `set_ad_group_bid`, `add_sitelinks` / `add_callouts` /
+  `add_structured_snippet`, `pause_asset_link` / `enable_asset_link` / `unlink_asset` (the link, never the
+  asset), `target_locations` / `exclude_locations` / `remove_locations` (never the last targeted place),
+  `add_ad_schedule` / `remove_ad_schedule`, `set_bid_adjustment`, `set_device_bid`, `set_bidding`,
+  `set_networks`, `set_dates`. A match type change and any remove or delete action are refused with what to
+  do instead.
+- **Keep true:** a blank field changes nothing (taking something off is `clear: [...]`); a tracking template
+  starts with `{lpurl}` or stays on the company's site; `mergeUpdates` runs before every mutate (Google refuses
+  two changes to one resource in a request); every new action names its subjects (`adsSubjects`) and carries a
+  change summary; `assess` counts only budgets and turning campaigns on; **every new request shape passes
+  Google's validateOnly on the real account first** (all of these did, 2026-11-17; nothing was changed).
+- The Google Ads Connections line and blurb say it can do all this and must never hand a person a checklist
+  for something its tools can do.
+- Tests: `tethr-ads-control.test.ts` (30), `tethr-autonomy.test.ts` (+1: the www. fix from the gate to the
+  change feed).
+
+**Slack (35B).** Slack gets finished work and real decisions, and nothing else. This replaces the per-card
+approval DMs, the question pings and the report DMs described in earlier sections.
+- **No noise, stopped at the source:** no receipt when an approved action finishes (`AgentReport.afterApproval`),
+  no report for a daily limit, a pause or a missing connection (`team-report.ts FINISHED_WORK`), no "filed:"
+  ping, no per-card DM (`dmOverseer`, `approvalDmText`, `questionDmText` are gone), no "On it".
+- **One message per ask** (`slack-chat.ts`): "Working on it…" (`SLACK_PLACEHOLDER`) is posted at once and
+  edited into the answer (`chat.update`), waiting cards under it, the turn's files attached; overflow continues
+  in the thread; a failed edit posts as before. A tainted channel answer turns the placeholder into the "sent to
+  you directly" note. `SlackReplyTarget.placeholder` is never copied into a card's `meta.slack`.
+- **One living "waiting on you" DM per person** (`slack-waiting.ts`, store `tethr-slack-waiting.json`): what
+  Needs you shows them as theirs, one line each (`waitingLine`): a card with its amount and `approve 4037 /
+  reject 4037`, a question with its words, choices and `4037 yes` / `4037 2`, a connection card, a checklist's
+  title. Stores fire `waitingChanged(companyId, { loud })` (`waiting-events.ts`). Loud items wait about a minute,
+  then the old message is deleted and a fresh one posted; anything else edits in place; empty says "Nothing
+  waits on you in tethr right now." Questions are answered from Slack through `answer-question.ts
+  answerQuestionAs`, the same path and rights as the app.
+- **Finished work arrives as work** (`team-report.ts`): a report goes to Slack only with files, something
+  waiting on its person, or urgency "now" (a 26.4 hold still wins): the agent's name, one sentence, what waits,
+  a link. Its files are attached (`slack-files.ts prepareForSlack`: at most 5, 20 MB each, Markdown as PDF,
+  text and Office files screened with `needsPersonReason`, never from a sealed room, never into a channel from
+  a tainted chat). Uploads (`slack-client.ts`: `files.getUploadURLExternal` + `files.completeUploadExternal`)
+  escape their comment like every post. Without `files:write` the text goes alone naming its files and Health
+  warns (MANUAL-STEPS C6p).
+- In Slack a `[label](/path)` link goes to `PAPERCLIP_PUBLIC_URL` + path (just the label without one) and a
+  `files/…` link is its label (`slack.ts slackLinkWords`).
+- **Keep true:** a new Slack sender goes through `postSlackMessage` or `slack-client.ts`; a title is never put
+  between `*` markers; a new thing that waits on a person fires `waitingChanged`; a file goes to Slack only
+  through `prepareForSlack`.
+- Tests: `tethr-slack-waiting.test.ts` (5), `tethr-slack-chat.test.ts` (+8), `tethr-team.test.ts` (report rules
+  and files), `tethr-health.test.ts`, `tethr-slack.test.ts` (+1); helper `__tests__/helpers/fake-slack.ts`.
+
+**The app (35C).**
+- **Sidebar agents open their chat** (core `SidebarAgents.tsx`, `lib/tethr-agent-tree.ts agentChatHref`,
+  `isAgentChatActive`): a team agent's row goes to `/chat?chat=<threadId>`, @tethr's to `/chat`, highlighted
+  while open; its menu gains "Agent page". A classic agent, or one whose configuration this sign-in can't read
+  (core hides `adapterConfig` without `agents:create`), keeps its agent page.
+- **No side-chat count** on the chats button (`chat/chats-toggle.tsx`).
+- **Links in tethr's words** (`lib/tethr-links.ts tethrLinkTarget`, `components/tethr/TethrLink.tsx`,
+  `TethrMarkdown.tsx`; core `MarkdownBody renderLink`), everywhere tethr's Markdown is drawn: a `/path` (or an
+  address on tethr's own origin) navigates in the app; `files/…` opens in the chat's side panel (`GET /chats`
+  `filesPanelRoot`; plain text without a Drive); other http(s) addresses open in a new tab; anything else is
+  plain text. CLAUDE.md **v13** "Talking with the team" and `agentIdentityText` tell tethr and its agents to
+  link where they point and never make up an address; `teamContextText` gives each agent's chat path.
+  Checklist steps take an optional `url` (https, public host, `checklists.ts checklistUrl`); the card shows
+  "Open <host>".
+- **The desktop app's browser panel** (local-only `scripts/tethr-launcher/BrowserPanel.swift`): beside the
+  page, back / forward / reload / an address field / "Open in your browser" / close, width remembered, tethr's
+  theme. External links the tethr page opens land in it; ⌘-click or "Open Links in tethr" off sends them to the
+  default browser. View → Browser; ⌘L and ⌘[ ⌘] inside it. **Invariants:** its own persistent website data, no
+  message handlers or user scripts, top-level pages http/https only and never tethr's own address, pop-ups load
+  in the panel with no opener, camera and microphone denied; a tethr page can ask for a page only through
+  `tethrApp {browser: {open: "https://…"}}` from its own main frame (`isAppURL`).
+- **The launcher's Slack online/offline posts are off by default** (Tethr menu → "Post to Slack When tethr
+  Starts and Stops").
+- **Keep true:** a new place that draws tethr's Markdown uses `TethrMarkdown` (or `TethrMarkdownAnchor`); the
+  browser panel never gets a message handler, never returns a new web view from `createWebViewWith`, never
+  loads tethr's own address.
+- Tests: server `tethr-links.test.ts` (6), `tethr-checklists` (+2); UI `lib/tethr-links.test.ts` (7),
+  `TethrLink.test.tsx` (3), `chat/checklist-card.test.tsx` (2), `chat/chats-toggle.test.tsx` (1),
+  `SidebarAgents.test.tsx` (+5), `lib/tethr-agent-tree.test.ts` (+2).
+
+**Not verified:** nothing ran against real Slack (posting, editing, deleting, uploads) or in the rebuilt
+desktop app; no real chat turn has written links yet. Checked on a throwaway with the stand-in CLI: sidebar
+rows open their agent's chat and highlight, no badge, an answer's in-app, web and refused links.
+
 ## Brand lock — "Smoked Glass" (any UI work; reskinned 2026-11-07)
 
 Frosted panels floating over warm ink: the Aina glass card + Oura's calm and big light numbers
@@ -3648,6 +3749,10 @@ section above. Five security reviews and a finishing-quality review followed, ev
 finding fixed: `tasks/security-audit-2026-11-13.md`, `tasks/quality-audit-2026-11-13.md`. Nothing was
 run against the real Claude, Slack, Stripe or Google; the manual steps C6g to C6o are the first real
 checks. Nothing is pushed.
+
+**Phase 35 (2026-11-17)**, built and merged into `mark-sandbox`: full ads control, Slack worth reading
+with real files, agents open their chat, links and the desktop browser panel (its own section above).
+Mark's steps: MANUAL-STEPS C6p to C6r.
 
 Full run instructions: `docs/tethr-buildout/RUN-ALL-PROMPT.md`. Remaining human actions
 (the deliverable Mark cares about most): `docs/tethr-buildout/MANUAL-STEPS.md`.
