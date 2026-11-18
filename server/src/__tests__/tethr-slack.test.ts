@@ -18,6 +18,7 @@ import {
   stripResetPhrase,
   isSlackFileUrl,
   toSlackMrkdwn,
+  safeSlackText,
   verifySlackSignature,
 } from "../tethr/slack.js";
 import { contentPreview } from "../tethr/preview.js";
@@ -385,6 +386,23 @@ describe("toSlackMrkdwn — GitHub Markdown → Slack mrkdwn", () => {
     );
     expect(toSlackMrkdwn("- first\n- second")).toBe("•  first\n•  second");
     expect(toSlackMrkdwn("* star bullet")).toBe("•  star bullet");
+  });
+
+  it("turns a tethr page into a link to tethr's own address and a file into its words (phase 35)", () => {
+    const before = process.env.PAPERCLIP_PUBLIC_URL;
+    try {
+      delete process.env.PAPERCLIP_PUBLIC_URL;
+      expect(toSlackMrkdwn("decide it in [Needs you](/queue)")).toBe("decide it in Needs you");
+      expect(toSlackMrkdwn("the plan is in [the plan](files/plans/q4.md)")).toBe("the plan is in the plan");
+      process.env.PAPERCLIP_PUBLIC_URL = "https://tethr.example.com/";
+      const out = toSlackMrkdwn("decide it in [Needs you](/queue) or [elsewhere](//evil.com)");
+      expect(out).toBe("decide it in <https://tethr.example.com/queue|Needs you> or elsewhere (//evil.com)");
+      // The link survives the last step before Slack; the other stays escaped text.
+      expect(safeSlackText(out)).toContain("<https://tethr.example.com/queue|Needs you>");
+    } finally {
+      if (before === undefined) delete process.env.PAPERCLIP_PUBLIC_URL;
+      else process.env.PAPERCLIP_PUBLIC_URL = before;
+    }
   });
 
   it("drops horizontal rules and preserves code", () => {

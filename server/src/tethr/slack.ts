@@ -723,6 +723,16 @@ export function isAffirmative(text: string): boolean {
 // headers, and NO tables. This converts at the Slack boundary only, so posts
 // never show raw `##` or `| pipe | tables |`. The canonical answer stays GFM.
 
+/** A Markdown link in Slack's words: a tethr path, a workspace file, or an address that shows. */
+function slackLinkWords(label: string, href: string): string {
+  if (href.startsWith("/") && !href.startsWith("//") && !href.startsWith("/\\")) {
+    const base = (process.env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+    return base ? `<${base}${href}|${label.replace(/\|/g, "/")}>` : label;
+  }
+  if (/^(?:\.\/)?files\//.test(href)) return label;
+  return `${label} (${href})`;
+}
+
 function slackInline(s: string): string {
   // Shield inline code spans so we don't rewrite Markdown inside them.
   const codes: string[] = [];
@@ -732,7 +742,9 @@ function slackInline(s: string): string {
   });
   t = t
     // [text](url) → text (url): the address shows, so a label can't dress up a link.
-    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, "$1 ($2)")
+    // A tethr page by its path is a link to tethr's own address (or just its words
+    // when tethr has none), and a file tethr wrote is its words (phase 35).
+    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_m, label: string, href: string) => slackLinkWords(label, href))
     // **bold** / __bold__ → *bold* (Slack has no separate strong)
     .replace(/\*\*([^*]+)\*\*/g, "*$1*")
     .replace(/__([^_]+)__/g, "*$1*");
