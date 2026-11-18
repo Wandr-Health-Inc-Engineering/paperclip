@@ -139,6 +139,8 @@ const TETHR_TOOLS: Record<string, Sorted> = {
   ads_create_campaign: { station: "connection:Google Ads", phrase: "created a campaign in Google Ads" },
   ads_change: { station: "connection:Google Ads", phrase: "changed the Google Ads account" },
   ads_set_budget: { station: "connection:Google Ads", phrase: "set a campaign budget in Google Ads" },
+  ads_query: { station: "connection:Google Ads", phrase: "read the Google Ads account" },
+  ads_find_location: { station: "connection:Google Ads", phrase: "looked up places in Google Ads" },
 };
 
 function sortFileStep(tool: string, step: ActivityStep): Sorted {

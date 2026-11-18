@@ -151,6 +151,8 @@ const CONNECTOR_RULES: Record<string, Rule[]> = {
   "Google Ads": [
     [/^ads_set_budget$/, "money"],
     [/^(ads_create_campaign|ads_change)$/, "write"],
+    // Phase 35: a GAQL SELECT (googleAds:search only reads) and place lookups.
+    [/^(ads_query|ads_find_location)$/, "read"],
     [/.*/, "blocked"],
   ],
   Clay: [
@@ -377,10 +379,14 @@ function summarize(connector: string, name: string, input: Record<string, unknow
     const changes = Array.isArray(input.changes) ? (input.changes as Array<Record<string, unknown>>) : [];
     const what = changes.slice(0, 3).map((c) => {
       const who = [c.ages, c.genders, c.household_income].flatMap((v) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []));
-      return `${String(c.action ?? "change").replace(/_/g, " ")}${c.target ? ` ${String(c.target).replace("_", " ")}` : ""}${c.id ? ` ${String(c.id)}` : ""}${who.length ? ` ${who.slice(0, 6).join(", ")}` : ""}`;
+      // What a change without a target names: its ad, keyword, ad group, campaign or the whole account.
+      const where = c.target || who.length ? "" : adsWhere(c);
+      return `${String(c.action ?? "change").replace(/_/g, " ")}${c.target ? ` ${String(c.target).replace("_", " ")}` : ""}${c.id && c.target ? ` ${String(c.id)}` : ""}${where}${who.length ? ` ${who.slice(0, 6).join(", ")}` : ""}`;
     });
     return `Changing Google Ads: ${what.join(", ")}${changes.length > 3 ? ` and ${changes.length - 3} more` : ""}`;
   }
+  if (connector === "Google Ads" && name === "ads_query") return "Reading Google Ads (a query)";
+  if (connector === "Google Ads" && name === "ads_find_location") return "Looking up places for Google Ads";
   if (connector === "Tethr tools" && name === "ask") return `Asking you${typeof input.question === "string" ? `: “${input.question.slice(0, 80)}”` : ""}`;
   if (connector === "Tethr tools" && name === "set_budget") return `Setting the approved budget${typeof input.connection === "string" ? ` for ${input.connection.slice(0, 40)}` : ""}`;
   if (connector === "Tethr tools" && name === "record_decision") return `Recording a decision${typeof input.what === "string" ? `: “${input.what.slice(0, 60)}”` : ""}`;
@@ -419,6 +425,20 @@ function summarize(connector: string, name: string, input: Record<string, unknow
     return `Calendar: ${words(name)}${title ? ` — “${String(title)}”` : ""}`;
   }
   return `${connector}: ${words(name)}`;
+}
+
+/** " ad 1~2", " campaign 111", " account": what an ads change without a target is about, for its step and card. */
+function adsWhere(c: Record<string, unknown>): string {
+  const v = (x: unknown) => (typeof x === "string" || typeof x === "number" ? String(x).slice(0, 40) : "");
+  // "update ad 1~2", not "update ad ad 1~2".
+  const said = ` ${String(c.action ?? "").replace(/_/g, " ")} `;
+  const named = (noun: string, id: string) => (said.includes(` ${noun} `) ? ` ${id}` : ` ${noun} ${id}`);
+  if (v(c.ad_id)) return named("ad", v(c.ad_id));
+  if (v(c.keyword_id)) return named("keyword", v(c.keyword_id));
+  if (c.level === "account") return " account";
+  if (c.level === "ad_group" || (!v(c.campaign_id) && v(c.ad_group_id))) return named("ad group", v(c.id) || v(c.ad_group_id));
+  if (c.level === "campaign" || v(c.campaign_id)) return named("campaign", v(c.id) || v(c.campaign_id));
+  return "";
 }
 
 function hasText(value: unknown): boolean {

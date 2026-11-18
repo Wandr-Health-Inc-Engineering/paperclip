@@ -1,7 +1,7 @@
 import type { AccountSnapshot, SpendAdapter, SpendAssessment } from "../spend/adapters.js";
 import { DAYS_PER_MONTH } from "../spend/amount.js";
 import { getIntegrations } from "../integrations.js";
-import { adsHeaders, API_VERSIONS, demographicExclusionsQuery, exclusionKeyOf, field, getConfig, microsToAmount, PERSON_CLIENTS, query } from "./google-ads.js";
+import { adsHeaders, API_VERSIONS, demographicExclusionsQuery, exclusionKeyOf, field, getConfig, googleError, microsToAmount, PERSON_CLIENTS, query } from "./google-ads.js";
 import {
   AdsInputError,
   adsSubjects,
@@ -14,6 +14,7 @@ import {
   type Exclusions,
   type MutateOperation,
 } from "./google-ads-ops.js";
+import { locationRemovals } from "./google-ads-edits.js";
 
 // Changing a Google Ads account (googleAds:mutate), reading what it plans to
 // spend, and the spend adapter the approval gate uses for the cap and for
@@ -28,15 +29,11 @@ export interface AdsBackend {
   search(gaql: string): Promise<Array<Record<string, unknown>>>;
   /** One atomic batch. validateOnly: Google checks everything and changes nothing. Returns the resource names made or changed. */
   mutate(operations: MutateOperation[], opts?: { validateOnly?: boolean }): Promise<string[]>;
+  /** Google's places for these names (geoTargetConstants:suggest, read only): its suggestion rows. */
+  suggestPlaces?(names: string[], countryCode?: string): Promise<Array<Record<string, unknown>>>;
 }
 
-/** Google's error, in a line or two (its own messages, the first few). */
-export function googleError(body: unknown, status: number): string {
-  const err = (body as { error?: { message?: string; details?: Array<{ errors?: Array<{ message?: string; trigger?: { stringValue?: string } }> }> } })?.error;
-  const details = (err?.details ?? []).flatMap((d) => d.errors ?? []).map((e) => `${e.message ?? ""}${e.trigger?.stringValue ? ` ("${e.trigger.stringValue}")` : ""}`.trim());
-  const text = (details.length ? details.slice(0, 5).join("; ") : err?.message) || `HTTP ${status}`;
-  return text.slice(0, 600);
-}
+export { googleError } from "./google-ads.js";
 
 function resourceNames(body: unknown): string[] {
   const responses = (body as { mutateOperationResponses?: Array<Record<string, { resourceName?: string } | undefined>> })?.mutateOperationResponses ?? [];
@@ -65,6 +62,23 @@ const liveBackend: AdsBackend = {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new AdsApiError(googleError(body, res.status));
       return resourceNames(body);
+    }
+    throw new AdsApiError("no supported Google Ads API version answered");
+  },
+  suggestPlaces: async (names, countryCode) => {
+    const cfg = getConfig();
+    if (!cfg) throw new AdsApiError("Google Ads isn't set up");
+    const headers = await adsHeaders(cfg);
+    for (const v of API_VERSIONS) {
+      const res = await fetch(`https://googleads.googleapis.com/${v}/geoTargetConstants:suggest`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ locale: "en", ...(countryCode ? { countryCode } : {}), locationNames: { names } }),
+      });
+      if (res.status === 404) continue;
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new AdsApiError(googleError(body, res.status));
+      return ((body as { geoTargetConstantSuggestions?: Array<Record<string, unknown>> }).geoTargetConstantSuggestions ?? []);
     }
     throw new AdsApiError("no supported Google Ads API version answered");
   },
@@ -161,7 +175,7 @@ async function accountCurrency(): Promise<string> {
  * group that's already in changes nothing. Other changes pass through.
  */
 export async function resolveDemographics(customerId: string, changes: AdsChange[]): Promise<AdsChange[]> {
-  const pending = changes.filter((c) => c.needsAccount);
+  const pending = changes.filter((c) => c.needsAccount && (c.action === "exclude_demographics" || c.action === "include_demographics"));
   if (!pending.length) return changes;
   const backend = adsBackend();
   const groupsOf = new Map<string, string[]>();
@@ -180,7 +194,7 @@ export async function resolveDemographics(customerId: string, changes: AdsChange
     }
   }
   return changes.map((c) => {
-    if (!c.needsAccount) return c;
+    if (!pending.includes(c)) return c;
     const groups = groupsFor(c);
     if (!groups.length) throw new AdsInputError(`campaign ${c.campaignId} has no ad groups, so there's no one to include or exclude.`);
     const { operations, already } = demographicOperations(customerId, c, groups, excluded);
@@ -188,6 +202,49 @@ export async function resolveDemographics(customerId: string, changes: AdsChange
     const note = !already ? "" : operations.length ? `; ${already} already ${c.action === "exclude_demographics" ? "excluded" : "included"}` : `: already ${c.action === "exclude_demographics" ? "excluded" : "included"}, nothing to change`;
     return { ...c, needsAccount: false, operations, summary: `${c.summary}${scope}${note}` };
   });
+}
+
+/**
+ * Changes that read the account before they become operations. Demographics: a
+ * campaign means every ad group in it now, and who's already excluded is read
+ * first, so excluding twice or including a group that's already in changes
+ * nothing. Taking locations off: what the campaign targets now is read first,
+ * so the last place it targets is never taken off (it would show everywhere).
+ * Other changes pass through.
+ */
+export async function resolveAccountChanges(customerId: string, changes: AdsChange[]): Promise<AdsChange[]> {
+  const withDemographics = await resolveDemographics(customerId, changes);
+  if (!withDemographics.some((c) => c.needsAccount && c.action === "remove_locations")) return withDemographics;
+  const backend = adsBackend();
+  const base = `customers/${customerId}`;
+  const current = new Map<string, Array<{ id: string; negative: boolean }>>();
+  const resolved: AdsChange[] = [];
+  for (const c of withDemographics) {
+    if (!c.needsAccount || c.action !== "remove_locations" || !c.campaignId) {
+      resolved.push(c);
+      continue;
+    }
+    if (!current.has(c.campaignId)) {
+      const rows = await backend.search(
+        `SELECT campaign_criterion.criterion_id, campaign_criterion.negative FROM campaign_criterion WHERE campaign.id = ${c.campaignId} AND campaign_criterion.type IN ('LOCATION', 'PROXIMITY') AND campaign_criterion.status != 'REMOVED'`,
+      );
+      current.set(
+        c.campaignId,
+        rows.map((r) => {
+          const k = field(r, "campaign_criterion");
+          return { id: String(field(k, "criterion_id") ?? ""), negative: field(k, "negative") === true };
+        }),
+      );
+    }
+    // Places this same call targets in this campaign still count as targeted.
+    const added = withDemographics.filter((o) => o.action === "target_locations" && o.campaignId === c.campaignId).flatMap((o) => o.locations ?? []);
+    const { operations, missing } = locationRemovals(base, c.campaignId, c.locations ?? [], current.get(c.campaignId)!, added);
+    // Later changes in this call see these places gone.
+    current.set(c.campaignId, current.get(c.campaignId)!.filter((r) => !(c.locations ?? []).includes(r.id)));
+    const note = !missing.length ? "" : operations.length ? `; ${missing.join(", ")} not on it` : ": none of them are on it, nothing to change";
+    resolved.push({ ...c, needsAccount: false, operations, summary: `${c.summary}${note}` });
+  }
+  return resolved;
 }
 
 const EDIT_WINDOW_DAYS = 14;

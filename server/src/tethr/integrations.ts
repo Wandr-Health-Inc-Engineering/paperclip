@@ -11,7 +11,7 @@ import {
 import { editStore, readStore, storeRef } from "./store-file.js";
 import type { ConnectorMode } from "./assistant/policy.js";
 import { labelOfServer, providerOfServer, serversOfLabel, splitMcpTool } from "./connections/labels.js";
-import { GOOGLE_ADS_WRITE_TOOLS } from "./native-connectors.js";
+import { GOOGLE_ADS_TOOLS } from "./native-connectors.js";
 
 // Integrations config for the chat assistant (phase 18): per-connector modes
 // (off / read / ask = approval required / auto), the email domains that count
@@ -234,8 +234,9 @@ export const KNOWN_CONNECTORS: Array<{ label: string; blurb: string; tools: numb
   { label: "Mercury", blurb: "Bank: accounts, balances, transactions, statements, cards, budgets and categories; moving money follows Spending.", tools: 0 },
   {
     label: "Google Ads",
-    blurb: "tethr's own Google Ads tools: build and change campaigns, keywords, ads and budgets, and who sees them (age, gender, household income). Reports work in any mode.",
-    tools: 3,
+    blurb:
+      "tethr's own Google Ads tools: read everything (every ad's URLs and copy, account and campaign settings, sitelinks and other assets, any GAQL query); build campaigns; edit ads, final URLs, URL suffixes and tracking in place; keywords, bids, budgets, bidding strategies, locations, ad schedules, devices, networks, dates, sitelinks, callouts and snippets, and who sees the ads (age, gender, household income). Never deletes anything (it pauses). Reports work in any mode.",
+    tools: 5,
   },
   { label: "Tethr tools", blurb: "Tethr's own tools: score long lists with Jev, Google keyword ideas, goals, memory, the growth map, lessons, documents, Google Ads reports, running its team of agents, and asking you with a card (a question, a checklist, a missing connection, files to delete).", tools: 26 },
 ];
@@ -362,7 +363,7 @@ export function denyRulesFor(cfg: IntegrationsConfig): string[] {
   const rules = ["mcp__posthog"];
   for (const [label, setting] of Object.entries(cfg.connectors)) {
     if (setting.mode !== "off") continue;
-    if (label === "Google Ads") rules.push(...GOOGLE_ADS_WRITE_TOOLS.map((t) => `mcp__tethr__${t}`));
+    if (label === "Google Ads") rules.push(...GOOGLE_ADS_TOOLS.map((t) => `mcp__tethr__${t}`));
     // Every server that provides this connection: the claude.ai connector and a company entry of that name.
     else rules.push(...serversOfLabel(label).map((server) => `mcp__${server}`));
   }
@@ -398,7 +399,10 @@ export function integrationRulesText(cfg: IntegrationsConfig): string {
 function googleAdsLine(cfg: IntegrationsConfig): string {
   const mode = modeFor(cfg, "Google Ads");
   if (mode === "ask" || mode === "auto") {
-    return "- Google Ads: change it with the ads_ tools (ads_create_campaign, ads_change, ads_set_budget). Read the account first (google_ads_report, report \"structure\"), load the paid-ads playbook, keep a small budget to one campaign, and never undo a change a person made there. New campaigns start paused; turning one on or raising a budget is spending. Who sees the ads is yours to tune too: read report \"demographics\", then exclude or include ages, genders or household income with ads_change, never in a checklist.";
+    return "- Google Ads: you have full control through the ads_ tools (ads_create_campaign, ads_change, ads_set_budget): edit ads in place (final URLs, paths, headlines, descriptions), URL suffixes and tracking templates at any level, keyword URLs, bids, bidding strategies, locations, ad schedules, devices, networks, dates, sitelinks, callouts and snippets, and who sees the ads. Read the account first (google_ads_report \"structure\", \"ads\", \"settings\", \"assets\", \"demographics\"; ads_query for anything else), load the paid-ads playbook, keep a small budget to one campaign, and never undo a change a person made there. New campaigns start paused; turning one on or raising a budget is spending. After a change, read it back to confirm it. Never hand a person a checklist for something these tools can do.";
+  }
+  if (mode === "read") {
+    return "- Google Ads: read only (google_ads_report, ads_query, ads_find_location): you can read everything but change nothing. For a change, tell the person an admin can switch Google Ads to Ask or Automatic in Integrations so you can make it; only if they'd rather do it themselves, give a checklist with the exact settings.";
   }
   return "- Google Ads: reports only (google_ads_report). For a change, hand the person a checklist with the exact settings.";
 }
