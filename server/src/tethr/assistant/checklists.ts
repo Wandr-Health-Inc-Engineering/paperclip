@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { companyStore } from "../company-store.js";
 import { oneLine } from "../goals.js";
+import { waitingChanged } from "../waiting-events.js";
 
 // Phase 27 follow-up (Mark, 2026-11-10: "in these situations I would like it to
 // develop a way to help me get it set up, like a checklist... this isn't
@@ -145,6 +146,7 @@ export async function createChecklist(
     return { ...s, checklists: [...list, made].slice(-CHECKLIST_LIMITS.kept) };
   });
   if (refused) throw new ChecklistInputError(refused);
+  waitingChanged(companyId);
   return made!;
 }
 
@@ -180,6 +182,7 @@ export async function setChecklistStep(
     return { ...s, checklists: list.map((x) => (x.id === id ? next : x)) };
   });
   if (refused) throw new ChecklistInputError(refused);
+  waitingChanged(companyId);
   return result!;
 }
 
@@ -194,6 +197,7 @@ export async function dismissChecklist(companyId: string, id: string): Promise<C
     return { ...s, checklists: list.map((x) => (x.id === id ? result! : x)) };
   });
   if (!result) throw new ChecklistInputError("That checklist is already done or put away.");
+  waitingChanged(companyId);
   return result;
 }
 

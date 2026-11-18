@@ -102,6 +102,8 @@ export function instanceStores(): StoreRef[] {
     pick("TETHR_LOGINS_FILE", "tethr-logins.json"),
     // Phase 33: what each login has connected, and the connections lent to agents.
     pick("TETHR_CONNECTION_OWNERS_FILE", "tethr-connection-owners.json"),
+    // Phase 35: each person's living "waiting on you" Slack message, and new items not yet told.
+    pick("TETHR_SLACK_WAITING_FILE", "tethr-slack-waiting.json"),
   ];
 }
 

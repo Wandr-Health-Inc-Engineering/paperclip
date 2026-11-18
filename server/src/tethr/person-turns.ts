@@ -44,3 +44,18 @@ export async function chatTurnOf(db: Db, turn: { companyId: string; threadId: st
 
 /** A chat turn a person started with a message they typed: no source key (a card they answered has one). */
 export const isTyped = (turn: ChatTurn | null): turn is ChatTurn => !!turn && turn.sourceKey === null;
+
+/**
+ * Phase 35: was something (a card, a question, a checklist) made in a turn a person
+ * started, typed or a card they answered? Then they are looking at it in the chat:
+ * it joins their Slack "waiting on you" list without a ping.
+ */
+export async function madeInPersonTurn(db: Db, runId: string | null | undefined): Promise<boolean> {
+  if (!runId || !isUuid(runId)) return false;
+  const [run] = await db
+    .select({ sourceKey: tethrRouteRuns.sourceKey, source: tethrRouteRuns.invocationSource })
+    .from(tethrRouteRuns)
+    .where(eq(tethrRouteRuns.id, runId))
+    .limit(1);
+  return !!run && run.source === "chat" && (run.sourceKey === null || run.sourceKey === TETHR_CARD_ANSWER_SOURCE);
+}

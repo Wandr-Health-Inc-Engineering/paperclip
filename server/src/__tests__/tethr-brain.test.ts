@@ -9,7 +9,8 @@ import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
 import { initTethrAdapter } from "../tethr/adapter.ts";
 import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTests } from "../tethr/assistant/runner.ts";
 import { runTethrTool } from "../tethr/assistant/tethr-tools.ts";
-import { gatingService, approvalDmText } from "../tethr/gating.ts";
+import { gatingService } from "../tethr/gating.ts";
+import { waitingText } from "../tethr/slack-waiting.ts";
 import { slackCardCode } from "../tethr/slack-codes.ts";
 import { goalsService } from "../tethr/goals.ts";
 import { updateIntegrations } from "../tethr/integrations.ts";
@@ -116,11 +117,13 @@ describe("tethr brain — the spec, in words", () => {
     );
   });
 
-  it("puts a link to the card in the approval DM when tethr has a public address", () => {
-    expect(approvalDmText("@paid-ads", "New agent: Ad Keywords", "o1")).toBe(`@paid-ads needs your approval: *New agent: Ad Keywords*. Review it in tethr's Queue or the chat. Or reply *approve ${slackCardCode("o1")}* or *reject ${slackCardCode("o1")}* here.`);
+  it("puts a link to Needs you in the Slack waiting list when tethr has a public address", () => {
+    // Phase 35: one living waiting list per person replaced the approval DM per card.
+    const item = { id: "o1", kind: "card" as const, from: "@paid-ads", title: "New agent: Ad Keywords" };
+    expect(waitingText([item])).toBe(`*Waiting on you in tethr* (1)\n• @paid-ads: New agent: Ad Keywords · reply *approve ${slackCardCode("o1")}* or *reject ${slackCardCode("o1")}*\nReply here with a code, or open Needs you in tethr.`);
     process.env.PAPERCLIP_PUBLIC_URL = "https://tethr.example.com/";
     try {
-      expect(approvalDmText("@tethr", "New agent", "o1")).toBe(`@tethr needs your approval: *New agent*. <https://tethr.example.com/queue/o1|Review it in tethr> Or reply *approve ${slackCardCode("o1")}* or *reject ${slackCardCode("o1")}* here.`);
+      expect(waitingText([item]).split("\n").at(-1)).toBe("<https://tethr.example.com/queue|Open Needs you in tethr>");
     } finally {
       delete process.env.PAPERCLIP_PUBLIC_URL;
     }

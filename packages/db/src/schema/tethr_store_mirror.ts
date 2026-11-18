@@ -23,6 +23,8 @@ export interface TethrTurnSlackTarget {
   threadTs?: string;
   dm: boolean;
   askedBy: string;
+  /** Phase 35: the placeholder message the answer edits (a restart edits it to say the turn was cut off). */
+  placeholder?: { channel: string; ts: string };
 }
 
 export const tethrTurnSlackTargets = pgTable("tethr_turn_slack_targets", {

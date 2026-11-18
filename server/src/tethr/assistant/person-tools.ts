@@ -2,17 +2,18 @@ import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { tethrRouteRuns } from "@paperclipai/db";
 import { logFailure } from "../best-effort.js";
-import { chatHref, isTainted } from "../chats.js";
+import { chatHref } from "../chats.js";
 import { connections, findConnection } from "../connections.js";
 import { orgService } from "../org.js";
 import { applyCleanup, checkCleanup, cleanupCardBody, cleanupDestination, CLEANUP_LIMITS } from "./cleanup.js";
 import { autonomyFor, getIntegrations, modeFor } from "../integrations.js";
 import { recordChange } from "../spend/log.js";
+import { madeInPersonTurn } from "../person-turns.js";
+import { waitingChanged } from "../waiting-events.js";
 
 /** The Integrations label of tethr's own tools (tethr-tools.ts TETHR_TOOLS_LABEL; not imported, which would be a cycle). */
 const TETHR_TOOLS = "Tethr tools";
 import { ChecklistInputError, createChecklist, parseChecklist } from "./checklists.js";
-import { personalHealthReason } from "../screen.js";
 import { teamService } from "../team.js";
 import { askQuestion, buttonsOf, parseAsk, QuestionInputError, type Question } from "./questions.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
@@ -108,20 +109,6 @@ export const PERSON_TOOL_DEFS: McpToolDef[] = [
   },
 ];
 
-/**
- * The Slack line that tells an owner a question is waiting. The question's own
- * words go along only when they can't carry anything that shouldn't leave tethr:
- * the chat that asked hasn't read connector data (`tainted`), and there are no
- * health details in it. Otherwise Slack just says one is waiting.
- */
-export function questionDmText(who: string, question: Question, opts: { tainted?: boolean } = {}): string {
-  const base = (process.env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
-  const where = base ? `<${base}/queue|Answer it in tethr>` : "Answer it in tethr (Needs you, or the chat).";
-  const safe = !opts.tainted && personalHealthReason(`${question.question} ${question.detail ?? ""}`) === null;
-  if (question.connection) return `*${question.question}*, and isn't running until it's connected or you say to carry on without it. ${where}`;
-  return safe ? `${who} has a question for you: *${question.question}* ${where}` : `${who} has a question for you. ${where}`;
-}
-
 /** Tell the person a question is waiting when they aren't in the chat it was asked in:
  * an agent's own chat, or a turn tethr started itself (a task, a check-in, a routine). */
 export async function tellPersonAboutQuestion(db: Db, companyId: string, question: Question, startedByTethr: boolean): Promise<void> {
@@ -144,8 +131,11 @@ export async function tellPersonAboutQuestion(db: Db, companyId: string, questio
       to: { memberId: person, admins: true },
     })
     .catch(logFailure("question bell", { questionId: question.id }));
-  const { dmOverseer } = await import("../slack.js");
-  await dmOverseer(db, companyId, question.agentTag ?? "@tethr", questionDmText(who, question, { tainted: isTainted(companyId, question.threadId) }));
+  // Phase 35: on Slack it joins that person's "waiting on you" list (slack-waiting.ts), with its
+  // words, instead of a ping that said only "a question is waiting". One asked in a person's own
+  // turn in an agent's chat is in front of them: it joins the list without a ping.
+  const inFront = await madeInPersonTurn(db, question.runId).catch(() => false);
+  waitingChanged(companyId, inFront ? {} : { loud: question.id });
 }
 
 async function ask(args: Record<string, unknown>, ctx: TethrToolContext & { db: Db; companyId: string; threadId: string }): Promise<TethrToolResult> {
@@ -202,6 +192,8 @@ async function makeChecklist(args: Record<string, unknown>, ctx: TethrToolContex
   const parsed = parseChecklist(args);
   const member = await teamService(ctx.db).byThread(ctx.companyId, ctx.threadId);
   const list = await createChecklist(ctx.companyId, { ...parsed, threadId: ctx.threadId, runId: ctx.runId ?? null, agentTag: member?.tag ?? null }, ctx.now?.() ?? new Date());
+  // Phase 35: a checklist from work the person didn't start in front of them reaches their Slack list.
+  if (!(await madeInPersonTurn(ctx.db, ctx.runId).catch(() => false))) waitingChanged(ctx.companyId, { loud: list.id });
   return {
     text: `The checklist "${list.title}" (${list.steps.length} steps) is a card right under your reply. Say in a line what it's for and end your reply; don't repeat the steps. You'll be told when they've ticked the last one.`,
     meta: { checklistId: list.id, steps: list.steps.length },

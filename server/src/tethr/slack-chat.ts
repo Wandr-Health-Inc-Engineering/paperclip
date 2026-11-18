@@ -5,7 +5,8 @@ import { tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { ATTACH_LIMITS, saveAttachment, withAttachments } from "./assistant/attachments.js";
 import type { SlackReplyTarget } from "./assistant/gate.js";
-import { closeQuestionsAnsweredInChat } from "./assistant/questions.js";
+import { closeQuestionsAnsweredInChat, openQuestions, type Question } from "./assistant/questions.js";
+import { AnswerRefused, answerQuestionAs } from "./answer-question.js";
 import { resolveInFiles } from "./assistant/files.js";
 import { workspaceDir } from "./assistant/workspace.js";
 import { mirrorDir } from "./mirror.js";
@@ -22,7 +23,6 @@ import {
   isSlackFileUrl,
   type SlackFileRef,
   normalizeToClaudeImage,
-  postSlackMessage,
   slackBotToken,
   slackDecisionIntent,
   slackSourceKey,
@@ -33,6 +33,9 @@ import {
 import { getSetup, updateSetup } from "./setup.js";
 import { slackCardCode, slackDecisionCode, slackDecisionWords } from "./slack-codes.js";
 import { slackLimitText } from "./assistant/limits.js";
+import { postOnlyClient, slackClient, type SlackClient } from "./slack-client.js";
+import { prepareForSlack, sendWithFiles, turnFiles, type PrepareDeps } from "./slack-files.js";
+import { slackLine } from "./slack-words.js";
 import { HOUR, SECOND } from "./time.js";
 
 // Phase 26.1: one brain behind every door. A message to tethr in Slack from a
@@ -51,18 +54,41 @@ import { HOUR, SECOND } from "./time.js";
 // has read connector data goes to the asker privately, with a note in the thread.
 
 /** The Slack poster (swappable in tests). */
-export type ChatSlackPoster = (input: { channel?: string; threadTs?: string; text: string }) => Promise<{ ok: boolean; error?: string }>;
-let poster: ChatSlackPoster = (input) => postSlackMessage(input);
+export type ChatSlackPoster = (input: { channel?: string; threadTs?: string; text: string }) => Promise<{ ok: boolean; ts?: string; channel?: string; error?: string }>;
+let override: SlackClient | null = null;
+/** Tests only: a stand-in that can only post (no placeholder is posted, since it can't be edited). */
 export function setSlackChatPosterForTests(p: ChatSlackPoster | null): void {
-  poster = p ?? ((input) => postSlackMessage(input));
+  override = p ? postOnlyClient(p) : null;
+}
+/** Tests only: a full stand-in for Slack (post, edit, delete, upload). */
+export function setSlackChatClientForTests(client: SlackClient | null): void {
+  override = client;
+}
+const client = (): SlackClient => override ?? slackClient();
+const post = (input: { channel?: string; threadTs?: string; text: string }) => client().post(input);
+
+let fileDeps: PrepareDeps = {};
+/** Tests only: how Markdown becomes a PDF (a stand-in for Chromium). */
+export function setSlackChatFileDepsForTests(deps: PrepareDeps | null): void {
+  fileDeps = deps ?? {};
 }
 
-/** One line into the Slack conversation a turn came from (phase 34: "this was cut off by a restart"). */
-export function postToSlackTarget(target: SlackReplyTarget, text: string): Promise<{ ok: boolean; error?: string }> {
-  return poster({ channel: target.channel, threadTs: target.threadTs, text });
+/** Phase 35: what tethr posts when someone asks in Slack; the answer replaces it. */
+export const SLACK_PLACEHOLDER = "Working on it…";
+
+/**
+ * One line into the Slack conversation a turn came from (phase 34: "this was cut
+ * off by a restart"). It replaces the turn's placeholder when there is one, so the
+ * ask still has one message.
+ */
+export async function postToSlackTarget(target: SlackReplyTarget, text: string): Promise<{ ok: boolean; error?: string }> {
+  if (target.placeholder && client().edits !== false) {
+    const edited = await client().update({ ...target.placeholder, text }).catch((err) => ({ ok: false, error: String(err) }));
+    if (edited.ok) return edited;
+  }
+  return post({ channel: target.channel, threadTs: target.threadTs, text });
 }
 
-const ACK_AFTER_MS = 4 * SECOND;
 const MAX_ANSWER_CHUNKS = 4;
 
 /** A Slack reply target read back from stored meta (an approval card's), or undefined. */
@@ -146,7 +172,7 @@ export async function answerUnknownSlackSender(
 ): Promise<void> {
   const profile = await companyProfileService(db).get(companyId);
   const linked = (profile?.members ?? []).filter((m) => m.status === "active" && m.slackUserId);
-  await poster({ channel: from.channel, threadTs: from.threadTs, text: unknownSenderText({ slackUserId: from.userId, adminNames: linked.map((m) => m.name) }) });
+  await post({ channel: from.channel, threadTs: from.threadTs, text: unknownSenderText({ slackUserId: from.userId, adminNames: linked.map((m) => m.name) }) });
   // The "That's me" claim is for a company where no admin is linked yet.
   if (linked.some((m) => m.role === "admin") || !from.userId) return;
 
@@ -232,8 +258,6 @@ export interface SlackChatRequest {
   files?: SlackFileRef[];
 }
 
-const acks = new Map<string, NodeJS.Timeout>();
-
 /**
  * The side chat a Slack channel thread drives for this person, and the key it is
  * (or will be) linked under. The thread's chat belongs to whoever mentioned tethr
@@ -270,10 +294,67 @@ async function pendingCardByCode(db: Db, companyId: string, code: string) {
   return named.length === 1 ? named[0]! : null;
 }
 
-/** What tethr says to a bare "approve" while cards wait: which code to send. In a channel, no titles. */
+/** What tethr says to a bare "approve" while cards wait: which code to send. In a channel, no titles. Titles are never bold (a link in one would break). */
 function whichCardText(decision: "approve" | "reject", cards: Array<{ id: string; title: string }>, dm: boolean): string {
   if (!dm || cards.length > 5) return `Say which card: ${decision} it with the code from its message (e.g. *${decision} 1234*), or decide it in tethr.`;
-  return `Say which card: ${cards.map((c) => `*${c.title}*: ${slackDecisionWords(c.id)}`).join("; ")}. Or decide it in tethr.`;
+  return `Say which card: ${cards.map((c) => `${slackLine(c.title, 120)} · ${slackDecisionWords(c.id)}`).join("; ")}. Or decide it in tethr.`;
+}
+
+// ---- answering a question from Slack (phase 35) ----------------------------------------
+
+/** A reply that opens with a code ("4037 yes", "4037 2, but next week"): the code and what follows. */
+export function slackAnswerReply(text: string): { code: string; rest: string } | null {
+  const m = /^\s*(\d{4})(?:[\s:.,)-]+([\s\S]*))?$/.exec(text ?? "");
+  return m ? { code: m[1]!, rest: (m[2] ?? "").trim() } : null;
+}
+
+/** The answer a reply gives this question (a yes or no, a choice by number or label, "without"), plus any comment after it; null when it gives none. */
+export function questionChoiceFrom(q: Pick<Question, "options" | "connection">, rest: string): { choice: string; comment: string | null } | null {
+  const tail = (n: number) => rest.slice(n).replace(/^[\s,.:;-]+/, "").trim() || null;
+  if (q.connection) {
+    const m = /^(without|connected)\b/i.exec(rest);
+    return m ? { choice: m[1]!.toLowerCase(), comment: tail(m[0].length) } : null;
+  }
+  if (!q.options) {
+    const m = /^(yes|y|approved?|no|n|reject(?:ed)?)\b/i.exec(rest);
+    return m ? { choice: /^(y|approve)/i.test(m[1]!) ? "approve" : "reject", comment: tail(m[0].length) } : null;
+  }
+  const n = /^(\d{1,2})\b/.exec(rest);
+  if (n) {
+    const option = q.options[Number(n[1]) - 1];
+    return option ? { choice: option.label, comment: tail(n[0].length) } : null;
+  }
+  const lower = rest.toLowerCase();
+  const label = [...q.options].sort((a, b) => b.label.length - a.label.length).find((o) => lower.startsWith(o.label.toLowerCase()));
+  return label ? { choice: label.label, comment: tail(label.label.length) } : null;
+}
+
+/** How a question's answers are replied from Slack ("*4037 yes* or *4037 no*"). */
+function answerHint(q: Question): string {
+  const code = slackCardCode(q.id);
+  if (q.connection) return `*${code} without* (or connect it in tethr)`;
+  if (!q.options) return `*${code} yes* or *${code} no*`;
+  return q.options.map((_, i) => `*${code} ${i + 1}*`).join(", ");
+}
+
+/** The one open question a code names (two with one code: none, it's decided in tethr). */
+function openQuestionByCode(companyId: string, code: string): Question | null {
+  const named = openQuestions(companyId).filter((q) => slackCardCode(q.id) === code);
+  return named.length === 1 ? named[0]! : null;
+}
+
+/** Answer a question from Slack by the same path and rights as in the app. Returns what to say back. */
+async function answerFromSlack(db: Db, companyId: string, q: Question, answer: { choice: string; comment: string | null }, member: MemberRow, who: Who, asker: SlackAsker): Promise<string> {
+  try {
+    const answerer = { ...who, name: member.name, by: `${asker.name} (Slack)`, userId: member.userId ?? null };
+    const { startedTasks } = await answerQuestionAs(db, companyId, answerer, q.id, { choice: answer.choice, comment: answer.comment });
+    const what = answer.choice === "approve" ? "yes" : answer.choice === "reject" ? "no" : answer.choice;
+    const whose = q.agentTag ?? "tethr";
+    return startedTasks > 0 ? `Done: "${slackLine(q.question, 120)}" (${what}). The work that waited on it has started.` : `Answered "${slackLine(q.question, 120)}": ${what}. ${whose} has it now.`;
+  } catch (err) {
+    if (err instanceof AnswerRefused) return err.message;
+    throw err;
+  }
 }
 
 /**
@@ -288,7 +369,7 @@ export async function startSlackChatTurn(
   deps: { download?: SlackDownloader } = {},
 ): Promise<{ routeRunId: string; threadId: string } | null> {
   const member = asker.member ?? (await memberForSlackId(db, companyId, asker.slackId));
-  const reply = (text: string) => poster({ channel: req.channel, threadTs: req.threadTs, text });
+  const reply = (text: string) => post({ channel: req.channel, threadTs: req.threadTs, text });
   // The chat brain acts for a person on the team; with nobody behind the message there is no chat to run it in.
   if (!member) {
     await reply("I couldn't tell who sent that, so I haven't acted on it.");
@@ -304,12 +385,33 @@ export async function startSlackChatTurn(
   const link = req.isDM ? null : await slackChatOf(db, companyId, slackSourceKey(req), member, who);
   const threadId = req.isDM ? await ownChatsService(db).mainThreadOfMember(companyId, member.id) : (link?.threadId ?? null);
 
+  // Phase 35: "4037 yes" / "4037 2" answers the open question with that code (the waiting list shows
+  // each one's code), by the same path and rights as answering it in the app.
+  // A longer message that only happens to open with a number is an ordinary message.
+  const coded = req.files?.length ? null : slackAnswerReply(req.requestText);
+  const asked = coded ? openQuestionByCode(companyId, coded.code) : null;
+  const answer = coded && asked ? questionChoiceFrom(asked, coded.rest) : null;
+  if (coded && asked && (answer || coded.rest.split(/\s+/).filter(Boolean).length <= 3)) {
+    await reply(answer ? await answerFromSlack(db, companyId, asked, answer, member, who, asker) : `To answer "${slackLine(asked.question, 120)}" here, reply ${answerHint(asked)}. Or answer it in tethr.`);
+    return null;
+  }
+
   // "approve 4821" / "reject 4821" decides the waiting card with that code (audit A5): a bare word
   // decides nothing, it asks which card.
   const decision = slackDecisionIntent(req.requestText);
   if (decision && !req.files?.length) {
     const code = slackDecisionCode(req.requestText);
     const card = code ? await pendingCardByCode(db, companyId, code) : null;
+    // A yes-or-no question by its code: "approve 4037" answers it like "4037 yes".
+    const question = code ? openQuestionByCode(companyId, code) : null;
+    if (card && question) {
+      await reply(`Two things wait with the code ${code}. Decide them in tethr.`);
+      return null;
+    }
+    if (question && !question.options && !question.connection) {
+      await reply(await answerFromSlack(db, companyId, question, { choice: decision, comment: null }, member, who, asker));
+      return null;
+    }
     const waiting = card || !threadId ? [] : await pendingCardsInThread(db, companyId, threadId);
     if (!card && waiting.length) {
       await reply(`${code ? `No card is waiting with the code ${code}. ` : ""}${whichCardText(decision, waiting, req.isDM === true)}`);
@@ -371,61 +473,82 @@ export async function startSlackChatTurn(
     text = withAttachments(text, paths);
   }
 
+  // Phase 35: one message per ask. A short placeholder now, edited into the answer when it's
+  // ready (text past one message continues as replies in the thread). No separate "on it".
+  let placeholder: { channel: string; ts: string } | undefined;
+  if (client().edits !== false) {
+    const posted = await post({ channel: req.channel, threadTs: req.threadTs, text: SLACK_PLACEHOLDER }).catch(() => null);
+    if (posted?.ok && posted.ts) placeholder = { channel: posted.channel ?? req.channel, ts: posted.ts };
+  }
   const { getAssistantRunner } = await import("./assistant/runner.js");
-  const target: SlackReplyTarget = { channel: req.channel, ...(req.threadTs ? { threadTs: req.threadTs } : {}), dm: req.isDM === true, askedBy: req.userId };
+  const target: SlackReplyTarget = {
+    channel: req.channel,
+    ...(req.threadTs ? { threadTs: req.threadTs } : {}),
+    dm: req.isDM === true,
+    askedBy: req.userId,
+    ...(placeholder ? { placeholder } : {}),
+  };
   // A message in Slack is an answer to what was open in that chat, like one typed in the app.
   if (threadId) {
     const answerer = { by: `${asker.name} (Slack)`, memberId: member.id, name: member.name };
     await closeQuestionsAnsweredInChat(companyId, threadId, answerer, new Date(), await cardRightsService(db).answerable(companyId, who, threadId));
   }
   // The turn runs as the person who wrote it: their name opens the message, and the run records them.
-  const ids = await getAssistantRunner(db).send({
-    companyId,
-    threadId,
-    text,
-    kind: "user",
-    slack: target,
-    requestedByUserId: member.userId ?? null,
-    fromMemberId: member.id,
-  });
+  let ids: { routeRunId: string; threadId: string };
+  try {
+    ids = await getAssistantRunner(db).send({
+      companyId,
+      threadId,
+      text,
+      kind: "user",
+      slack: target,
+      requestedByUserId: member.userId ?? null,
+      fromMemberId: member.id,
+    });
+  } catch (err) {
+    if (placeholder) await client().update({ ...placeholder, text: `That didn't work: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500) }).catch(() => null);
+    throw err;
+  }
   if (!threadId && link) {
     await chats.linkSlackThread(companyId, link.key, ids.threadId);
     await chats.addSideChat(companyId, ids.threadId, `Slack: ${chats.chatTitle(req.requestText || "files")}`, member.id);
   }
-
-  // A slow answer gets a quick "on it" (a fast one just answers, like a person).
-  const timer = setTimeout(() => {
-    acks.delete(ids.routeRunId);
-    void reply("On it. The answer will come here.").catch(logFailure("posting a Slack ack"));
-  }, ACK_AFTER_MS);
-  timer.unref?.();
-  acks.set(ids.routeRunId, timer);
   return ids;
 }
 
 // ---- the answer ---------------------------------------------------------------
 
-function answerChunks(text: string): string[] {
+function answerChunks(text: string, after: string | null): string[] {
   const chunks = chunkSlackText(toSlackMrkdwn(text));
   const shown = chunks.slice(0, MAX_ANSWER_CHUNKS);
   if (chunks.length > MAX_ANSWER_CHUNKS) shown[shown.length - 1] += "\n\n_(The rest is in tethr's chat.)_";
+  // tethr's own line (the cards waiting) rides on the last message when it fits.
+  if (after) {
+    if (shown.length && shown[shown.length - 1]!.length + after.length < 3_800) shown[shown.length - 1] += `\n\n${after}`;
+    else shown.push(after);
+  }
   return shown;
+}
+
+/** The cards a turn left waiting, and how to decide each from Slack. Titles are never bold. */
+export function cardsWaitingLine(cards: Array<{ id: string; title: string }>): string | null {
+  if (!cards.length) return null;
+  if (cards.length === 1) return `Waiting for your approval: ${slackLine(cards[0]!.title)} · ${slackDecisionWords(cards[0]!.id)}, or decide it in tethr.`;
+  return ["Waiting for your approval:", ...cards.map((c) => `• ${slackLine(c.title)} · ${slackDecisionWords(c.id)}`), "Or decide them in tethr."].join("\n");
 }
 
 /**
  * Post a finished turn's answer to the Slack conversation it came from (the
- * runner calls this when a Slack turn ends). With cards waiting on approval,
- * says so and how to decide. In a channel thread, a chat that has read
- * connector data answers the asker privately instead.
+ * runner calls this when a Slack turn ends). Phase 35: the answer replaces the
+ * turn's "Working on it…" message (a long one continues in the thread), with the
+ * cards it left waiting under it, and the files it wrote attached as real files.
+ * In a channel thread, a chat that has read connector data answers the asker
+ * privately instead, files and all: never a file into a channel from such a chat.
  */
 export async function deliverSlackTurn(
   db: Db,
   input: { companyId: string; threadId: string; runId: string; target: SlackReplyTarget },
 ): Promise<void> {
-  const timer = acks.get(input.runId);
-  if (timer) clearTimeout(timer);
-  acks.delete(input.runId);
-
   const [row] = await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.id, input.runId));
   if (!row) return;
   // Phase 32: a turn that ran into a usage limit says so in one plain line (never raw error text).
@@ -441,35 +564,30 @@ export async function deliverSlackTurn(
     .select({ id: tethrOutputs.id, title: tethrOutputs.title })
     .from(tethrOutputs)
     .where(and(eq(tethrOutputs.routeRunId, input.runId), inArray(tethrOutputs.status, ["gated", "changes_requested"])));
+  // The files the turn wrote under files/ (screened; Markdown as PDF).
+  const written = row.status === "done" ? turnFiles(row.hops) : [];
+  const files = written.length ? await prepareForSlack(written, fileDeps).catch(() => null) : null;
 
   const t = input.target;
+  const slack = client();
+  /** The first message: the placeholder, edited, else a new post where it was asked. */
+  const first = async (text: string) => {
+    if (t.placeholder) {
+      const edited = await slack.update({ ...t.placeholder, text }).catch((err) => ({ ok: false, error: String(err) }));
+      if (edited.ok) return;
+    }
+    await post({ channel: t.channel, threadTs: t.threadTs, text });
+  };
   const privately = !t.dm && chats.isTainted(input.companyId, input.threadId);
   if (privately) {
-    await poster({
-      channel: t.channel,
-      threadTs: t.threadTs,
-      text: "This answer uses data from your connected tools, so I sent it to you directly.",
-    });
-    for (const chunk of answerChunks(answer)) await poster({ channel: t.askedBy, text: chunk });
-    if (cards.length) {
-      await poster({
-        channel: t.askedBy,
-        text: `Waiting for your approval in tethr: ${cards.map((c) => `*${c.title}*`).join("; ")}. Decide it in tethr's Queue.`,
-      });
-    }
+    await first("This answer uses data from your connected tools, so I sent it to you directly.");
+    for (const chunk of answerChunks(answer, cardsWaitingLine(cards))) await post({ channel: t.askedBy, text: chunk });
+    if (files && (files.upload.length || files.notSent.length)) await sendWithFiles(slack, { channel: t.askedBy, text: "", files });
     return;
   }
-  for (const chunk of answerChunks(answer)) await poster({ channel: t.channel, threadTs: t.threadTs, text: chunk });
-  if (cards.length) {
-    // Each card carries its own code: a reply decides the card it names (audit A5).
-    await poster({
-      channel: t.channel,
-      threadTs: t.threadTs,
-      text:
-        cards.length === 1
-          ? `Waiting for your approval: *${cards[0]!.title}*. To decide it here, ${slackDecisionWords(cards[0]!.id)}; or decide it in tethr.`
-          : `Waiting for your approval: ${cards.map((c) => `*${c.title}* (${slackDecisionWords(c.id)})`).join("; ")}. Or decide them in tethr.`,
-    });
-  }
+  const chunks = answerChunks(answer, cardsWaitingLine(cards));
+  if (chunks[0]) await first(chunks[0]);
+  for (const chunk of chunks.slice(1)) await post({ channel: t.channel, threadTs: t.threadTs, text: chunk });
+  if (files && (files.upload.length || files.notSent.length)) await sendWithFiles(slack, { channel: t.channel, ...(t.threadTs ? { threadTs: t.threadTs } : {}), text: "", files });
   logger.debug({ runId: input.runId, privately }, "tethr slack: chat answer posted");
 }

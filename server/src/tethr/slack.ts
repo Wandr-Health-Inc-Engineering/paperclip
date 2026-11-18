@@ -630,25 +630,9 @@ async function adminSlack(db: Db, companyId: string): Promise<{ slackId: string;
   return row?.slackId ? { slackId: row.slackId, name: row.name } : null;
 }
 
-/**
- * Send a direct Slack DM to an agent's overseer (the person for its role).
- * Best-effort: no-op when there's no Slack id, no token, or under test.
- * postSlackMessage accepts a `U…` user id — Slack routes it to the 1:1 DM.
- */
-export async function dmOverseer(
-  db: Db,
-  companyId: string,
-  agentTag: string,
-  text: string,
-): Promise<void> {
-  try {
-    const overseer = await resolveOverseer(db, companyId, agentTag);
-    if (!overseer.slackId) return;
-    await postSlackMessage({ channel: overseer.slackId, text });
-  } catch (err) {
-    logger.warn({ err, agentTag }, "tethr slack: overseer DM failed");
-  }
-}
+// Phase 35: the per-card overseer DM (dmOverseer) is gone. What waits on a person is
+// one living message per person (slack-waiting.ts); finished work arrives as one
+// message with its files (team-report.ts).
 
 /** Slack @-mention when we have a user id, otherwise the plain display name. */
 export function overseerMention(o: Overseer): string {
@@ -679,8 +663,6 @@ export async function renderAgentsMessage(db: Db, companyId: string): Promise<st
 
 /** A DM is one rolling conversation; a reply after this gap starts fresh. */
 const DM_CONTINUITY_WINDOW_MS = 4 * 60 * 60 * 1000; // 4 hours
-/** Skip the "On it" ack when the run answers within this window. */
-const ACK_AFTER_MS = 4000;
 /** Slack messages cap ~4k chars; chunk below that with headroom. */
 const SLACK_CHUNK_CHARS = 2900;
 const MAX_ANSWER_CHUNKS = 4;
@@ -1037,8 +1019,7 @@ export async function handleConversationReset(
 
 /**
  * Turn an interpreted kickoff into a routed Tethr task: the answer is posted
- * back to the originating thread when the run finishes (a quick "On it" ack
- * only if the run is slow). Replies in the same Slack thread/DM continue the
+ * back to the originating thread when the run finishes. Replies in the same Slack thread/DM continue the
  * conversation with context. Shared by the HTTP events endpoint (cloud) and
  * the Socket Mode client (local) — @tethr absorbs any request, same entry
  * point as the Console chat.
@@ -1319,31 +1300,17 @@ export async function routeInboundKickoff(
       });
   });
 
-  // Ack only if the answer is slow — a fast reply just answers, like a person.
-  let settled = false;
-  const ackTimer = setTimeout(() => {
-    if (settled) return;
-    void postSlackMessage({
-      channel: interp.channel,
-      threadTs: interp.threadTs,
-      text: "On it — answer coming in this thread.",
-    });
-  }, ACK_AFTER_MS);
-
-  // Post the actual answer back to the thread when the run finishes. Fire and
-  // forget: the events endpoint must return fast, Slack retries on slow acks.
+  // Post the answer back to the thread when the run finishes (phase 35: no
+  // separate "on it" message first). Fire and forget: the events endpoint must
+  // return fast, Slack retries on slow acks.
   void runPromise
     .then(async (result) => {
-      settled = true;
-      clearTimeout(ackTimer);
       await postAnswerToThread(interp, result);
       // Show exactly what landed in the Drive, with a copyable path per file.
       await postFiledFilesToThread(db, companyId, interp, ids.routeRunId);
       await tagOverseersInThread(db, companyId, interp, result);
     })
     .catch((err) => {
-      settled = true;
-      clearTimeout(ackTimer);
       logger.warn({ err }, "tethr slack: failed to post the answer back");
     });
   return ids;

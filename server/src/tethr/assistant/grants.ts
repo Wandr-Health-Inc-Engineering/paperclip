@@ -7,6 +7,7 @@ import type { TethrSensitivity } from "@paperclipai/shared";
 import { gatingService } from "../gating.js";
 import { orgService } from "../org.js";
 import type { Classified } from "./policy.js";
+import { waitingChanged } from "../waiting-events.js";
 
 // Approval grants for the Chat's outward actions (phase 18). When the gate holds
 // a call it becomes a gated Tethr output (kind "external_action") — an inline
@@ -235,7 +236,8 @@ export async function createPendingAction(db: Db, input: PendingActionInput) {
       cls: input.classified.cls,
       summary: input.classified.summary,
       grant: { status: "pending" },
-      ...(input.slack ? { slack: input.slack } : {}),
+      // Where it was asked; never the turn's own placeholder message (a later turn must not edit it).
+      ...(input.slack ? { slack: { channel: input.slack.channel, ...(input.slack.threadTs ? { threadTs: input.slack.threadTs } : {}), dm: input.slack.dm, askedBy: input.slack.askedBy } } : {}),
       ...(input.spend ? { spend: input.spend } : {}),
       ...(input.connectionOwnerMemberId ? { connectionOwnerMemberId: input.connectionOwnerMemberId } : {}),
     },
@@ -326,6 +328,8 @@ export async function reopenForAdmin(db: Db, output: typeof tethrOutputs.$inferS
   if (output.approvalId) {
     await db.update(approvals).set({ status: "pending", decidedByUserId: null, decisionNote: null, decidedAt: null, updatedAt: now }).where(eq(approvals.id, output.approvalId));
   }
+  // Phase 35: it waits on an admin again, so it joins their Slack "waiting on you" list.
+  waitingChanged(output.companyId, { loud: output.id });
 }
 
 /** Atomically use one approved, unexpired grant for this exact call. Returns its id. */

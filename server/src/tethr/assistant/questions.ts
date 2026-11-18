@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { companyStore } from "../company-store.js";
 import { oneLine } from "../goals.js";
+import { waitingChanged } from "../waiting-events.js";
 
 // Phase 27: questions tethr and its agents put to a person as a card with
 // buttons, instead of asking in prose and waiting ("want me to save these as
@@ -175,6 +176,7 @@ export async function askQuestion(
     return { ...s, questions: [...questions, made].slice(-QUESTION_LIMITS.kept) };
   });
   if (refused) throw new QuestionInputError(refused);
+  waitingChanged(companyId);
   return made!;
 }
 
@@ -207,6 +209,7 @@ export async function answerQuestion(
     return { ...s, questions: questions.map((x) => (x.id === id ? answered! : x)) };
   });
   if (refused) throw new QuestionInputError(refused);
+  waitingChanged(companyId);
   return answered!;
 }
 
@@ -225,6 +228,7 @@ export async function closeQuestionsAnsweredInChat(companyId: string, threadId: 
       return { ...q, status: "answered" as const, answer: { choice: null, comment: null, ...answerer, at: now.toISOString(), via: "chat" as const } };
     }),
   }));
+  if (closed) waitingChanged(companyId);
   return closed;
 }
 

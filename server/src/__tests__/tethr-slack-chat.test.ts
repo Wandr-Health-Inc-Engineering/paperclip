@@ -16,7 +16,21 @@ import { updateIntegrations } from "../tethr/integrations.ts";
 import { tethrRoutes } from "../routes/tethr.ts";
 import { getSetup } from "../tethr/setup.ts";
 import { interpretSlackEvent, routeInboundKickoff } from "../tethr/slack.ts";
-import { saveSlackFiles, setSlackChatPosterForTests, slackReplyTargetOf } from "../tethr/slack-chat.ts";
+import {
+  postToSlackTarget,
+  questionChoiceFrom,
+  saveSlackFiles,
+  setSlackChatClientForTests,
+  setSlackChatFileDepsForTests,
+  SLACK_PLACEHOLDER,
+  slackAnswerReply,
+  slackReplyTargetOf,
+} from "../tethr/slack-chat.ts";
+import { askQuestion, getQuestion } from "../tethr/assistant/questions.ts";
+import { resetSlackFilesStateForTests, slackFilesBlockedSince } from "../tethr/slack-client.ts";
+import { gatherHealthFacts } from "../tethr/observability.ts";
+import { slackCheck } from "../tethr/health/checks.ts";
+import { fakeSlack } from "./helpers/fake-slack.js";
 import { slackCardCode } from "../tethr/slack-codes.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { settleBackgroundRuns } from "./helpers/settle-background.js";
@@ -56,6 +70,23 @@ describe("Slack files", () => {
     expect(interp.images?.map((i) => i.name)).toEqual(["photo.heic"]);
   });
 
+  it("reads a question's answer from a reply that names its code", () => {
+    expect(slackAnswerReply("4037 yes")).toEqual({ code: "4037", rest: "yes" });
+    expect(slackAnswerReply("4037: 2, but next week")).toEqual({ code: "4037", rest: "2, but next week" });
+    expect(slackAnswerReply("4037")).toEqual({ code: "4037", rest: "" });
+    expect(slackAnswerReply("40371 yes")).toBeNull();
+    expect(slackAnswerReply("yes 4037")).toBeNull();
+    const yesNo = { options: null };
+    expect(questionChoiceFrom(yesNo, "yes")).toEqual({ choice: "approve", comment: null });
+    expect(questionChoiceFrom(yesNo, "no, wait a week")).toEqual({ choice: "reject", comment: "wait a week" });
+    expect(questionChoiceFrom(yesNo, "maybe")).toBeNull();
+    const choice = { options: [{ label: "Malaria", description: null }, { label: "Typhoid shots", description: null }] };
+    expect(questionChoiceFrom(choice, "2")).toEqual({ choice: "Typhoid shots", comment: null });
+    expect(questionChoiceFrom(choice, "typhoid shots first please")).toEqual({ choice: "Typhoid shots", comment: "first please" });
+    expect(questionChoiceFrom(choice, "3")).toBeNull();
+    expect(questionChoiceFrom({ options: null, connection: { key: "Google Ads" } }, "without")).toEqual({ choice: "without", comment: null });
+  });
+
   it("reads a stored reply target back only when it's whole", () => {
     expect(slackReplyTargetOf({ channel: "C1", threadTs: "1.1", dm: false, askedBy: ADMIN })).toEqual({ channel: "C1", threadTs: "1.1", dm: false, askedBy: ADMIN });
     expect(slackReplyTargetOf({ channel: "C1" })).toBeUndefined();
@@ -68,7 +99,7 @@ describePg("Slack and the terminal reach the chat brain", () => {
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   let dir!: string;
   let companyId!: string;
-  const posts: Array<{ channel?: string; threadTs?: string; text: string }> = [];
+  const slack = fakeSlack();
   /** What the next fake turn does before answering. */
   let during: ((ctx: AdapterExecutionContext) => Promise<void>) | null = null;
   let answer = "Partner payouts go out on the 15th.";
@@ -129,16 +160,16 @@ describePg("Slack and the terminal reach the chat brain", () => {
     db = createDb(tempDb.connectionString);
     companyId = (await seedTethrCore(db)).companyId;
     await db.insert(tethrMembers).values({ companyId, name: "Mark Karam", email: "mark@example.test", role: "admin", slackUserId: ADMIN });
-    setSlackChatPosterForTests(async (p) => {
-      posts.push(p);
-      return { ok: true };
-    });
+    setSlackChatClientForTests(slack.client);
+    setSlackChatFileDepsForTests({ renderPdf: async (title, md) => Buffer.from(`PDF ${title} (${md.length} chars)`) });
   }, 60_000);
 
   afterAll(async () => {
     await settleBackgroundRuns(db);
     if (savedAnthropicKey !== undefined) process.env.ANTHROPIC_API_KEY = savedAnthropicKey;
-    setSlackChatPosterForTests(null);
+    setSlackChatClientForTests(null);
+    setSlackChatFileDepsForTests(null);
+    resetSlackFilesStateForTests();
     resetAssistantRunnerForTests();
     await tempDb?.cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -148,7 +179,7 @@ describePg("Slack and the terminal reach the chat brain", () => {
   beforeEach(() => {
     resetAssistantRunnerForTests();
     setAssistantRunnerForTests(assistantRunner(db, { execute }));
-    posts.length = 0;
+    slack.reset();
     during = null;
     answer = "Partner payouts go out on the 15th.";
   });
@@ -159,7 +190,94 @@ describePg("Slack and the terminal reach the chat brain", () => {
     expect(ids?.threadId).toBe(companyId);
     const row = await settle(ids!.routeRunId);
     expect(row).toMatchObject({ invocationSource: "chat", threadId: companyId, requestText: "When do partner payouts go out?" });
-    expect(posts).toEqual([{ channel: "D1", threadTs: msg.threadTs, text: "Partner payouts go out on the 15th." }]);
+    expect(slack.shown()).toEqual([{ channel: "D1", threadTs: msg.threadTs, text: "Partner payouts go out on the 15th." }]);
+    // One message per ask: the placeholder, edited into the answer. No "On it" message.
+    expect(slack.posts.map((p) => p.postedText)).toEqual([SLACK_PLACEHOLDER]);
+    expect(slack.edits).toEqual([{ channel: "D1", ts: slack.posts[0]!.ts, text: "Partner payouts go out on the 15th." }]);
+  });
+
+  it("a long answer edits the placeholder and goes on in the thread; if the edit fails, it's posted as before", async () => {
+    answer = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}: partner payouts go out on the 15th, and refunds settle within five working days.`).join("\n\n");
+    const msg = dm("Tell me everything about payouts");
+    await settle((await routeInboundKickoff(db, msg))!.routeRunId);
+    const shown = slack.shown();
+    expect(shown.length).toBeGreaterThan(1);
+    expect(shown[0]!.text.startsWith("Paragraph 1:")).toBe(true);
+    expect(slack.posts[0]!.postedText).toBe(SLACK_PLACEHOLDER);
+    expect(shown.every((m) => m.channel === "D1" && m.threadTs === msg.threadTs)).toBe(true);
+
+    slack.reset();
+    slack.failEdits = true;
+    answer = "Partner payouts go out on the 15th.";
+    await settle((await routeInboundKickoff(db, dm("When do payouts go out?")))!.routeRunId);
+    expect(slack.shown().map((m) => m.text)).toEqual([SLACK_PLACEHOLDER, "Partner payouts go out on the 15th."]);
+  });
+
+  it("a restart's cut-off line replaces the placeholder", async () => {
+    const placeholder = await slack.client.post({ channel: "D1", threadTs: "1.1", text: SLACK_PLACEHOLDER });
+    await postToSlackTarget({ channel: "D1", threadTs: "1.1", dm: true, askedBy: ADMIN, placeholder: { channel: "D1", ts: placeholder.ts! } }, "tethr restarted while it was working on this.");
+    expect(slack.shown()).toEqual([{ channel: "D1", threadTs: "1.1", text: "tethr restarted while it was working on this." }]);
+  });
+
+  /** A turn that writes a file in files/ (and the hop that says so). */
+  const writesFile = (name: string, body: string) => async (ctx: AdapterExecutionContext) => {
+    const abs = path.join(dir, "workspace", "files", name);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, body);
+    await ctx.onLog("stdout", JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: `w-${name}`, name: "Write", input: { file_path: abs, content: body } }] } }) + "\n");
+    await ctx.onLog("stdout", JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `w-${name}`, content: "ok" }] } }) + "\n");
+  };
+
+  it("files a turn wrote are attached to its answer as real files: Markdown as a PDF", async () => {
+    during = writesFile("plans/payouts.md", "# Payouts\n\nThey go out on the 15th.\n");
+    const msg = dm("Write up the payout plan");
+    await settle((await routeInboundKickoff(db, msg))!.routeRunId);
+    for (let i = 0; i < 100 && !slack.uploads.length; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(slack.shown()).toEqual([{ channel: "D1", threadTs: msg.threadTs, text: "Partner payouts go out on the 15th." }]);
+    expect(slack.uploads).toHaveLength(1);
+    expect(slack.uploads[0]).toMatchObject({ channel: "D1", threadTs: msg.threadTs });
+    expect(slack.uploads[0]!.files.map((f) => f.name)).toEqual(["payouts.pdf"]);
+    expect(slack.uploads[0]!.files[0]!.data.toString()).toMatch(/^PDF payouts/);
+  });
+
+  it("without the files:write scope the answer names its files, and health says how to fix it", async () => {
+    slack.uploadError = "missing_scope";
+    during = writesFile("plans/refunds.csv", "order,amount\n1042,49\n");
+    const msg = dm("List this week's refunds");
+    await settle((await routeInboundKickoff(db, msg))!.routeRunId);
+    for (let i = 0; i < 100 && slack.shown().length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(slack.uploads).toHaveLength(0);
+    expect(slack.shown()).toEqual([
+      { channel: "D1", threadTs: msg.threadTs, text: "Partner payouts go out on the 15th." },
+      { channel: "D1", threadTs: msg.threadTs, text: "Files in tethr: refunds.csv." },
+    ]);
+    expect(slackFilesBlockedSince()).not.toBeNull();
+    const facts = (await gatherHealthFacts(db)).slack;
+    expect(facts.filesBlocked).toBe(true);
+    expect(slackCheck({ ...facts, botToken: true, socketMode: true, socketConnected: true, starting: false })).toMatchObject({ status: "warn", detail: "Slack can't receive files: add the files:write scope." });
+    resetSlackFilesStateForTests();
+  });
+
+  it("a file with a person's health details isn't uploaded; it's named instead", async () => {
+    during = writesFile("notes/jane.md", "Jane Doe was diagnosed with malaria after her trip.\n");
+    await settle((await routeInboundKickoff(db, dm("Summarise the call")))!.routeRunId);
+    for (let i = 0; i < 100 && slack.shown().length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(slack.uploads).toHaveLength(0);
+    expect(slack.shown().at(-1)!.text).toBe("Not attached: jane.md (it has private details). Open it in tethr.");
+  });
+
+  it("a chat that read connector data never sends a file into a channel: it goes to the asker", async () => {
+    const base = { channel: "C8", threadTs: "1700.8", isDM: false, userId: ADMIN };
+    during = async (ctx) => {
+      const token = resolveHookToken((ctx.config.env as Record<string, string>).TETHR_HOOK_TOKEN)!;
+      await handlePreToolUse(db, token, { tool_name: "mcp__claude_ai_Gmail__search_threads", tool_input: { query: "refund" } });
+      await writesFile("refunds/list.csv", "order,amount\n1042,49\n")(ctx);
+    };
+    await settle((await routeInboundKickoff(db, { ...base, requestText: "Which refunds came in?" }))!.routeRunId);
+    for (let i = 0; i < 100 && !slack.uploads.length; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(slack.uploads.map((u) => u.channel)).toEqual([ADMIN]);
+    expect(slack.uploads[0]!.files.map((f) => f.name)).toEqual(["list.csv"]);
+    expect(slack.shown().filter((m) => m.channel === "C8").map((m) => m.text)).toEqual(["This answer uses data from your connected tools, so I sent it to you directly."]);
   });
 
   const runCount = async () => (await db.select({ id: tethrRouteRuns.id }).from(tethrRouteRuns)).length;
@@ -169,9 +287,9 @@ describePg("Slack and the terminal reach the chat brain", () => {
     const ids = await routeInboundKickoff(db, dm("When do partner payouts go out?", OTHER, { channel: "D2" }));
     expect(ids).toBeNull();
     expect(await runCount()).toBe(before); // no run, of either engine
-    expect(posts).toHaveLength(1);
-    expect(posts[0]).toMatchObject({ channel: "D2" });
-    expect(posts[0]!.text).toMatch(/requests in Slack from Mark only/);
+    expect(slack.shown()).toHaveLength(1);
+    expect(slack.shown()[0]).toMatchObject({ channel: "D2" });
+    expect(slack.shown()[0]!.text).toMatch(/requests in Slack from Mark only/);
     // An admin is already linked, so this sender isn't offered as "That's me".
     expect(getSetup(companyId).slackClaim).toBeNull();
   });
@@ -182,25 +300,25 @@ describePg("Slack and the terminal reach the chat brain", () => {
       const before = await runCount();
       expect(await routeInboundKickoff(db, dm("can you see this message", OTHER, { channel: "D2" }))).toBeNull();
       expect(await runCount()).toBe(before);
-      expect(posts[0]!.text).toContain(`link your Slack member ID there (yours is ${OTHER})`);
-      expect(posts[0]!.text).toContain("Setup → Connections");
+      expect(slack.shown()[0]!.text).toContain(`link your Slack member ID there (yours is ${OTHER})`);
+      expect(slack.shown()[0]!.text).toContain("Setup → Connections");
       expect(getSetup(companyId).slackClaim).toMatchObject({ slackUserId: OTHER });
       const bells = await db.select().from(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
       expect(bells.filter((b) => b.title === "Someone wrote to tethr in Slack")).toHaveLength(1);
       // A second message within the hour answers again but doesn't ring the bell again.
       await routeInboundKickoff(db, dm("hello?", OTHER, { channel: "D2" }));
-      expect(posts).toHaveLength(2);
+      expect(slack.shown()).toHaveLength(2);
       const again = await db.select().from(tethrNotifications).where(eq(tethrNotifications.companyId, companyId));
       expect(again.filter((b) => b.title === "Someone wrote to tethr in Slack")).toHaveLength(1);
 
       // Linked in Setup → Connections (one tap only when Slack confirms the email; here, by its ID).
       await request(appFor(PERSON)).put(`/api/tethr/${companyId}/setup/admin-slack`).send({ slackUserId: OTHER }).expect(200);
       expect(getSetup(companyId).slackClaim).toBeNull();
-      posts.length = 0;
+      slack.reset();
       const linked = await routeInboundKickoff(db, dm("When do partner payouts go out?", OTHER, { channel: "D2" }));
       expect(linked?.threadId).toBe(companyId);
       expect((await settle(linked!.routeRunId)).invocationSource).toBe("chat");
-      expect(posts.at(-1)!.text).toBe("Partner payouts go out on the 15th.");
+      expect(slack.shown().at(-1)!.text).toBe("Partner payouts go out on the 15th.");
     } finally {
       await db.update(tethrMembers).set({ slackUserId: ADMIN }).where(eq(tethrMembers.companyId, companyId));
     }
@@ -232,7 +350,7 @@ describePg("Slack and the terminal reach the chat brain", () => {
     const second = await routeInboundKickoff(db, { ...base, requestText: "Make it shorter" });
     await settle(second!.routeRunId);
     expect(second!.threadId).toBe(first!.threadId);
-    expect(posts.every((p) => p.channel === "C9" && p.threadTs === "1700.9")).toBe(true);
+    expect(slack.shown().every((p) => p.channel === "C9" && p.threadTs === "1700.9")).toBe(true);
   });
 
   it("in a channel, an answer from a chat that read connector data goes to the asker privately", async () => {
@@ -245,7 +363,7 @@ describePg("Slack and the terminal reach the chat brain", () => {
     answer = "Jane at Lakeside asked for a refund on order 1042.";
     const ids = await routeInboundKickoff(db, { ...base, requestText: "Any refund emails?" });
     await settle(ids!.routeRunId);
-    expect(posts).toEqual([
+    expect(slack.shown()).toEqual([
       { channel: "C7", threadTs: "1700.7", text: "This answer uses data from your connected tools, so I sent it to you directly." },
       { channel: ADMIN, text: "Jane at Lakeside asked for a refund on order 1042." },
     ]);
@@ -270,24 +388,55 @@ describePg("Slack and the terminal reach the chat brain", () => {
     expect(card!.status).toBe("gated");
     expect((card!.meta as Record<string, unknown>).slack).toEqual({ channel: "D1", threadTs: msg.threadTs, dm: true, askedBy: ADMIN });
     const code = slackCardCode(card!.id);
-    expect(posts.at(-1)!.text).toBe(`Waiting for your approval: *${card!.title}*. To decide it here, reply *approve ${code}* or *reject ${code}*; or decide it in tethr.`);
+    // One message: the answer, then the card waiting under it (its title never bold: a link in it would break).
+    expect(slack.shown().at(-1)!.text).toBe(`${answer}\n\nWaiting for your approval: ${card!.title} · reply *approve ${code}* or *reject ${code}*, or decide it in tethr.`);
 
     // A bare "approve" decides nothing (security audit A5): it asks which card, by its code.
-    posts.length = 0;
+    slack.reset();
     expect(await routeInboundKickoff(db, dm("approve", ADMIN, { threadTs: "1800.0" }))).toBeNull();
-    expect(posts.at(-1)!.text).toBe(`Say which card: *${card!.title}*: reply *approve ${code}* or *reject ${code}*. Or decide it in tethr.`);
+    expect(slack.shown().at(-1)!.text).toBe(`Say which card: ${card!.title} · reply *approve ${code}* or *reject ${code}*. Or decide it in tethr.`);
     expect((await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, card!.id)))[0]!.status).toBe("gated");
 
     // "approve <code>" in the DM decides it; the follow-up turn's result is posted to the same place.
-    posts.length = 0;
+    slack.reset();
     answer = "Sent the partner FAQ to Jane.";
     const decided = await routeInboundKickoff(db, dm(`approve ${code}`, ADMIN, { threadTs: "1800.1" }));
     expect(decided).toBeNull();
-    expect(posts[0]!.text).toMatch(/^Approved: .*Running it now/);
+    expect(slack.shown()[0]!.text).toMatch(/^Approved: .*Running it now/);
     const [approved] = await db.select().from(tethrOutputs).where(eq(tethrOutputs.id, card!.id));
     expect(approved!.status).toBe("approved");
-    for (let i = 0; i < 200 && !posts.some((p) => p.text === "Sent the partner FAQ to Jane."); i++) await new Promise((r) => setTimeout(r, 25));
-    expect(posts.find((p) => p.text === "Sent the partner FAQ to Jane.")).toEqual({ channel: "D1", threadTs: msg.threadTs, text: "Sent the partner FAQ to Jane." });
+    for (let i = 0; i < 200 && !slack.shown().some((p) => p.text === "Sent the partner FAQ to Jane."); i++) await new Promise((r) => setTimeout(r, 25));
+    expect(slack.shown().find((p) => p.text === "Sent the partner FAQ to Jane.")).toEqual({ channel: "D1", threadTs: msg.threadTs, text: "Sent the partner FAQ to Jane." });
+  });
+
+  it("a question is answered from Slack by its code, through the same path and rights as in the app", async () => {
+    const MEMBER = "UMEMB03";
+    await db.insert(tethrMembers).values({ companyId, name: "Sam Lee", email: "sam@example.test", role: "member", slackUserId: MEMBER });
+    const choice = await askQuestion(companyId, { question: "Which page should I draft first?", detail: null, options: [{ label: "Malaria", description: null }, { label: "Typhoid", description: null }], threadId: companyId, runId: null, agentTag: null });
+    const yesNo = await askQuestion(companyId, { question: "Save these goals as they are?", detail: null, options: null, threadId: companyId, runId: null, agentTag: null });
+    const before = await runCount();
+
+    // Someone who may not answer it is told so, and nothing changes.
+    expect(await routeInboundKickoff(db, dm(`${slackCardCode(choice.id)} 2`, MEMBER, { channel: "D3" }))).toBeNull();
+    expect(slack.shown().at(-1)!.text).toBe("Only an admin or the person this was put to can answer it.");
+    expect(getQuestion(companyId, choice.id)!.status).toBe("open");
+
+    // Its person answers by number; the answer goes into the chat that asked, as theirs.
+    expect(await routeInboundKickoff(db, dm(`${slackCardCode(choice.id)} 2, the pricing page can wait`))).toBeNull();
+    expect(slack.shown().at(-1)!.text).toBe('Answered "Which page should I draft first?": Typhoid. tethr has it now.');
+    expect(getQuestion(companyId, choice.id)!.answer).toMatchObject({ choice: "Typhoid", comment: "the pricing page can wait", byName: "Mark Karam", via: "card" });
+    const [answered] = await db.select().from(tethrRouteRuns).where(and(eq(tethrRouteRuns.threadId, companyId), eq(tethrRouteRuns.sourceKey, "chat-card")));
+    expect(answered!.requestText).toContain('About "Which page should I draft first?": Typhoid');
+    await settle(answered!.id);
+
+    // A reply that doesn't fit says how to answer; "approve <code>" answers a yes-or-no question.
+    expect(await routeInboundKickoff(db, dm(`${slackCardCode(yesNo.id)} maybe`))).toBeNull();
+    expect(slack.shown().at(-1)!.text).toBe(`To answer "Save these goals as they are?" here, reply *${slackCardCode(yesNo.id)} yes* or *${slackCardCode(yesNo.id)} no*. Or answer it in tethr.`);
+    expect(await routeInboundKickoff(db, dm(`approve ${slackCardCode(yesNo.id)}`))).toBeNull();
+    expect(getQuestion(companyId, yesNo.id)!.answer).toMatchObject({ choice: "approve" });
+    expect(await runCount()).toBeGreaterThan(before);
+    for (const [, run] of (await db.select().from(tethrRouteRuns).where(eq(tethrRouteRuns.sourceKey, "chat-card"))).entries()) await settle(run.id);
+    await db.delete(tethrMembers).where(eq(tethrMembers.slackUserId, MEMBER));
   });
 
   it("files sent in Slack are saved like chat attachments; ones the chat can't read are named", async () => {
