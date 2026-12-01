@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { TethrRouteHop } from "@paperclipai/db";
 import type { TethrRunTokens } from "@paperclipai/shared";
+import { labelOfStartupServer } from "../connections/labels.js";
 import { classify, type PolicyContext } from "./policy.js";
 import { SAVED_FILE_RE } from "./tethr-tools.js";
 
@@ -22,6 +23,9 @@ export interface TurnState {
   contextTokens: number | null;
   /** The full model id the run said it's on (the init event). */
   model: string | null;
+  /** Phase 36: the login's connections the init event listed, by label, with how each started.
+   * Null until an init event with a server list arrives. Names and states only. */
+  startup: Map<string, StartupState> | null;
   /** What the whole turn used, from its closing result event: all four counts.
    * (Core's adapter reads only three of them: cache writes are missing there.) */
   usage: TethrRunTokens | null;
@@ -50,6 +54,7 @@ export function newTurnState(): TurnState {
     resultIsError: false,
     contextTokens: null,
     model: null,
+    startup: null,
     usage: null,
     streamedUsage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
     largestPromptTokens: 0,
@@ -62,6 +67,43 @@ export function newTurnState(): TurnState {
 
 /** How many usage-limit events a turn keeps. */
 const LIMIT_EVENTS_KEPT = 5;
+
+/** How a login's connection started, as the CLI's startup line says ("pending": still connecting, so nothing to say yet). */
+export type StartupState = "connected" | "needs_auth" | "failed" | "pending";
+
+/** The CLI's own status words ("needs-auth") in tethr's terms. Anything else it may say counts as failed. */
+function startupState(status: unknown): StartupState {
+  if (status === "connected") return "connected";
+  if (status === "needs-auth" || status === "needs_auth") return "needs_auth";
+  if (status === "pending") return "pending";
+  return "failed";
+}
+
+/** When a label has more than one server (PostHog's claude.ai connector and its Claude Code server), the one that got furthest counts. */
+const STARTUP_RANK: Record<StartupState, number> = { connected: 3, pending: 2, needs_auth: 1, failed: 0 };
+
+/**
+ * The `mcp_servers` of the CLI's startup event (`{"type":"system","subtype":"init",
+ * "mcp_servers":[{"name":"claude.ai Gmail","status":"connected"},…]}`) as the
+ * login's connections, by label. tethr's own server, a company entry and any
+ * server tethr doesn't know are left out (connections/labels.ts). Null when the
+ * event carries no list at all (an older CLI): nothing can be said then.
+ */
+export function connectorsAtStartup(servers: unknown): Map<string, StartupState> | null {
+  if (!Array.isArray(servers)) return null;
+  const out = new Map<string, StartupState>();
+  for (const server of servers) {
+    if (!server || typeof server !== "object") continue;
+    const { name, status } = server as Record<string, unknown>;
+    if (typeof name !== "string") continue;
+    const label = labelOfStartupServer(name);
+    if (!label) continue;
+    const state = startupState(status);
+    const was = out.get(label);
+    if (!was || STARTUP_RANK[state] > STARTUP_RANK[was]) out.set(label, state);
+  }
+  return out;
+}
 
 export interface EventContext {
   policy: PolicyContext;
@@ -156,6 +198,7 @@ export function applyStreamLine(state: TurnState, line: string, ctx: EventContex
     case "system": {
       if (ev.subtype === "init" && typeof ev.session_id === "string") state.sessionId = ev.session_id;
       if (ev.subtype === "init" && typeof ev.model === "string" && ev.model.trim()) state.model = ev.model.trim();
+      if (ev.subtype === "init") state.startup = connectorsAtStartup(ev.mcp_servers) ?? state.startup;
       return false;
     }
     case "stream_event": {

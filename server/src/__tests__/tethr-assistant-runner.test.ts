@@ -131,7 +131,9 @@ describePg("tethr assistant runner", () => {
     expect(claudeMd).not.toContain("@Memory.md");
     const settings = JSON.parse(fs.readFileSync(args[args.indexOf("--settings") + 1], "utf8"));
     expect(settings.autoMemoryEnabled).toBe(false);
-    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["mcp__claude_ai_Mercury", "mcp__posthog"]));
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["mcp__claude_ai_Mercury"]));
+    // Phase 36: the Claude Code posthog server is the PostHog connection, no longer denied to every turn.
+    expect(settings.permissions.deny).not.toContain("mcp__posthog");
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toContain("pre");
 
     // Context = the last call's prompt (3,012), not the turn's summed usage (180k),

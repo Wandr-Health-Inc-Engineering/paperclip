@@ -52,6 +52,21 @@ export interface Answerer {
 
 const answererFields = (who: Answerer) => ({ by: who.by, ...(who.name ? { byMemberId: who.memberId ?? null, byName: who.name } : {}) });
 
+/** What a connection card is about. */
+export interface QuestionConnection {
+  key: string;
+  /**
+   * Phase 36: it didn't load on this Claude login (the turn's startup line said so).
+   * The same for every agent on that login, so it is ONE card for the whole team;
+   * it closes by itself once a later turn there finds it loaded.
+   */
+  login?: { id: string; state: "missing" | "needs_auth" | "failed" };
+  /** The agents waiting on this card (the first is its agentTag; others joined it). */
+  waiting?: string[];
+  /** Phase 36: it loaded, but this agent may not use it here (whose it is, who can lend it). */
+  blocked?: "not_lent" | "lent_for_other" | "asked_by_other" | "not_theirs" | "on_key" | "company_work";
+}
+
 export interface Question {
   id: string;
   threadId: string;
@@ -64,7 +79,7 @@ export interface Question {
   /** null = Approve / Reject. */
   options: QuestionOption[] | null;
   /** Set on a connection card: what's missing. Its answers are "connected" and "without". */
-  connection?: { key: string };
+  connection?: QuestionConnection;
   status: "open" | "answered";
   answer: QuestionAnswer | null;
   askedAt: string;
@@ -142,7 +157,7 @@ export function questionsByRun(companyId: string, runIds: Set<string>): Map<stri
 /** Record a question. Throws when the chat already has too many unanswered, or this one is already open. */
 export async function askQuestion(
   companyId: string,
-  ask: ParsedAsk & { threadId: string; runId: string | null; agentTag: string | null; connection?: { key: string } },
+  ask: ParsedAsk & { threadId: string; runId: string | null; agentTag: string | null; connection?: QuestionConnection },
   now = new Date(),
 ): Promise<Question> {
   let made: Question | null = null;
@@ -178,6 +193,30 @@ export async function askQuestion(
   if (refused) throw new QuestionInputError(refused);
   waitingChanged(companyId);
   return made!;
+}
+
+/** The agents a connection card holds: the one that asked first, then any that joined it. */
+export function cardAgents(q: Pick<Question, "agentTag" | "connection">): string[] {
+  return [...new Set([...(q.agentTag ? [q.agentTag] : []), ...(q.connection?.waiting ?? [])])];
+}
+
+/**
+ * Another agent waits on the same open connection card (phase 36: a connection
+ * that didn't load on a login is one card for the team). No new card, nothing
+ * rung: the card's words are brought up to date. Null when it isn't open any more.
+ */
+export async function joinConnectionCard(companyId: string, id: string, tag: string, words: (waiting: string[]) => { question: string; detail: string }): Promise<Question | null> {
+  let joined: Question | null = null;
+  await questionStore.update(companyId, (s) => {
+    const questions = s.questions ?? [];
+    const q = questions.find((x) => x.id === id);
+    if (!q || q.status !== "open" || !q.connection) return s;
+    const waiting = cardAgents({ agentTag: q.agentTag, connection: { ...q.connection, waiting: [...(q.connection.waiting ?? []), tag] } });
+    const text = words(waiting);
+    joined = { ...q, question: text.question, detail: text.detail, connection: { ...q.connection, waiting } };
+    return { ...s, questions: questions.map((x) => (x.id === id ? joined! : x)) };
+  });
+  return joined;
 }
 
 /** Whether a choice fits the card: Approve/Reject on a yes/no, one of the labels on a choice card. */

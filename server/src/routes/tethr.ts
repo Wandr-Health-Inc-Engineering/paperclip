@@ -406,6 +406,8 @@ export function tethrRoutes(db: Db) {
         companyId: ctx.companyId,
         threadId: ctx.threadId,
         runId: ctx.runId,
+        ...(ctx.brain ? { brain: ctx.brain } : {}),
+        ...(ctx.job ? { job: ctx.job } : {}),
         privateTurn: ctx.privateTurn === true,
         ...(room ? { room } : {}),
         ...(ctx.studyId ? { studyId: ctx.studyId } : {}),

@@ -376,8 +376,17 @@ export interface TethrQuestion {
   detail: string | null;
   /** null = Approve / Reject. */
   options: Array<{ label: string; description: string | null }> | null;
-  /** A connection card: what's missing. Its answers are "connected" and "without". */
-  connection?: { key: string };
+  /**
+   * A connection card: what's missing. Its answers are "connected" and "without". Phase 36: `login`
+   * when it didn't load on a Claude login (one card for every agent waiting on it, in `waiting`),
+   * `blocked` when it loaded but this agent may not use it there (not lent to it, and the like).
+   */
+  connection?: {
+    key: string;
+    login?: { id: string; state: "missing" | "needs_auth" | "failed" };
+    waiting?: string[];
+    blocked?: "not_lent" | "lent_for_other" | "asked_by_other" | "not_theirs" | "on_key" | "company_work";
+  };
   /** A connection card whose connection works, but the agent isn't given it: what it needs is access. */
   access?: boolean;
   status: "open" | "answered";

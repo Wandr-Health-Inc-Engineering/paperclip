@@ -1,8 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { issues, tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
+import { tethrOutputs, tethrRouteRuns } from "@paperclipai/db";
 import { isTethrPersonTurn, TETHR_EFFORTS, TETHR_MODELS, tethrChoiceWhyWords, tethrChoiceWords } from "@paperclipai/shared";
-import { isPersonalLabel, taskAskOf } from "../connections/loans.js";
+import { isPersonalLabel } from "../connections/loans.js";
+import { askerOfAgentTurn } from "../connections/owners.js";
 import { ownChatsService } from "../own-chats.js";
 import { agentRunsOn } from "./brains.js";
 import { gatingService } from "../gating.js";
@@ -503,13 +504,21 @@ async function createAgent(ctx: Scoped, caller: Caller, args: Record<string, unk
 
 /**
  * Who asked for a task handed out in this turn (security re-review R1): in tethr's
- * chats, whoever's turn it is (their message, or the chat tethr started it in); in a
- * lead's chat, whoever asked for the task the lead is on, else the person writing.
+ * chats, whoever's turn it is (their message, or the chat tethr started it in). In a
+ * lead's chat (phase 36), whoever asked for the work the lead is doing, by the same
+ * rule the gate uses for the lead itself (connections/owners.ts askerOfAgentTurn): the
+ * task it is on while that task is still what its asker asked, the person writing,
+ * and for its own schedule or a follow-up tethr started in its chat, the lead's own
+ * person. So a sub-agent's work counts as the same ask as its lead's. An edited or
+ * reassigned task, one made on core's Issues page, or someone else's message gives
+ * the sub-task nobody, as before.
  */
-async function askerOfAssign(ctx: Scoped, caller: Caller, parentIssueId: string | null): Promise<string | null> {
-  if (caller.kind === "lead" && parentIssueId) {
-    const [parent] = await ctx.db.select().from(issues).where(and(eq(issues.id, parentIssueId), eq(issues.companyId, ctx.companyId)));
-    return parent ? (taskAskOf(ctx.companyId, parent)?.memberId ?? null) : null;
+async function askerOfAssign(ctx: Scoped, caller: Caller): Promise<string | null> {
+  if (caller.kind === "lead") {
+    if (!ctx.runId) return null;
+    // The task it is on (the sub-task's parent) is read there, with its print checked.
+    const asker = await askerOfAgentTurn(ctx.db, ctx.companyId, caller.agent, { runId: ctx.runId });
+    return asker === "own" ? (caller.agent.owner?.memberId ?? null) : asker;
   }
   if (!ctx.runId || !ctx.threadId) return null;
   const [run] = await ctx.db
@@ -559,7 +568,7 @@ async function assignTask(ctx: Scoped, caller: Caller, args: Record<string, unkn
   }
   if (caller.kind === "lead") {
     const parentIssueId = ctx.runId ? taskIssueForRun(ctx.runId) : null;
-    const askedByMemberId = await askerOfAssign(ctx, caller, parentIssueId);
+    const askedByMemberId = await askerOfAssign(ctx, caller);
     const { identifier, agent } = await team.assign(ctx.companyId, tag, task, { agentId: caller.agent.agentId, parentIssueId, askedByMemberId });
     return {
       text: `Assigned ${identifier ?? "the task"} to ${agent.tag}: "${task.title}".${parentIssueId ? " It's a sub-task of the task you're on; you'll be woken to roll up when your sub-team is done." : " Its report will come back to your chat."}`,
@@ -567,7 +576,7 @@ async function assignTask(ctx: Scoped, caller: Caller, args: Record<string, unkn
     };
   }
   const router = await orgService(ctx.db).getRouterProfile(ctx.companyId);
-  const askedByMemberId = await askerOfAssign(ctx, caller, null);
+  const askedByMemberId = await askerOfAssign(ctx, caller);
   const { identifier, agent } = await team.assign(ctx.companyId, tag, task, { agentId: router?.agent.id ?? null, askedByMemberId });
   return {
     text: `Assigned ${identifier ?? "the task"} to ${agent.tag}: "${task.title}". It's starting in its own chat; its report will come back to ${agent.leadTag ?? "this chat"}. Carry on meanwhile.`,

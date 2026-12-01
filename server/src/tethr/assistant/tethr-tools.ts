@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { Db } from "@paperclipai/db";
+import type { TethrModelJob } from "@paperclipai/shared";
 import { writeNewFile } from "../atomic.js";
 import { GoalInputError, goalsContextText, goalsService, METRIC_SOURCES, METRIC_UNITS } from "../goals.js";
 import { JevError, jevAsk, jevConfigured, jevCostUsd, type JevAnswer, type JevCallOptions, type JevQuestion } from "../jev.js";
@@ -84,6 +85,9 @@ export interface TethrToolContext {
   /** The chat turn calling (phase 23: team tools put their cards on it). */
   threadId?: string;
   runId?: string;
+  /** Phase 36: the brain the turn runs on ("login:mac", "login:<id>", "key") and its kind of work, from its hook token. */
+  brain?: string;
+  job?: TethrModelJob;
   /** Phase 25: a one-off private turn (the watcher's idea check) gets no memory tools. */
   privateTurn?: boolean;
   /** The learner's room for this turn, and the study it belongs to (learn/study.ts). */

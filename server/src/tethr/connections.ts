@@ -4,7 +4,9 @@ import { jevHealthText, type JevHealth } from "./jev.js";
 import { mirrorDir } from "./mirror.js";
 import { slackConfigured } from "./slack.js";
 import { googleAdsConfigured } from "./tools/google-ads.js";
-import { companyKey, listLogins, signInCommand, type Login } from "./assistant/logins.js";
+import { companyKey, listLogins, MAC_LOGIN_ID, signInCommand, type Login } from "./assistant/logins.js";
+import { isNotLoaded, notLoadedWords } from "./connections/loaded.js";
+import { loadedOnLogin } from "./connections/loans.js";
 
 // What tethr is connected to, in one place (phase 27). Three readers:
 // - Setup → Connections lists the checks (connectionChecks);
@@ -104,7 +106,7 @@ export interface Connection {
   ok: boolean;
   detail: string;
   fixKey: string | null;
-  /** A claude.ai connector tethr has seen answer on a real turn (it can't see the Claude account itself). */
+  /** A login connector tethr has seen answer on a real turn, or seen load at a turn's start (it can't see the Claude account itself). */
   seen: boolean;
 }
 
@@ -113,9 +115,15 @@ export function connections(companyId: string): Connection[] {
   const cfg = getIntegrations(companyId);
   // Google Ads is listed once, below: it works when its settings are in place, whatever its mode.
   const labels = [...new Set([...KNOWN_CONNECTORS.map((c) => c.label), ...Object.keys(cfg.connectors)])].filter((label) => label !== TETHR_TOOLS && label !== GOOGLE_ADS);
+  // Phase 36: what the last turn on this computer's login found loaded, from the CLI's startup line.
+  const loaded = loadedOnLogin(companyId, MAC_LOGIN_ID);
   const connectors = labels.map((label): Connection => {
     const mode = modeFor(cfg, label);
-    const seen = (cfg.discovered?.connectors[label]?.length ?? 0) > 0;
+    const atStart = loaded[label]?.state;
+    const seen = (cfg.discovered?.connectors[label]?.length ?? 0) > 0 || atStart === "connected";
+    const notLoaded = isNotLoaded(atStart)
+      ? `. At the last turn on tethr's Claude login it didn't load (${notLoadedWords(atStart).cause.replace(/\.$/, "").toLowerCase()}), so calls to it fail: say so and call need_connection`
+      : null;
     // What it can do, so tethr uses all of it, and how far it may go on its own.
     const can = KNOWN_CONNECTORS.find((k) => k.label === label)?.blurb.replace(/\.$/, "");
     const reach = mode === "read" ? "read only: look, don't change" : mode === "ask" ? "every change asks the person first" : autonomyWords(cfg, label);
@@ -125,7 +133,7 @@ export function connections(companyId: string): Connection[] {
       detail:
         mode === "off"
           ? "switched off in tethr's Integrations"
-          : `${reach}${can ? `. It can: ${can}` : ""}${seen ? "" : ". tethr hasn't seen it answer yet: it may need connecting on claude.ai for the Claude login tethr runs on (Settings → Connectors)"}`,
+          : `${reach}${can ? `. It can: ${can}` : ""}${notLoaded ?? (seen ? "" : ". tethr hasn't seen it answer yet: it may need connecting on claude.ai for the Claude login tethr runs on (Settings → Connectors)")}`,
       fixKey: FIX_KEYS[label] ?? null,
       seen,
     };

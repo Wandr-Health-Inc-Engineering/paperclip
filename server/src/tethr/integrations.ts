@@ -10,7 +10,7 @@ import {
 } from "@paperclipai/shared";
 import { editStore, readStore, storeRef } from "./store-file.js";
 import type { ConnectorMode } from "./assistant/policy.js";
-import { labelOfServer, providerOfServer, serversOfLabel, splitMcpTool } from "./connections/labels.js";
+import { isLoginConnectorServer, labelOfServer, providerOfServer, serversOfLabel, splitMcpTool } from "./connections/labels.js";
 import { GOOGLE_ADS_TOOLS } from "./native-connectors.js";
 
 // Integrations config for the chat assistant (phase 18): per-connector modes
@@ -358,9 +358,13 @@ export function modeFor(cfg: IntegrationsConfig, connector: string | null): Conn
   return cfg.connectors[connector]?.mode ?? cfg.defaultMode;
 }
 
-/** Deny rules for --settings: every Off connector, plus the stray user-scope PostHog server. */
+/**
+ * Deny rules for --settings: every server of every Off connector. Phase 36: the
+ * Claude Code `posthog` server is the PostHog connection (connections/labels.ts),
+ * so it is no longer denied to every turn; PostHog Off denies it with the rest.
+ */
 export function denyRulesFor(cfg: IntegrationsConfig): string[] {
-  const rules = ["mcp__posthog"];
+  const rules: string[] = [];
   for (const [label, setting] of Object.entries(cfg.connectors)) {
     if (setting.mode !== "off") continue;
     if (label === "Google Ads") rules.push(...GOOGLE_ADS_TOOLS.map((t) => `mcp__tethr__${t}`));
@@ -407,7 +411,7 @@ function googleAdsLine(cfg: IntegrationsConfig): string {
   return "- Google Ads: reports only (google_ads_report). For a change, hand the person a checklist with the exact settings.";
 }
 
-const isConnection = (server: string) => providerOfServer(server) === "company" || server.startsWith("claude_ai_");
+const isConnection = (server: string) => providerOfServer(server) === "company" || isLoginConnectorServer(server);
 
 /** Remember tool names seen on real turns (cheap discovery for the Integrations page). */
 export async function recordDiscoveredTools(companyId: string, toolNames: string[]): Promise<void> {
@@ -417,7 +421,8 @@ export async function recordDiscoveredTools(companyId: string, toolNames: string
   let changed = false;
   for (const t of toolNames) {
     const mcp = splitMcpTool(t);
-    // A claude.ai connector or a company connection; not tethr's own tools, not a stray MCP server of the login's.
+    // A login's connector (claude.ai, or a Claude Code server tethr knows) or a company connection;
+    // not tethr's own tools, not a stray MCP server of the login's.
     if (!mcp || !isConnection(mcp.server)) continue;
     const label = labelOfServer(mcp.server, mcp.name);
     const name = mcp.name;

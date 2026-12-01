@@ -86,7 +86,10 @@ describe("live map: sorting a step into a station", () => {
       label: "create event",
       phrase: "used Google Calendar: create event",
     });
-    expect(classifyHop(hop("mcp__posthog__exec")).station).toBe("connection:posthog");
+    // Phase 36: the Claude Code `posthog` server is the PostHog connection; another server stays by its own name.
+    expect(classifyHop(hop("mcp__posthog__exec")).station).toBe("connection:PostHog");
+    expect(classifyStep({ tool: "mcp__posthog__exec" }).station).toBe("connection:PostHog");
+    expect(classifyStep({ tool: "mcp__github__list_issues" }).station).toBe("connection:github");
     // Google Ads' tools run on tethr's own server and still count as Google Ads.
     for (const tool of GOOGLE_ADS_WRITE_TOOLS) expect(classifyHop(hop(`mcp__tethr__${tool}`)).station).toBe("connection:Google Ads");
     expect(classifyHop(hop("mcp__tethr__google_ads_report"))).toEqual({ station: "connection:Google Ads", label: "google ads report", phrase: "read the Google Ads account" });

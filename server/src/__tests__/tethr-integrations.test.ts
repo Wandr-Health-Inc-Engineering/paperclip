@@ -38,10 +38,9 @@ describe("tethr integrations config", () => {
     expect(cfg.internalAddresses).toEqual(["travelwithwandr.com"]);
   });
 
-  it("turns Off connectors into deny rules (plus the stray posthog server)", () => {
-    expect(denyRulesFor(getIntegrations(C)).sort()).toEqual(
-      ["mcp__claude_ai_Canva", "mcp__claude_ai_Figma", "mcp__claude_ai_Mercury", "mcp__posthog"].sort(),
-    );
+  it("turns Off connectors into deny rules (the Claude Code posthog server is PostHog's, denied only with it)", () => {
+    expect(denyRulesFor(getIntegrations(C)).sort()).toEqual(["mcp__claude_ai_Canva", "mcp__claude_ai_Figma", "mcp__claude_ai_Mercury"].sort());
+    expect(denyRulesFor({ ...getIntegrations(C), connectors: { PostHog: { mode: "off" } } }).sort()).toEqual(["mcp__claude_ai_PostHog", "mcp__posthog"]);
   });
 
   it("sanitizes updates: unknown modes dropped, addresses tidied (Mercury's money follows its Spending setting)", () => {

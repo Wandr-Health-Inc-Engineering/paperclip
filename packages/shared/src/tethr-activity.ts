@@ -88,9 +88,18 @@ export function plainToolName(tool: string): string {
   return cleanLabel((mcp ? mcp.name : tool).replace(/_+/g, " "));
 }
 
-/** The connector an outside tool belongs to, from its name alone: "mcp__claude_ai_Google_Calendar__x" → "Google Calendar". */
+/**
+ * MCP servers added to Claude Code itself (in a login's own folder, not on
+ * claude.ai) that tethr takes for a connection, by their exact name (phase 36).
+ * Only these: any other server a login has is not trusted as a connection.
+ * The server's tools are named mcp__<name>__<tool>.
+ */
+export const CLAUDE_CODE_CONNECTOR_SERVERS: Readonly<Record<string, string>> = { posthog: "PostHog" };
+
+/** The connector an outside tool belongs to, from its name alone: "mcp__claude_ai_Google_Calendar__x" → "Google Calendar", "mcp__posthog__exec" → "PostHog". */
 function connectorFromName(mcp: McpTool): string {
-  return cleanLabel(mcp.server.startsWith("claude_ai_") ? mcp.server.slice(10).replace(/_/g, " ") : mcp.server);
+  const known = Object.prototype.hasOwnProperty.call(CLAUDE_CODE_CONNECTOR_SERVERS, mcp.server) ? CLAUDE_CODE_CONNECTOR_SERVERS[mcp.server] : undefined;
+  return cleanLabel(known ?? (mcp.server.startsWith("claude_ai_") ? mcp.server.slice(10).replace(/_/g, " ") : mcp.server));
 }
 
 type Sorted = Pick<ClassifiedStep, "station" | "phrase"> & { label?: string };

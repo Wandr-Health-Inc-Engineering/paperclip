@@ -14,7 +14,12 @@ import { waitingChanged } from "../waiting-events.js";
 /** The Integrations label of tethr's own tools (tethr-tools.ts TETHR_TOOLS_LABEL; not imported, which would be a cycle). */
 const TETHR_TOOLS = "Tethr tools";
 import { ChecklistInputError, createChecklist, parseChecklist } from "./checklists.js";
-import { teamService } from "../team.js";
+import { teamService, type NeedCause, type TeamAgent } from "../team.js";
+import { brainFromKey, MAC_LOGIN_ID } from "./logins.js";
+import { loginServersOfLabel } from "../connections/labels.js";
+import { isNotLoaded, loadStateOn, loginWords, notLoadedWords } from "../connections/loaded.js";
+import { isPersonalLabel, noteLoadedOnLogin } from "../connections/loans.js";
+import { blockCardText, connectionBlock } from "../connections/owners.js";
 import { askQuestion, buttonsOf, parseAsk, QuestionInputError, type Question } from "./questions.js";
 import type { McpToolDef, TethrToolContext, TethrToolResult } from "./tethr-tools.js";
 
@@ -155,6 +160,49 @@ async function ask(args: Record<string, unknown>, ctx: TethrToolContext & { db: 
   };
 }
 
+/** Where loans are made, as a link in the agent's own answer (it reads as the place on a card). */
+const INTEGRATIONS_LINK = "[Integrations](/tethr-settings)";
+
+/**
+ * Why a connection the turn needs isn't there (phase 36), from what tethr can see:
+ * - it didn't load on the Claude login this turn runs on (its startup line, else the
+ *   login's last record): missing, needs signing in again, or failed;
+ * - it loaded, but this agent may not use it there (not lent to it, lent for another
+ *   person, or this work came from someone else; or someone else's in a person's chat).
+ * Null when it is something else: tethr's own or a company connection, a tool the agent
+ * isn't given (giving it access is the fix: the access card), or nothing tethr can see.
+ * `said` is the same in a sentence for the agent's own answer (it may pass the link on).
+ */
+async function causeOfNeed(
+  ctx: TethrToolContext & { db: Db; companyId: string; threadId: string },
+  key: string,
+  member: TeamAgent | null,
+  lead: TeamAgent | null,
+): Promise<{ cause: NeedCause; said: string } | null> {
+  if (!isPersonalLabel(key)) return null;
+  const servers = loginServersOfLabel(key);
+  if (!servers.length) return null;
+  const brain = brainFromKey(ctx.brain) ?? { kind: "login" as const, loginId: MAC_LOGIN_ID };
+  const at = (ctx.now?.() ?? new Date()).toISOString();
+  if (brain.kind === "login") {
+    const state = loadStateOn(ctx.companyId, brain.loginId, key, ctx.runId);
+    if (isNotLoaded(state)) {
+      return { cause: { kind: "not_loaded", loginId: brain.loginId, state, at }, said: `${key} didn't load for ${loginWords(ctx.companyId, brain.loginId)}. ${notLoadedWords(state).cause}` };
+    }
+  }
+  const { needsAccess } = await import("../team-needs.js");
+  if (member && needsAccess(ctx.companyId, member, lead, key)) return null;
+  const block = await connectionBlock(ctx.db, ctx.companyId, `mcp__${servers[0]}__need_connection`, {
+    threadId: ctx.threadId,
+    runId: ctx.runId ?? null,
+    ...(ctx.brain ? { brain: ctx.brain } : {}),
+    ...(ctx.job ? { job: ctx.job } : {}),
+    agent: member,
+  });
+  if (!block) return null;
+  return { cause: { kind: "blocked", loginId: brain.kind === "login" ? brain.loginId : null, block: block.kind, text: blockCardText(block), at }, said: blockCardText(block, INTEGRATIONS_LINK) };
+}
+
 /** A missing connection, as a card with the fix. In an agent's chat it also holds the agent. */
 async function needConnection(args: Record<string, unknown>, ctx: TethrToolContext & { db: Db; companyId: string; threadId: string }): Promise<TethrToolResult> {
   const name = typeof args.connector === "string" ? args.connector.trim() : "";
@@ -166,28 +214,62 @@ async function needConnection(args: Record<string, unknown>, ctx: TethrToolConte
   if (!why) return { text: "need_connection: say in a sentence what can't be done without it (why).", isError: true };
   const team = teamService(ctx.db);
   const member = await team.byThread(ctx.companyId, ctx.threadId);
+  const lead = member?.leadTag ? await team.get(ctx.companyId, member.leadTag) : null;
+  const found = await causeOfNeed(ctx, connection.key, member, lead);
+  const cause = found?.cause ?? null;
+  // What this turn's startup line found is the newest word on that login: recorded now, so an older
+  // "connected" there can't read the need as met before the turn ends (and only a later turn closes it).
+  if (cause?.kind === "not_loaded") await noteLoadedOnLogin(ctx.companyId, cause.loginId, { [connection.key]: cause.state }, ctx.now?.() ?? new Date());
   if (!member) {
     // tethr's own chat: a card, no hold (tethr isn't on a schedule here).
+    const { cardConnection, notLoadedCard, notLoadedCardText } = await import("../team-needs.js");
+    if (cause?.kind === "not_loaded" && notLoadedCard(ctx.companyId, connection.key, cause.loginId)) {
+      return { text: `${connection.key} didn't load for ${loginWords(ctx.companyId, cause.loginId)}, and the person already has a card for it. Carry on with what you can do without it and say what you couldn't.` };
+    }
     try {
-      const card = await askQuestion(ctx.companyId, { question: `Connect ${connection.key}`, detail: `${why}\nRight now: ${connection.detail}.`, options: null, threadId: ctx.threadId, runId: ctx.runId ?? null, agentTag: null, connection: { key: connection.key } }, ctx.now?.() ?? new Date());
-      return { text: `Shown to the person as a card with ${buttonsOf(card)}. Carry on with what you can do without ${connection.key} and say what you couldn't; don't ask for it again.`, meta: { questionId: card.id, connection: connection.key } };
+      const text =
+        cause?.kind === "not_loaded"
+          ? notLoadedCardText(ctx.companyId, { key: connection.key, loginId: cause.loginId, state: cause.state, waiting: [], why })
+          : cause?.kind === "blocked"
+            ? { question: `${connection.key} isn't available in this chat`, detail: `${why}\n${cause.text}` }
+            : { question: `Connect ${connection.key}`, detail: `${why}\nRight now: ${connection.detail}.` };
+      const card = await askQuestion(
+        ctx.companyId,
+        { ...text, options: null, threadId: ctx.threadId, runId: ctx.runId ?? null, agentTag: null, connection: cardConnection(connection.key, cause, []) },
+        ctx.now?.() ?? new Date(),
+      );
+      const said = found ? `${found.said} ` : "";
+      return { text: `${said}Shown to the person as a card with ${buttonsOf(card)}. Carry on with what you can do without ${connection.key} and say what you couldn't; don't ask for it again.`, meta: { questionId: card.id, connection: connection.key, ...(cause ? { cause: cause.kind } : {}) } };
     } catch (err) {
       if (err instanceof QuestionInputError) return { text: `The person already has a card for ${connection.key}. Carry on with what you can do without it.` };
       throw err;
     }
   }
-  const raised = await team.raiseNeed(ctx.companyId, member.tag, connection.key, why);
+  const raised = await team.raiseNeed(ctx.companyId, member.tag, connection.key, why, cause);
   if (raised === "waived") return { text: `The team already said to work without ${connection.key}. Don't ask for it again: do what you can and say what you couldn't.` };
   const { needsAccess, openNeedCards } = await import("../team-needs.js");
   const fresh = await team.get(ctx.companyId, member.tag);
-  await openNeedCards(ctx.db, ctx.companyId, fresh ? await team.unmetNeeds(ctx.companyId, fresh) : [], ctx.runId ?? null);
+  const made = await openNeedCards(ctx.db, ctx.companyId, fresh ? await team.unmetNeeds(ctx.companyId, fresh) : [], ctx.runId ?? null);
+  const finish = "Finish this turn with what you have and say plainly what you couldn't do.";
+  if (cause?.kind === "not_loaded") {
+    const mine = made.some((q) => q.connection?.key === connection.key);
+    return {
+      text: `Recorded: ${found!.said} That's the same for every agent on that login, so the person has one card for it${mine ? "" : " (you were added to the one already open)"}, and it closes by itself once a turn there finds ${connection.key} loaded. ${finish} You won't be run again until then or until they answer, so nothing is spent waiting.`,
+      meta: { connection: connection.key, raised, cause: cause.kind, state: cause.state },
+    };
+  }
+  if (cause?.kind === "blocked") {
+    return {
+      text: `Recorded: ${found!.said} The person has a card saying so. ${finish} You won't be run again until they answer, so nothing is spent waiting.`,
+      meta: { connection: connection.key, raised, cause: cause.kind, block: cause.block },
+    };
+  }
   // It works for the company; this agent just isn't given it: the card asks for access.
-  const lead = member.leadTag ? await team.get(ctx.companyId, member.leadTag) : null;
   const access = needsAccess(ctx.companyId, member, lead, connection.key);
   return {
     text: access
-      ? `Recorded: ${connection.key} works for the company, but it isn't one of your tools. The person has a card to give you access (or to tell you to carry on without it). Finish this turn with what you have and say plainly what you couldn't do. You won't be run again until they answer, so nothing is spent waiting.`
-      : `Recorded: the person has a card to connect ${connection.key} or to tell you to carry on without it. Finish this turn with what you have and say plainly what you couldn't do. You won't be run again until they answer, so nothing is spent waiting.`,
+      ? `Recorded: ${connection.key} works for the company, but it isn't one of your tools. The person has a card to give you access (or to tell you to carry on without it). ${finish} You won't be run again until they answer, so nothing is spent waiting.`
+      : `Recorded: the person has a card to connect ${connection.key} or to tell you to carry on without it. ${finish} You won't be run again until they answer, so nothing is spent waiting.`,
     meta: { connection: connection.key, raised },
   };
 }

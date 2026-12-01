@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, ChevronDown, Clock, CornerUpLeft, Lock, MessageCircleQuestion, Pause, Plug, Send } from "lucide-react";
 import { StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrChatOutput, type TethrQuestion } from "@/api/tethr";
-import { cardDetails, cardHeading, decidedLine, previewText } from "@/lib/tethr-cards";
+import { cardDetails, cardHeading, connectionCardShape, decidedLine, previewText } from "@/lib/tethr-cards";
 import { waitingOnLine } from "@/lib/tethr-rights";
 import { cn } from "@/lib/utils";
 import { DoneCheck } from "@/components/tethr/DoneCheck";
@@ -483,6 +483,7 @@ function ConnectionCard({ question, connection, companyId, from }: { question: T
   };
   const [done, finish] = useDone(refresh);
   const agent = question.agentTag ?? "tethr";
+  const several = (question.connection?.waiting?.length ?? 0) > 1;
   const answer = useMutation({
     mutationFn: (choice: "connected" | "without" | "grant" | "grant_auto") => tethrApi.answerQuestion(companyId, question.id, { choice }),
     onSuccess: (_r, choice) =>
@@ -492,8 +493,8 @@ function ConnectionCard({ question, connection, companyId, from }: { question: T
           : choice === "grant"
             ? `${agent} has ${connection} now; each change asks first.`
             : choice === "without"
-              ? `${agent} carries on without ${connection}.`
-              : `Marked connected. ${agent} picks up again.`,
+              ? `${several ? "The agents waiting on it carry" : `${agent} carries`} on without ${connection}.`
+              : `Marked connected. ${several ? "The agents waiting on it pick" : `${agent} picks`} up again.`,
       ),
     onError: refresh,
   });
@@ -543,28 +544,39 @@ function ConnectionCard({ question, connection, companyId, from }: { question: T
       </div>
     );
   }
+  // Phase 36: what tethr found decides the card. A connection that didn't load on a Claude login is
+  // fixed on claude.ai or in Claude Code (its words say how), not by a mode here; one the agent may
+  // not use is lent on Integrations.
+  const shape = connectionCardShape(question);
   return (
     <div className={CARD}>
       <span className="tethr-eyebrow inline-flex items-center gap-1.5">
         <Plug className="h-3 w-3" />
-        {question.agentTag ? `${question.agentTag} is waiting on a connection` : "tethr needs a connection"}
+        {shape.eyebrow}
         {from ? ` · ${from}` : ""}
       </span>
-      <p className="text-[14.5px] font-medium leading-snug">{question.agentTag ? question.question : `Connect ${connection}`}</p>
+      <p className="text-[14.5px] font-medium leading-snug">{shape.heading}</p>
       {question.detail ? <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{question.detail}</p> : null}
-      {fixing ? <FixPanel fix={fixForConnection(connection)} companyId={companyId} onFixed={() => recheck.mutate()} /> : null}
+      {fixing && shape.fix ? <FixPanel fix={fixForConnection(connection)} companyId={companyId} onFixed={() => recheck.mutate()} /> : null}
       {waiting ? <WaitingOn line={waiting} /> : null}
       <div className={cn("mt-1 flex flex-wrap items-center gap-2", waiting && "hidden")}>
-        <button type="button" onClick={() => setFixing((v) => !v)} aria-expanded={fixing} className={fixing ? GHOST : PRIMARY}>
-          {fixing ? "Hide the fix" : `Connect ${connection}`}
-        </button>
-        <button type="button" disabled={busy} onClick={() => answer.mutate("connected")} className={GLASS}>
-          I've connected it
+        {shape.fix ? (
+          <button type="button" onClick={() => setFixing((v) => !v)} aria-expanded={fixing} className={fixing ? GHOST : PRIMARY}>
+            {fixing ? "Hide the fix" : `Connect ${connection}`}
+          </button>
+        ) : null}
+        {shape.integrations ? (
+          <Link to="/tethr-settings" className={PRIMARY}>
+            Open Integrations
+          </Link>
+        ) : null}
+        <button type="button" disabled={busy} onClick={() => answer.mutate("connected")} className={shape.fix || shape.integrations ? GLASS : PRIMARY}>
+          {shape.done}
         </button>
         <button type="button" disabled={busy} onClick={() => answer.mutate("without")} className={GHOST}>
           Carry on without it
         </button>
-        {question.agentTag ? (
+        {shape.pause ? (
           <button type="button" disabled={busy} onClick={() => pause.mutate()} className={GHOST}>
             <Pause className="h-3.5 w-3.5" />
             Pause {question.agentTag}

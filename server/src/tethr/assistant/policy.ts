@@ -230,7 +230,7 @@ const COMPANY_SERVER_RULES: Record<string, Array<[RegExp, ToolClass]>> = {
   ],
 };
 
-/** "mcp__claude_ai_Google_Calendar__list_events" → { server, connector, name } */
+/** "mcp__claude_ai_Google_Calendar__list_events" → { server, connector, name }; "mcp__posthog__exec" → connector "PostHog". */
 export function parseMcpTool(tool: string): { server: string; connector: string; name: string } | null {
   const mcp = splitMcpTool(tool);
   // The connector is the connection's label, whichever server provides it (connections/labels.ts).
@@ -596,10 +596,13 @@ export function classify(tool: string, input: Record<string, unknown> | undefine
   const ownNames = providerOfServer(server) === "company" ? (COMPANY_SERVER_RULES[connector] ?? []) : [];
   const matched = [...ownNames, ...(rules ?? [])].find(([re]) => re.test(name));
   if (matched) cls = matched[1];
+  // PostHog (the claude.ai connector, or the Claude Code `posthog` server since phase 36): exec
+  // runs any command, sorted by that command; render-ui only shows a result it already has.
   if (connector === "PostHog" && name === "exec") {
     const command = String(args.command ?? "");
     cls = POSTHOG_READ_VERB.test(command) ? "read" : /^\s*(delete|remove|archive)\b/i.test(command) ? "destructive" : "write";
   }
+  if (connector === "PostHog" && name === "render-ui") cls = "read";
   // A connector tethr has no rules for (Meta Ads, LinkedIn, anything added
   // later): a change that spends money is money, by its name or what it sets.
   if (!rules && cls === "write" && spendsMoney(name, args)) cls = "money";

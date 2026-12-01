@@ -218,3 +218,64 @@ export function cadenceWords(
   const next = opts.next && agent.schedule.nextRunAt ? nextRunShort(agent.schedule.nextRunAt, opts.now) : "";
   return next ? `${every} · next ${next}` : every;
 }
+
+/** What a connection card is about (phase 36: the server's QuestionConnection). */
+export interface CardConnection {
+  key: string;
+  login?: { id: string; state: "missing" | "needs_auth" | "failed" };
+  waiting?: string[];
+  blocked?: string;
+}
+
+/** How a connection card reads and what it offers, by what tethr found (phase 36). */
+export interface ConnectionCardShape {
+  /** The eyebrow over the card. */
+  eyebrow: string;
+  /** The heading. */
+  heading: string;
+  /** Show the in-place fix (a key to paste, the connector's mode): only when that is what's wrong. */
+  fix: boolean;
+  /** Point at the Integrations page, where loans are made. */
+  integrations: boolean;
+  /** The "it's sorted" button's words. */
+  done: string;
+  /** Offer to pause the agent (one agent waiting, by name). */
+  pause: boolean;
+}
+
+export function connectionCardShape(question: { agentTag: string | null; question: string; connection?: CardConnection | null }): ConnectionCardShape {
+  const c = question.connection;
+  const key = c?.key ?? "a connection";
+  const agents = [...new Set([...(question.agentTag ? [question.agentTag] : []), ...(c?.waiting ?? [])])];
+  // It didn't load on a Claude login: the fix is on claude.ai or in Claude Code, never a mode here.
+  if (c?.login) {
+    return {
+      eyebrow: agents.length > 1 ? `${agents.length} agents are waiting on a connection` : agents.length ? `${agents[0]} is waiting on a connection` : "tethr needs a connection",
+      heading: question.question,
+      fix: false,
+      integrations: false,
+      done: "I've connected it",
+      pause: agents.length === 1 && !!question.agentTag,
+    };
+  }
+  // It loaded, but this agent may not use it here: lending is on Integrations.
+  if (c?.blocked) {
+    const lend = c.blocked === "not_lent" || c.blocked === "lent_for_other";
+    return {
+      eyebrow: question.agentTag ? `${question.agentTag} is waiting on a connection` : "tethr needs a connection",
+      heading: question.agentTag ? question.question : `${key} isn't available in this chat`,
+      fix: false,
+      integrations: lend,
+      done: lend ? "It's lent now" : "It's sorted",
+      pause: !!question.agentTag,
+    };
+  }
+  return {
+    eyebrow: question.agentTag ? `${question.agentTag} is waiting on a connection` : "tethr needs a connection",
+    heading: question.agentTag ? question.question : `Connect ${key}`,
+    fix: true,
+    integrations: false,
+    done: "I've connected it",
+    pause: !!question.agentTag,
+  };
+}

@@ -33,7 +33,8 @@ import { TETHR_TOOL_DEFS, TETHR_TOOLS_LABEL } from "./tethr-tools.js";
 const NON_TEAM_TETHR_TOOLS = TETHR_TOOL_DEFS.map((d) => d.name).filter((n) => !(TEAM_TOOL_NAMES as readonly string[]).includes(n));
 import { buildTurnMcpConfig, ensureToolsBridge, removeMcpConfig, writeMcpConfig } from "./tools-bridge.js";
 import { companyEntries, companyMcpServers } from "../connections/company.js";
-import { claudeAiServer } from "../connections/labels.js";
+import { loginServersOfLabel } from "../connections/labels.js";
+import { forgetTurnStartup, loadStates, noteTurnStartup, recordTurnStartup, turnLoginLabels } from "../connections/loaded.js";
 import { noteSeenOnLogin } from "../connections/loans.js";
 import { claudeMdExcludesFor, ensureWorkspace, readableRoots } from "./workspace.js";
 import { switchesContextText } from "./switches.js";
@@ -589,7 +590,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       const hookScript = await ensureHookScript();
       if (tethrTools) bridgeScript = await ensureToolsBridge();
       // Phase 33: where the company has its own connection, its work never sees a person's connector of that name.
-      const shadowed = companyWorkOf(job, member) ? companyEntries().map((entry) => `mcp__${claudeAiServer(entry.label)}`) : [];
+      const shadowed = companyWorkOf(job, member) ? companyEntries().flatMap((entry) => loginServersOfLabel(entry.label).map((server) => `mcp__${server}`)) : [];
       const deny = [
         ...denyRulesFor(cfg),
         ...(member
@@ -778,6 +779,18 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       flushTimer = setTimeout(() => void flush(), wait);
     };
 
+    // Phase 36: which of the login's connections loaded, from the CLI's startup line. Kept for
+    // this turn as soon as the line arrives (need_connection reads it while the turn runs), and
+    // on the login's record when the turn ends. Only on a login: the company key loads none.
+    const startupLogin = picked.brain.kind === "login" ? picked.brain.loginId : null;
+    const couldUse = startupLogin ? turnLoginLabels(cfg, member, { sealed: !!room || style === PRIVATE_TURN }) : [];
+    const startup: { states: ReturnType<typeof loadStates> | null } = { states: null };
+    const noteStartup = () => {
+      if (!startupLogin || startup.states || !turn.startup) return;
+      startup.states = loadStates(turn.startup, couldUse);
+      noteTurnStartup(runId, startupLogin, startup.states);
+    };
+
     let stdoutBuf = "";
     const onLog: AdapterExecutionContext["onLog"] = async (stream, chunk) => {
       if (stream !== "stdout") return;
@@ -787,6 +800,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
         const line = stdoutBuf.slice(0, i);
         stdoutBuf = stdoutBuf.slice(i + 1);
         if (applyStreamLine(turn, line, eventCtx)) scheduleFlush();
+        noteStartup();
       }
     };
 
@@ -859,6 +873,8 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
       void removeMcpConfig(mcpConfigPath);
       if (flushTimer) clearTimeout(flushTimer);
       if (stdoutBuf) applyStreamLine(turn, stdoutBuf, eventCtx);
+      noteStartup();
+      forgetTurnStartup(runId);
       // A partial write already on its way must land BEFORE the final one.
       await flushing;
     }
@@ -953,6 +969,10 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     void recordDiscoveredTools(companyId, [...turn.toolNames]).catch(() => {});
     // Phase 33: a claude.ai connector belongs to the login the turn ran on.
     if (picked.brain.kind === "login") void noteSeenOnLogin(companyId, picked.brain.loginId, [...turn.toolNames]).catch(() => {});
+    // Phase 36: what loaded there goes on the login's record; a card waiting on a connection that loaded closes.
+    if (startupLogin && startup.states) {
+      void recordTurnStartup(db, companyId, startupLogin, startup.states).catch(logFailure("recording what loaded on a login", { companyId, runId }));
+    }
     // Phase 25: the finished turn goes into Hermes, so recall can find it later.
     if (style.savesSession && status === "done") indexTurnSoon(db, runId, companyId);
 

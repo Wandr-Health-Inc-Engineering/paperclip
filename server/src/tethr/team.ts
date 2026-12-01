@@ -37,7 +37,8 @@ import { AGENT_SKILLS_MAX, installedPlaybooks, playbooksForJob, skillsForJob, ty
 import { inheritedSettings, settingsForTools, settingsLines, settingsUnderBudgets, widensSettings, widensSpending, type AgentSettings } from "./agent-settings.js";
 import { ModelChoiceError, parseChoicePatch } from "./assistant/model-choice.js";
 import type { FeedActor } from "./facts/settings-feed.js";
-import { dropLoans, recordTaskAsk } from "./connections/loans.js";
+import { dropLoans, loadedOnLogin, recordTaskAsk } from "./connections/loans.js";
+import { loginWords, notLoadedWords } from "./connections/loaded.js";
 import { memberForUserId } from "./identity.js";
 
 // Phase 23: tethr's team. An agent on the team is a real Paperclip agent (a
@@ -111,7 +112,21 @@ export interface AgentNeed {
   why: string | null;
   /** The agent raised it while tethr thought it was connected (it didn't answer): a person has to say it's fixed. */
   confirmFirst: boolean;
+  /** Phase 36: what tethr found when it was raised (see NeedCause). Missing: a need declared with the job, or raised before. */
+  cause?: NeedCause;
 }
+
+/**
+ * Why a raised need stands (phase 36), worked out when the agent raised it:
+ * - not_loaded: the connection didn't load on the Claude login its turn ran on
+ *   (that turn's startup line). Met again once a later turn there finds it loaded.
+ * - blocked: it loaded, but the agent may not use it there (whose it is, who can
+ *   lend it); `text` says so. Like any need raised against something that's on,
+ *   only a person's word clears it.
+ */
+export type NeedCause =
+  | { kind: "not_loaded"; loginId: string; state: "missing" | "needs_auth" | "failed"; at: string }
+  | { kind: "blocked"; loginId: string | null; block: string; text: string; at: string };
 
 /** A need that keeps an agent from running right now. */
 export interface UnmetNeed {
@@ -123,6 +138,14 @@ export interface UnmetNeed {
   fixKey: string | null;
   /** Whose need it is: the agent's own, or its lead's. */
   ofTag: string;
+  /** What tethr found when it was raised, when it found something. */
+  cause?: NeedCause;
+}
+
+/** Two causes are the same finding: the same kind, on the same login, for the same reason. */
+export function sameCause(a: NeedCause | undefined, b: NeedCause | undefined): boolean {
+  if (!a || !b || a.kind !== b.kind || a.loginId !== b.loginId) return false;
+  return a.kind === "not_loaded" ? a.state === (b as typeof a).state : a.block === (b as typeof a).block;
 }
 
 /** The needs of one agent that aren't met and that the team hasn't waived. */
@@ -131,9 +154,18 @@ export function unmetOwnNeeds(companyId: string, agent: Pick<TeamAgent, "tag" | 
     .filter((need) => !agent.waived.includes(need.key))
     .flatMap((need) => {
       const connection = findConnection(companyId, need.key);
+      const base = { key: need.key, why: need.why, fixKey: connection?.fixKey ?? null, ofTag: agent.tag, ...(need.cause ? { cause: need.cause } : {}) };
+      // It didn't load on its login: met once a later turn there finds it loaded (tethr sees that for itself).
+      if (need.cause?.kind === "not_loaded" && connection?.ok) {
+        const now = loadedOnLogin(companyId, need.cause.loginId)[need.key]?.state;
+        if (now === "connected") return [];
+        const { cause } = notLoadedWords(need.cause.state);
+        return [{ ...base, detail: `it didn't load for ${loginWords(companyId, need.cause.loginId)}. ${cause}`.replace(/\.\s*$/, "") }];
+      }
       if (connection?.ok && !need.confirmFirst) return [];
+      if (need.cause?.kind === "blocked" && connection?.ok) return [{ ...base, detail: need.cause.text.replace(/\.\s*$/, "") }];
       const detail = !connection ? "tethr doesn't know this connection" : connection.ok ? "tethr thinks it's on, but it didn't answer when the agent used it" : connection.detail;
-      return [{ key: need.key, why: need.why, detail, fixKey: connection?.fixKey ?? null, ofTag: agent.tag }];
+      return [{ ...base, detail }];
     });
 }
 
@@ -868,19 +900,49 @@ export function teamService(db: Db) {
     return [...own, ...fromLead];
   }
 
-  /** An agent says its job can't be done without a connection. "waived" when the team already said to work without it. */
-  async function raiseNeed(companyId: string, tag: string, key: string, why: string | null): Promise<"raised" | "known" | "waived"> {
+  /**
+   * An agent says its job can't be done without a connection. "waived" when the team already said to work without it.
+   * Phase 36: with a cause tethr found (it didn't load on the turn's login, or the agent may not use it there),
+   * that is recorded with it. A connection that didn't load is met again once a later turn finds it loaded, so it
+   * doesn't wait on a person's word; anything else raised against a connection that's on still does.
+   */
+  async function raiseNeed(companyId: string, tag: string, key: string, why: string | null, cause?: NeedCause | null): Promise<"raised" | "known" | "waived"> {
     const agent = await get(companyId, tag);
     if (!agent) throw new TeamInputError(`There's no agent ${tag} on the team.`);
     if (agent.waived.includes(key)) return "waived";
     const connection = findConnection(companyId, key);
     const known = agent.needs.find((n) => n.key === key);
     // Raised against something tethr believes is on: it didn't work in practice, so only a person's word clears it.
-    const confirmFirst = connection?.ok === true;
-    if (known && (known.confirmFirst || !confirmFirst)) return "known";
-    const need: AgentNeed = { key, why: why ?? known?.why ?? null, confirmFirst };
+    const confirmFirst = connection?.ok === true && cause?.kind !== "not_loaded";
+    if (cause) {
+      if (known && sameCause(known.cause, cause)) return "known";
+    } else if (known && (known.confirmFirst || !confirmFirst)) return "known";
+    const need: AgentNeed = { key, why: why ?? known?.why ?? null, confirmFirst, ...(cause ? { cause } : {}) };
     await writeConfig(agent, { needs: [...agent.needs.filter((n) => n.key !== key), need] });
     return "raised";
+  }
+
+  /**
+   * A turn on the login a need was about found the connection loaded: the need
+   * goes back to a plain one (its cause dropped). Nothing else changes; what it
+   * held starts with recheckHolds.
+   */
+  async function needLoaded(companyId: string, tag: string, key: string, loginId: string): Promise<boolean> {
+    const agent = await get(companyId, tag);
+    const need = agent?.needs.find((n) => n.key === key);
+    if (!agent || need?.cause?.kind !== "not_loaded" || need.cause.loginId !== loginId) return false;
+    await writeConfig(agent, { needs: agent.needs.map((n) => (n.key === key ? { key: n.key, why: n.why, confirmFirst: false } : n)) });
+    await logActivity(db, {
+      companyId,
+      actorType: "system",
+      actorId: "tethr",
+      action: "tethr_team_need_loaded",
+      entityType: "agent",
+      entityId: agent.agentId,
+      agentId: agent.agentId,
+      details: { tag: agent.tag, need: key, loginId },
+    }).catch(() => {});
+    return true;
   }
 
   /** A person settles a need: it's connected now, or the agent should carry on without it. */
@@ -890,7 +952,8 @@ export function teamService(db: Db) {
     if (how === "connected") {
       const connection = findConnection(companyId, key);
       if (!connection?.ok) throw new TeamInputError(`tethr still can't use ${key}: ${connection?.detail ?? "it isn't a connection tethr knows"}.`);
-      await writeConfig(agent, { needs: agent.needs.map((n) => (n.key === key ? { ...n, confirmFirst: false } : n)) });
+      // A person's word: it's connected now, whatever tethr found when it was raised.
+      await writeConfig(agent, { needs: agent.needs.map((n) => (n.key === key ? { key: n.key, why: n.why, confirmFirst: false } : n)) });
     } else {
       await writeConfig(agent, { waived: [...new Set([...agent.waived, key])] });
     }
@@ -996,6 +1059,7 @@ export function teamService(db: Db) {
     assign,
     unmetNeeds,
     raiseNeed,
+    needLoaded,
     settleNeed,
     holdTask,
     releaseHeld,

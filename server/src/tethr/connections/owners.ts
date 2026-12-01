@@ -94,25 +94,86 @@ export async function personalConnectionOf(db: Db, companyId: string, toolName: 
 }
 
 /**
- * Why this turn may not use the connection this call needs, in one plain line,
- * or null when it may. The hook handler and the tools endpoint both ask, so the
- * decision is the same wherever a call arrives.
+ * Why a turn may not use a person's connection (phase 36: as data, so a card can
+ * say whose it is and who can lend it; the gate says it as one line).
  */
-export async function connectionRefusal(db: Db, companyId: string, toolName: string, turn: TurnOf): Promise<string | null> {
+export type ConnectionBlock =
+  | { kind: "company_work"; label: string }
+  | { kind: "on_key"; label: string }
+  | { kind: "not_theirs"; label: string; ownerName: string | null; loginId: string }
+  | { kind: "not_lent"; label: string; ownerName: string | null; agentTag: string; loginId: string }
+  | { kind: "lent_for_other"; label: string; ownerName: string | null; agentTag: string; loginId: string }
+  | { kind: "asked_by_other"; label: string; ownerName: string | null; agentTag: string; loginId: string };
+
+const whoseOf = (ownerName: string | null) => (ownerName ? `${ownerName}'s` : "someone else's");
+const lenderOf = (ownerName: string | null) => ownerName ?? "its owner";
+
+/** The gate's line for a block, after "Tethr approval gate: blocked." */
+export function blockSentence(block: ConnectionBlock): string {
+  const { label } = block;
+  switch (block.kind) {
+    case "company_work":
+      return `Company work uses the company's own ${label} connection, not a person's. Use the company's ${label} tools.`;
+    case "on_key":
+      return `${label} comes from a person's Claude login, and this turn runs on the company key, so it isn't available here.`;
+    case "not_theirs":
+      return `${label} here is ${whoseOf(block.ownerName)}; only ${block.ownerName ? `${block.ownerName}'s` : "their"} own chats can use it.`;
+    case "not_lent":
+      return `${label} here is ${whoseOf(block.ownerName)}, and ${lenderOf(block.ownerName)} hasn't lent it to ${block.agentTag}. ${lenderOf(block.ownerName)} can lend it on the Integrations page; until then carry on without it, or call need_connection.`;
+    case "lent_for_other":
+      return `${lenderOf(block.ownerName)} lent ${label} to ${block.agentTag} for the person it answered to then, and it answers to someone else now. It waits until ${lenderOf(block.ownerName)} lends it again on the Integrations page; carry on without it.`;
+    case "asked_by_other":
+      return `${label} here is ${whoseOf(block.ownerName)}, lent to ${block.agentTag} for work ${lenderOf(block.ownerName)} or the person it answers to asks for, and this work came from someone else. Carry on without it.`;
+  }
+}
+
+/**
+ * What a person reads about a block: whose it is and who can fix it. `place` names
+ * where loans are made: plain words on a card, a link in a chat answer
+ * ("[Integrations](/tethr-settings)").
+ */
+export function blockCardText(block: ConnectionBlock, place = "the Integrations page"): string {
+  const { label } = block;
+  switch (block.kind) {
+    case "not_lent":
+      return `${label} here is ${whoseOf(block.ownerName)}, and ${lenderOf(block.ownerName)} hasn't lent it to ${block.agentTag}. ${lenderOf(block.ownerName)} can lend it on ${place}.`;
+    case "lent_for_other":
+      return `${lenderOf(block.ownerName)} lent ${label} to ${block.agentTag} for the person it answered to then, and it answers to someone else now. ${lenderOf(block.ownerName)} can lend it again on ${place}.`;
+    case "asked_by_other":
+      return `${label} here is ${whoseOf(block.ownerName)}, lent to ${block.agentTag} for work ${lenderOf(block.ownerName)} or the person it answers to asks for, and this work came from someone else. ${lenderOf(block.ownerName)} or the person ${block.agentTag} answers to can hand it this work from their own chat.`;
+    default:
+      return blockSentence(block);
+  }
+}
+
+/**
+ * Why this turn may not use the connection this call needs, or null when it may.
+ * The hook handler and the tools endpoint both ask (through connectionRefusal),
+ * so the decision is the same wherever a call arrives.
+ */
+export async function connectionBlock(db: Db, companyId: string, toolName: string, turn: TurnOf): Promise<ConnectionBlock | null> {
   const connection = await personalConnectionOf(db, companyId, toolName, turn);
   if (!connection) return null;
   const { label } = connection;
   const companyWork = !!turn.agent || (turn.job !== undefined && turn.job !== "chat");
   // The company has its own connection of this name: its work uses that one.
-  if (companyWork && companyEntryFor(label)) return `${BLOCKED} Company work uses the company's own ${label} connection, not a person's. Use the company's ${label} tools.`;
+  if (companyWork && companyEntryFor(label)) return { kind: "company_work", label };
   // One person on the team: there is nobody to keep apart, so nothing changes for them.
   if ((await teamSize(db, companyId)) <= 1) return null;
-  const whose = connection.ownerName ? `${connection.ownerName}'s` : "someone else's";
-  if (!connection.login) return `${BLOCKED} ${label} comes from a person's Claude login, and this turn runs on the company key, so it isn't available here.`;
-  if (turn.agent) return agentRefusal(db, companyId, { ...connection, login: connection.login }, turn.agent, turn);
+  if (!connection.login) return { kind: "on_key", label };
+  if (turn.agent) return agentBlock(db, companyId, { ...connection, login: connection.login }, turn.agent, turn);
   const person = await ownChatsService(db).turnPerson(companyId, turn.threadId, turn.runId);
   if (person && person.memberId === connection.ownerMemberId) return null;
-  return `${BLOCKED} ${label} here is ${whose}; only ${connection.ownerName ? `${connection.ownerName}'s` : "their"} own chats can use it.`;
+  return { kind: "not_theirs", label, ownerName: connection.ownerName, loginId: connection.login.id };
+}
+
+/**
+ * Why this turn may not use the connection this call needs, in one plain line,
+ * or null when it may.
+ */
+export async function connectionRefusal(db: Db, companyId: string, toolName: string, turn: TurnOf): Promise<string | null> {
+  const block = await connectionBlock(db, companyId, toolName, turn);
+  return block ? `${BLOCKED} ${blockSentence(block)}` : null;
 }
 
 /**
@@ -123,23 +184,18 @@ export async function connectionRefusal(db: Db, companyId: string, toolName: str
  * person's connection), gets nothing. Its schedule and the follow-ups tethr
  * starts in its chat work as before.
  */
-async function agentRefusal(db: Db, companyId: string, connection: OwnedConnection & { login: Login }, agent: AgentOfTurn, turn: TurnOf): Promise<string | null> {
+async function agentBlock(db: Db, companyId: string, connection: OwnedConnection & { login: Login }, agent: AgentOfTurn, turn: TurnOf): Promise<ConnectionBlock | null> {
   const { label, login } = connection;
-  const lender = connection.ownerName ?? "its owner";
-  const whose = connection.ownerName ? `${connection.ownerName}'s` : "someone else's";
-  if (!lentTo(companyId, login.id, label).includes(agent.tag)) {
-    return `${BLOCKED} ${label} here is ${whose}, and ${lender} hasn't lent it to ${agent.tag}. ${lender} can lend it on the Integrations page; until then carry on without it, or call need_connection.`;
-  }
+  const who = { label, ownerName: connection.ownerName, agentTag: agent.tag, loginId: login.id };
+  if (!lentTo(companyId, login.id, label).includes(agent.tag)) return { kind: "not_lent", ...who };
   // A loan is for the agent it was made to and the person it answered to then (a loan from
   // before that was recorded is for its lender): another agent under the tag, or another person, gets nothing.
   const made = loanFor(companyId, login.id, label, agent.tag);
   const lentFor = made ? made.memberId : connection.ownerMemberId;
-  if ((made && made.agentId !== agent.agentId) || lentFor !== (agent.owner?.memberId ?? null)) {
-    return `${BLOCKED} ${lender} lent ${label} to ${agent.tag} for the person it answered to then, and it answers to someone else now. It waits until ${lender} lends it again on the Integrations page; carry on without it.`;
-  }
+  if ((made && made.agentId !== agent.agentId) || lentFor !== (agent.owner?.memberId ?? null)) return { kind: "lent_for_other", ...who };
   const asker = await askerOfAgentTurn(db, companyId, agent, turn);
   if (asker === "own" || (asker !== null && (asker === connection.ownerMemberId || asker === lentFor))) return null;
-  return `${BLOCKED} ${label} here is ${whose}, lent to ${agent.tag} for work ${lender} or the person it answers to asks for, and this work came from someone else. Carry on without it.`;
+  return { kind: "asked_by_other", ...who };
 }
 
 /**
@@ -149,7 +205,7 @@ async function agentRefusal(db: Db, companyId: string, connection: OwnedConnecti
  * (core's issue routes let anyone edit or reassign one); a scheduled run only
  * while it runs the brief tethr set for the agent.
  */
-async function askerOfAgentTurn(db: Db, companyId: string, agent: AgentOfTurn, turn: TurnOf): Promise<"own" | string | null> {
+export async function askerOfAgentTurn(db: Db, companyId: string, agent: AgentOfTurn, turn: Pick<TurnOf, "runId">): Promise<"own" | string | null> {
   if (!turn.runId) return null;
   const { taskIssueForRun } = await import("../team-run.js");
   const issueId = taskIssueForRun(turn.runId);

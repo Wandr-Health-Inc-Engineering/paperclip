@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { getLogin, MAC_LOGIN_ID } from "../assistant/logins.js";
 import { companyStore } from "../company-store.js";
 import { companyEntryFor } from "./company.js";
-import { labelOfServer, splitMcpTool } from "./labels.js";
+import { isLoginConnectorServer, labelOfServer, splitMcpTool } from "./labels.js";
 
 // What each Claude login has connected, and which of its connections its person
 // lent to which agent (phase 33). One small store per company. Kept apart from
@@ -22,9 +22,25 @@ export interface LoanFor {
   memberId: string | null;
 }
 
+/**
+ * Whether a login's connection loaded when a turn started there, from the CLI's
+ * startup line (phase 36): connected, needs signing in again, failed to start,
+ * or missing (the turn could use it, and the login doesn't have it at all).
+ */
+export type LoadState = "connected" | "needs_auth" | "failed" | "missing";
+export const LOAD_STATES: readonly LoadState[] = ["connected", "needs_auth", "failed", "missing"];
+
+/** A connection's state on a login and when a turn there last said so. Names and states only. */
+export interface LoadRecord {
+  state: LoadState;
+  at: string;
+}
+
 interface CompanyOwners {
   /** The connectors seen on each login in real turns: login id → label → tool names. */
   seen?: Record<string, Record<string, string[]>>;
+  /** What each login's turns found loaded at their start: login id → label → its state and when. */
+  loaded?: Record<string, Record<string, LoadRecord>>;
   /** Personal connections lent to agents: login id → label → agent tags. */
   lent?: Record<string, Record<string, string[]>>;
   /** Whom each loan is for: login id → label → agent tag → that agent and its person when it was lent. Missing: the lender. */
@@ -51,12 +67,13 @@ export function isPersonalLabel(label: string, env: NodeJS.ProcessEnv = process.
 
 // ---- what each login has ---------------------------------------------------------------
 
-/** Remember the claude.ai connectors a turn on this login used (per login, not for the whole company). */
+/** Remember the login connectors a turn on this login used (per login, not for the whole company). */
 export async function noteSeenOnLogin(companyId: string, loginId: string, toolNames: string[]): Promise<void> {
   const used = new Map<string, Set<string>>();
   for (const tool of toolNames) {
     const mcp = splitMcpTool(tool);
-    if (!mcp || !mcp.server.startsWith("claude_ai_")) continue;
+    // A claude.ai connector or a Claude Code server tethr knows by name (phase 36); no other server.
+    if (!mcp || !isLoginConnectorServer(mcp.server)) continue;
     const label = labelOfServer(mcp.server, mcp.name);
     used.set(label, (used.get(label) ?? new Set()).add(mcp.name));
   }
@@ -73,6 +90,37 @@ export async function noteSeenOnLogin(companyId: string, loginId: string, toolNa
 /** The connection labels seen on a login. */
 export function labelsOnLogin(companyId: string, loginId: string): string[] {
   return Object.keys(store.get(companyId).seen?.[loginId] ?? {}).sort();
+}
+
+/** A state seen again this soon isn't written again (its time moves only when it is older than this). */
+const LOAD_REFRESH_MS = 10 * 60_000;
+
+/**
+ * Record what a turn on this login found loaded at its start. Only what
+ * changed, or a time older than ten minutes, is written. Returns the labels
+ * whose state changed.
+ */
+export async function noteLoadedOnLogin(companyId: string, loginId: string, states: Record<string, LoadState>, now = new Date()): Promise<string[]> {
+  const known = store.get(companyId).loaded?.[loginId] ?? {};
+  const at = now.toISOString();
+  const stale = (label: string, state: LoadState) => {
+    const was = known[label];
+    return !was || was.state !== state || now.getTime() - Date.parse(was.at) > LOAD_REFRESH_MS;
+  };
+  const due = Object.entries(states).filter(([label, state]) => (LOAD_STATES as readonly string[]).includes(state) && stale(label, state));
+  if (!due.length) return [];
+  const changed = due.filter(([label, state]) => known[label]?.state !== state).map(([label]) => label);
+  await store.update(companyId, (s) => {
+    const mine = { ...(s.loaded?.[loginId] ?? {}) };
+    for (const [label, state] of due) mine[label] = { state, at };
+    return { ...s, loaded: { ...(s.loaded ?? {}), [loginId]: mine } };
+  });
+  return changed.sort();
+}
+
+/** What a login's turns last found loaded, by label (empty until a turn there said). For Integrations, per login. */
+export function loadedOnLogin(companyId: string, loginId: string): Record<string, LoadRecord> {
+  return { ...(store.get(companyId).loaded?.[loginId] ?? {}) };
 }
 
 // ---- loans -------------------------------------------------------------------------------

@@ -1,9 +1,10 @@
 import type { Db } from "@paperclipai/db";
 import { answerQuestion, answerText, getQuestion, QuestionInputError, type Question } from "./assistant/questions.js";
+import { logFailure } from "./best-effort.js";
 import { cardRightsService } from "./card-rights.js";
 import { answeredByText, ownChatsService } from "./own-chats.js";
 import { canAnswer, canChangeAgent, type Who } from "./rights.js";
-import { settleConnectionCard, stillMissing } from "./team-needs.js";
+import { reopenForWaiting, settleConnectionCard, stillMissing } from "./team-needs.js";
 
 // Answering a question card, one path for every door (phase 35): the app's
 // Needs you and chat cards, and a reply in Slack ("4037 yes"). The same rights,
@@ -55,6 +56,7 @@ export async function answerQuestionAs(
   }
   const choice = typeof input.choice === "string" ? input.choice : "";
   let startedTasks = 0;
+  let stillWaiting: string[] = [];
   let question: Question;
   try {
     // A connection card settles the need before it closes, so a "connected" that
@@ -68,9 +70,14 @@ export async function answerQuestionAs(
       }
       const missing = choice !== "without" ? stillMissing(companyId, asked.connection.key) : null;
       if (missing) throw new QuestionInputError(missing);
-      ({ startedTasks } = await settleConnectionCard(db, companyId, asked, choice, { userId: answerer.userId }));
+      // A card several agents wait on (phase 36): "carry on without it" settles the ones this person may change.
+      const mayChange = (agent: { owner?: { memberId: string } | null }) => canChangeAgent(answerer, { ownerMemberId: agent.owner?.memberId ?? null });
+      ({ startedTasks, stillWaiting } = await settleConnectionCard(db, companyId, asked, choice, { userId: answerer.userId, mayChange }));
     }
     question = await answerQuestion(companyId, questionId, { choice: input.choice, comment: input.comment, by: answerer.by, memberId: answerer.memberId, name: answerer.name });
+    if (stillWaiting.length && asked?.connection) {
+      await reopenForWaiting(db, companyId, asked.connection.key, stillWaiting).catch(logFailure("a connection card for the agents still waiting", { questionId }));
+    }
   } catch (err) {
     if (err instanceof QuestionInputError) throw new AnswerRefused(err.message, 409);
     const { TeamInputError } = await import("./team-spec.js");

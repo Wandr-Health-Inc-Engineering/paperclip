@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cadenceWords, cardDetails, cardHeading, checklistProgress, checklistQuestionText, decidedLine, nextRunShort, waitingCount } from "./tethr-cards";
+import { cadenceWords, cardDetails, cardHeading, checklistProgress, checklistQuestionText, connectionCardShape, decidedLine, nextRunShort, waitingCount } from "./tethr-cards";
 
 const AGENT_BODY = `Paid Ads (@paid-ads): Paid acquisition lead
 Mission: Owns paid search for new customers.
@@ -136,5 +136,36 @@ describe("how often an agent runs", () => {
     expect(waitingCount(null)).toBe(0);
     expect(waitingCount({ approvals: [1], questions: [1, 2], checklists: [1] })).toBe(4);
     expect(waitingCount({ approvals: [], questions: [] })).toBe(0);
+  });
+});
+
+describe("connection cards say what tethr found (phase 36)", () => {
+  it("offers the fix in place only when the setting is what's wrong", () => {
+    expect(connectionCardShape({ agentTag: "@funnel", question: "@funnel needs PostHog", connection: { key: "PostHog" } })).toEqual({
+      eyebrow: "@funnel is waiting on a connection",
+      heading: "@funnel needs PostHog",
+      fix: true,
+      integrations: false,
+      done: "I've connected it",
+      pause: true,
+    });
+    expect(connectionCardShape({ agentTag: null, question: "Connect PostHog", connection: { key: "PostHog" } }).heading).toBe("Connect PostHog");
+  });
+
+  it("makes one card for every agent waiting on a connection that didn't load, fixed on claude.ai, not here", () => {
+    const shape = connectionCardShape({
+      agentTag: "@errors",
+      question: "PostHog didn't load for tethr's Claude login",
+      connection: { key: "PostHog", login: { id: "mac", state: "missing" }, waiting: ["@errors", "@signups", "@retention"] },
+    });
+    expect(shape).toEqual({ eyebrow: "3 agents are waiting on a connection", heading: "PostHog didn't load for tethr's Claude login", fix: false, integrations: false, done: "I've connected it", pause: false });
+    // One agent on it: it can still be paused by name.
+    expect(connectionCardShape({ agentTag: "@errors", question: "x", connection: { key: "PostHog", login: { id: "mac", state: "needs_auth" }, waiting: ["@errors"] } }).pause).toBe(true);
+  });
+
+  it("points at Integrations when the connection loaded but isn't lent to the agent", () => {
+    expect(connectionCardShape({ agentTag: "@reports", question: "@reports needs PostHog", connection: { key: "PostHog", blocked: "not_lent" } })).toMatchObject({ fix: false, integrations: true, done: "It's lent now" });
+    expect(connectionCardShape({ agentTag: "@digest", question: "@digest needs PostHog", connection: { key: "PostHog", blocked: "asked_by_other" } })).toMatchObject({ fix: false, integrations: false, done: "It's sorted" });
+    expect(connectionCardShape({ agentTag: null, question: "x", connection: { key: "Gmail", blocked: "not_theirs" } }).heading).toBe("Gmail isn't available in this chat");
   });
 });
