@@ -5,8 +5,10 @@ import { CopyLine } from "@/components/tethr/CopyLine";
 import { MonoTag, StatusDot, formatRelative } from "@/components/tethr/primitives";
 import { holdLine, keyLine, keyPercent, loginLine, loginTone, mainWindows, meterTone, meterWidth, meterWords, stillOut } from "@/lib/tethr-limits";
 import { bucketAmount, bucketDetail } from "@/lib/tethr-model-choice";
+import { macSignInLine } from "@/lib/tethr-own-folder";
 import { cn } from "@/lib/utils";
 import { Segmented } from "../setup/controls";
+import { OwnFolderSection } from "./OwnFolderSection";
 
 // Integrations → Logins and usage (phase 32): the Claude logins tethr can
 // think on (this computer's, and each person's own in its own folder), how much of
@@ -28,7 +30,8 @@ function useUsage(companyId: string) {
   return useQuery({
     queryKey: tethrKeys.usage(companyId),
     queryFn: () => tethrApi.usage(companyId),
-    refetchInterval: (query) => (query.state.data?.logins.some((l) => l.usage.pending) ? READING_POLL_MS : FIVE_MINUTES),
+    // While a login's limits or tethr's own connectors are being read (the server asks Claude), ask again soon.
+    refetchInterval: (query) => (query.state.data?.logins.some((l) => l.usage.pending || l.ownFolder?.connectors.pending) ? READING_POLL_MS : FIVE_MINUTES),
   });
 }
 
@@ -178,6 +181,7 @@ function LoginRow({ login, companyId, admin, onForgotten }: { login: TethrLoginV
             {login.mine ? <span className="tethr-eyebrow text-[10px]">yours</span> : null}
           </p>
           <p className="mt-0.5 text-[12px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">{loginLine(login)}</p>
+          {login.mac && login.ownFolder ? <p className="mt-0.5 text-[12px] leading-snug text-muted-foreground">{macSignInLine(login.ownFolder)}</p> : null}
           {admin && (login.owner || login.usedFor.length) ? (
             <p className="mt-0.5 text-[12px] leading-snug tethr-text-3 [overflow-wrap:anywhere]">
               {login.owner && !login.mine ? `${login.owner.name}'s. ` : ""}
@@ -233,6 +237,7 @@ function LoginRow({ login, companyId, admin, onForgotten }: { login: TethrLoginV
         </div>
       ) : null}
       {check.error || forget.error ? <p className="text-[12px] text-[var(--tethr-bad)]">That didn't work. Try again.</p> : null}
+      {login.mac && login.ownFolder && login.canManage ? <OwnFolderSection companyId={companyId} view={login.ownFolder} /> : null}
     </div>
   );
 }

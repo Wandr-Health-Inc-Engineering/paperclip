@@ -5,7 +5,7 @@ import { logFailure } from "../tethr/best-effort.js";
 import { companyEntryFor } from "../tethr/connections/company.js";
 import { isPersonalLabel, lentTo, LoanError, loansOf, setLoan } from "../tethr/connections/loans.js";
 import { loginsWithOwners, recordLoanChange } from "../tethr/connections/owners.js";
-import { getLogin } from "../tethr/assistant/logins.js";
+import { getLogin, MAC_LOGIN_ID } from "../tethr/assistant/logins.js";
 import { actedBy, firstAdmin, type Caller } from "../tethr/identity.js";
 import { teamService } from "../tethr/team.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
@@ -38,7 +38,7 @@ export async function connectionOwnersView(db: Db, companyId: string, caller: Ca
       if (!isPersonalLabel(label)) return [label, { provider: "company" as const, viaCompanyKey: !!companyEntryFor(label), logins: [] }];
       const has = logins
         // This Mac's login shows every connector tethr knows of, as it always has; an added login only what a turn on it used.
-        .filter(({ login, ownerMemberId, labels: seen }) => seen.includes(label) || (login.configDir === null && (single || mine(ownerMemberId))))
+        .filter(({ login, ownerMemberId, labels: seen }) => seen.includes(label) || (login.id === MAC_LOGIN_ID && (single || mine(ownerMemberId))))
         .filter(({ ownerMemberId }) => caller.role === "admin" || mine(ownerMemberId))
         .map(({ login, ownerMemberId, labels: seen }) => ({
           loginId: login.id,
@@ -94,7 +94,7 @@ export function tethrConnectionRoutes(db: Db): Router {
     const me = await lenderId(db, companyId, caller);
     const own = (await loginsWithOwners(db, companyId)).filter((l) => (me ? l.ownerMemberId === me : caller.role === "admin" && l.ownerMemberId === null));
     const login =
-      typeof body.loginId === "string" ? own.find((l) => l.login.id === body.loginId) : (own.find((l) => l.labels.includes(label)) ?? own.find((l) => l.login.configDir === null) ?? own[0]);
+      typeof body.loginId === "string" ? own.find((l) => l.login.id === body.loginId) : (own.find((l) => l.labels.includes(label)) ?? own.find((l) => l.login.id === MAC_LOGIN_ID) ?? own[0]);
     if (!login) {
       const named = typeof body.loginId === "string" ? getLogin(companyId, body.loginId) : null;
       res.status(403).json({ error: named ? `Only the person ${named.label} belongs to can lend its connections.` : "You have no Claude login of your own here, so there is nothing of yours to lend." });

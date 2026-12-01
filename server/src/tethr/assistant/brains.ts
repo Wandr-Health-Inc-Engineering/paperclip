@@ -14,6 +14,7 @@ import {
   claimHoldNotice,
   cliTimeZone,
   holdOn,
+  holdUntil,
   isOnlyALimitMessage,
   liftExpiredHolds,
   limitFrom,
@@ -369,6 +370,8 @@ export interface PickedBrain {
   label: string;
   /** What the Claude process gets of the environment: secrets blanked, this brain's own sign-in. */
   env: Record<string, string>;
+  /** Phase 36: this computer's login, running in tethr's own Claude folder (not the computer's default one). */
+  ownFolder: boolean;
   /** For the run's record. */
   meta: Pick<TethrRunMeta, "brain" | "switchedFrom">;
 }
@@ -461,6 +464,7 @@ export async function pickTurnBrain(db: Db, input: TurnBrainInput): Promise<Pick
       brain: resolved.brain,
       label,
       env: turnEnv(companyId, resolved.brain),
+      ownFolder: inOwnFolderNow(companyId, resolved.brain),
       meta: {
         // This Mac's login is what a run with no brain recorded ran on (every run before this phase).
         ...(sameBrain(resolved.brain, MAC_BRAIN) ? {} : { brain: runBrain(companyId, resolved.brain) }),
@@ -514,9 +518,20 @@ export function turnEnv(companyId: string, brain: Brain, serverEnv: NodeJS.Proce
   return env;
 }
 
-/** Was this saved session made on the brain the turn runs on? One saved before brains were recorded was made on this Mac's login. */
-export function sessionOnBrain(session: { brain?: string }, brain: Brain): boolean {
-  return (session.brain ?? brainKey(MAC_BRAIN)) === brainKey(brain);
+/**
+ * Was this saved session made on the brain the turn runs on? One saved before brains
+ * were recorded was made on this Mac's login. On this computer's login it must also
+ * have been made in the same Claude folder (phase 36: tethr's own, or the computer's
+ * default): the transcript lives in the folder it was made in.
+ */
+export function sessionOnBrain(session: { brain?: string; inOwnFolder?: boolean }, brain: Brain, ownFolder = false): boolean {
+  if ((session.brain ?? brainKey(MAC_BRAIN)) !== brainKey(brain)) return false;
+  return !sameBrain(brain, MAC_BRAIN) || !!session.inOwnFolder === ownFolder;
+}
+
+/** Phase 36: does this computer's login run in tethr's own Claude folder right now? */
+export function inOwnFolderNow(companyId: string, brain: Brain): boolean {
+  return sameBrain(brain, MAC_BRAIN) && !!getLogin(companyId, MAC_LOGIN_ID)?.configDir;
 }
 
 // ---- for the runner: after a turn ----------------------------------------------------
@@ -593,8 +608,11 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
   const outcome = { errorCode: input.result?.errorCode ?? null, retryNotBefore: input.result?.retryNotBefore ?? null };
   const cliSaidOnlyALimit = !input.hadSteps && isOnlyALimitMessage(input.cliSaid);
   const limit = (input.failed || cliSaidOnlyALimit) && !input.result?.timedOut ? limitFrom(outcome, cli, input.events, { timeZone: cliTimeZone(timeZone), now }) : null;
+  // Phase 36: a turn that started before this computer's login moved to the other Claude
+  // folder ran on the other account: its limit or sign-in says nothing about this one.
+  const movedSince = picked.ownFolder !== inOwnFolderNow(companyId, picked.brain);
   if (limit) {
-    const { hold } = await recordHold(companyId, picked.brain, limit, now);
+    const { hold } = movedSince ? { hold: unrecordedHold(picked.brain, limit, now) } : await recordHold(companyId, picked.brain, limit, now);
     const turn = turnOf(input);
     const world = await worldFor(db, companyId, input.choice.model, turn.senderMemberId, now);
     const next = ownChatOfAPerson(turn) ? resolveBrain(turn, world) : null;
@@ -604,7 +622,7 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
       const again = await pickTurnBrain(db, input);
       if (again.ok && !sameBrain(again.brain, picked.brain)) return { ...end, rerunOn: again };
     }
-    if (!turn.personTurn) await tellAdminsOnce(db, companyId, picked.brain, hold).catch(logFailure("telling the admins about a limit", { companyId }));
+    if (!turn.personTurn && !movedSince) await tellAdminsOnce(db, companyId, picked.brain, hold).catch(logFailure("telling the admins about a limit", { companyId }));
     end.limited = true;
     // Claude's own limit sentence isn't an answer: left as the run's text, a later recap would replay it.
     if (isOnlyALimitMessage(input.text)) end.text = "";
@@ -626,12 +644,18 @@ export async function turnEnded(db: Db, input: TurnEndInput): Promise<TurnEnd> {
     end.error = KEY_REFUSED;
     end.meta.signIn = { reason: "key_refused", label: COMPANY_KEY_LABEL };
   } else if (trouble === "auth" && brain.kind === "login") {
-    const command = signInCommand({ configDir: getLogin(companyId, brain.loginId)?.configDir ?? null });
-    await markSignedOut(companyId, brain.loginId, now).catch(logFailure("noting an expired sign-in", { companyId }));
+    // The folder the turn ran in (phase 36: this computer's login may have moved since).
+    const command = signInCommand({ configDir: picked.env.CLAUDE_CONFIG_DIR || null });
+    if (!movedSince) await markSignedOut(companyId, brain.loginId, now).catch(logFailure("noting an expired sign-in", { companyId }));
     end.error = `${picked.label} needs to sign in again. In a terminal, run: ${command}`;
     end.meta.signIn = { reason: "needs_sign_in", loginId: brain.loginId, label: picked.label, command };
   }
   return end;
+}
+
+/** A limit's hold, worked out but not stored: for a turn whose account tethr no longer uses (phase 36). */
+function unrecordedHold(brain: Brain, limit: Parameters<typeof holdUntil>[0], now: Date): Hold {
+  return { brain: brainKey(brain), kind: limit.kind, ...(limit.model ? { model: limit.model } : {}), since: now.toISOString(), until: holdUntil(limit, now).toISOString() };
 }
 
 /** After a turn on the company key was recorded: the 80% and 100% bells. */

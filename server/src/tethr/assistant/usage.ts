@@ -32,6 +32,7 @@ import {
   type Login,
   type LoginStatus,
 } from "./logins.js";
+import { ownFolderView, type OwnFolderView } from "./own-folder.js";
 import { usageCost, type CostBucket } from "./usage-cost.js";
 
 // Logins and usage (phase 32): each Claude login with how much of its session
@@ -116,6 +117,13 @@ const readings = new Map<string, { at: number; usage: LoginUsage }>();
 const reading = new Map<string, Promise<LoginUsage>>();
 const NOT_READ: LoginUsage = { windows: null, error: null, readAt: null };
 
+/**
+ * A reading belongs to a login in one Claude folder: this computer's login reads
+ * tethr's own folder while that is switched on (phase 36), and a reading of the
+ * other folder is never shown for it.
+ */
+const readingKey = (companyId: string, login: Pick<Login, "id" | "configDir">) => `${companyId}:${login.id}@${login.configDir ?? ""}`;
+
 async function readNow(companyId: string, login: Login, reader: UsageReader, now: Date): Promise<LoginUsage> {
   let usage: LoginUsage;
   try {
@@ -123,7 +131,7 @@ async function readNow(companyId: string, login: Login, reader: UsageReader, now
   } catch (err) {
     usage = { windows: null, error: err instanceof Error ? err.message.slice(0, 200) : "The limits couldn't be read.", readAt: now.toISOString() };
   }
-  readings.set(`${companyId}:${login.id}`, { at: now.getTime(), usage });
+  readings.set(readingKey(companyId, login), { at: now.getTime(), usage });
   return usage;
 }
 
@@ -137,7 +145,7 @@ export async function loginUsage(companyId: string, login: Login, opts: { now?: 
   const reader = usageReader ?? (process.env.VITEST ? null : readFromCli);
   // A login that said it's signed out has no panel to show.
   if (!reader || login.status?.signedIn === false) return NOT_READ;
-  const key = `${companyId}:${login.id}`;
+  const key = readingKey(companyId, login);
   const kept = readings.get(key);
   if (kept && now.getTime() - kept.at < READING_KEPT_MS) return kept.usage;
   const started = reading.get(key) ?? readNow(companyId, login, reader, now).finally(() => reading.delete(key));
@@ -146,9 +154,10 @@ export async function loginUsage(companyId: string, login: Login, opts: { now?: 
   return { ...(kept?.usage ?? NOT_READ), pending: true };
 }
 
-/** Forget a login's reading (it was checked, signed in again or removed). */
+/** Forget a login's readings, in every folder (it was checked, signed in again, removed or switched). */
 export function forgetReading(companyId: string, loginId: string): void {
-  readings.delete(`${companyId}:${loginId}`);
+  const prefix = `${companyId}:${loginId}@`;
+  for (const key of [...readings.keys()]) if (key.startsWith(prefix)) readings.delete(key);
 }
 
 // ---- the view ------------------------------------------------------------------------
@@ -162,7 +171,7 @@ export interface HoldView {
 export interface LoginView {
   id: string;
   label: string;
-  /** This Mac's own login (no folder of its own). */
+  /** This Mac's own login (its Claude folder is the computer's own, or tethr's own once switched: ownFolder). */
   mac: boolean;
   status: LoginStatus | null;
   /** The person it belongs to. */
@@ -177,6 +186,11 @@ export interface LoginView {
   usage: LoginUsage;
   /** The command that signs it in. */
   command: string;
+  /**
+   * Phase 36, this computer's login only, for whoever may manage it: tethr's own
+   * Claude folder for it (made or not, switched on or not, the two connector lists).
+   */
+  ownFolder: OwnFolderView | null;
 }
 
 export interface RunsOnRow {
@@ -271,6 +285,7 @@ export async function usageView(db: Db, companyId: string, caller: Pick<Caller, 
         holds: holds.filter((h) => h.brain === key).map(holdView),
         usage: await loginUsage(companyId, login, { now, wait: opts.wait }),
         command: signInCommand(login),
+        ownFolder: login.id === MAC_LOGIN_ID && mayManageLogin(caller, login, firstAdminId) ? ownFolderView(companyId) : null,
       };
     }),
   );

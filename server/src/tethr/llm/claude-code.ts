@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { blankedSecrets } from "../assistant/child-env.js";
+import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "../assistant/child-env.js";
+import { ownFolderInUse } from "../assistant/logins.js";
 import type {
   AgenticToolEvent,
   ClassifyInput,
@@ -80,7 +81,10 @@ function runClaude(system: string, prompt: string, model: string): Promise<CliCa
   ];
   return new Promise((resolve, reject) => {
     // The server's keys and tokens stay out of the CLI, as for a chat turn (assistant/child-env.ts).
-    const child = spawn(CLI_BIN, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...blankedSecrets() } });
+    // Phase 36: once tethr has its own Claude sign-in for this computer, the classic engine uses it too.
+    const own = ownFolderInUse();
+    const env = { ...process.env, ...blankedSecrets(), ...(own ? { CLAUDE_CONFIG_DIR: own, [CLAUDE_OAUTH_TOKEN]: "" } : {}) };
+    const child = spawn(CLI_BIN, args, { stdio: ["ignore", "pipe", "pipe"], env });
     let out = "";
     let err = "";
     const timer = setTimeout(() => {

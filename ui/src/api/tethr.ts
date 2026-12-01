@@ -233,6 +233,44 @@ export interface TethrLoginView {
   usage: { windows: TethrUsageWindow[] | null; error: string | null; readAt: string | null; pending?: boolean };
   /** The command that signs it in. */
   command: string;
+  /** Phase 36, this computer's login only, for whoever may manage it: tethr's own Claude sign-in for it. */
+  ownFolder?: TethrOwnFolderView | null;
+}
+
+/** Phase 36: how a server in `claude mcp list` answered. */
+export type TethrConnectorState = "connected" | "needs_auth" | "failed" | "off";
+
+export interface TethrConnectorReading {
+  /** As the CLI names it ("claude.ai Gmail", "posthog"). */
+  name: string;
+  /** tethr's connection label ("Gmail"). */
+  label: string;
+  state: TethrConnectorState;
+  /** A claude.ai connector (it comes with the sign-in's organization). */
+  claudeAi: boolean;
+}
+
+export interface TethrConnectorsReading {
+  readAt: string;
+  /** Null when it couldn't be read (`error` says why). */
+  servers: TethrConnectorReading[] | null;
+  error: string | null;
+}
+
+/** Phase 36: tethr's own Claude folder for this computer's login, apart from the person's own Claude Code. */
+export interface TethrOwnFolderView {
+  made: boolean;
+  /** This computer's login runs in it. */
+  on: boolean;
+  since: string | null;
+  /** tethr's own folder's sign-in, as last checked. */
+  status: TethrLoginStatus | null;
+  /** The computer's own Claude Code sign-in, as last checked. */
+  computerStatus: TethrLoginStatus | null;
+  /** The command that signs tethr's folder in (null until it is made). */
+  command: string | null;
+  note: string;
+  connectors: { own: TethrConnectorsReading | null; computer: TethrConnectorsReading | null; pending: boolean };
 }
 
 /** A kind of company work and the brain it runs on. */
@@ -1759,6 +1797,12 @@ export const tethrApi = {
   updateLogin: (c: string, loginId: string, body: { label?: string; memberId?: string | null }) => api.patch<{ login: { id: string; label: string } }>(`/tethr/${c}/logins/${loginId}`, body),
   removeLogin: (c: string, loginId: string) => api.delete<{ ok: true; signOut: string; folder: string }>(`/tethr/${c}/logins/${loginId}`),
   updateBrainSettings: (c: string, patch: TethrBrainSettingsPatch) => api.put<{ settings: unknown }>(`/tethr/${c}/brains/settings`, patch),
+  // Phase 36: tethr's own Claude sign-in for this computer's login.
+  makeOwnFolder: (c: string) => api.post<{ command: string; note: string; ownFolder: TethrOwnFolderView }>(`/tethr/${c}/logins/mac/own-folder`, {}),
+  checkOwnFolder: (c: string) => api.post<{ ownFolder: TethrOwnFolderView }>(`/tethr/${c}/logins/mac/own-folder/check`, {}),
+  readOwnFolderConnectors: (c: string) => api.post<{ ownFolder: TethrOwnFolderView }>(`/tethr/${c}/logins/mac/own-folder/connectors`, {}),
+  switchOwnFolder: (c: string, on: boolean) =>
+    api.post<{ changed: boolean; sessionsStartedOver: number; ownFolder: TethrOwnFolderView }>(`/tethr/${c}/logins/mac/own-folder/switch`, { on }),
   /** The limit card's buttons: run a message again (on the next brain, or on a lighter model). */
   retryTurn: (c: string, runId: string, lighterModel = false) => api.post<{ routeRunId: string; threadId: string }>(`/tethr/${c}/chat-turns/${runId}/retry`, { lighterModel }),
   /** Phase 32 "Try now": the brain's hold ends early and the message runs once more. */
