@@ -258,6 +258,38 @@ describePg("checklists: handed over, ticked off, put away", () => {
     // No turn was started for it.
     expect(calls).toHaveLength(0);
   });
+  // Phase 37 (Mark: "if I hit ask paid agents… it doesn't dismiss the card then I have to hit not now"):
+  // asking the chat about a checklist closes it, the way a comment closes an approval card.
+  it("closes the checklist when the person asks about it, and sends the question to its chat as their answer", async () => {
+    await makeChecklist(CAMPAIGN, companyId);
+    const list = checklistStore.get(companyId).checklists![0]!;
+    await tick(list.id, list.steps[0]!.id, { done: true }).expect(200);
+    const ask = (body: unknown, actor: Record<string, unknown> = PERSON, id = list.id) =>
+      request(appFor(actor)).post(`/api/tethr/${companyId}/checklists/${id}/ask`).send(body as object);
+
+    await ask({ message: "Why can't you do this?" }, AGENT).expect(403);
+    await ask({ message: "   " }).expect(400);
+    await ask({ message: "x".repeat(4_001) }).expect(413);
+    await ask({ message: "Hello" }, PERSON, "missing").expect(404);
+    expect(getChecklist(companyId, list.id)!.status).toBe("open");
+
+    const res = await ask({ message: "Can't you set the budget yourself?" }).expect(200);
+    expect(res.body.checklist).toMatchObject({ status: "dismissed" });
+    expect(res.body.checklist.askedAt).toEqual(expect.any(String));
+    expect((await needsYou()).count).toBe(0);
+    const turn = await settle(res.body.routeRunId);
+    // The person's turn, as a card answer (security audit C1), naming the checklist and the step they're on.
+    expect(turn).toMatchObject({ sourceKey: "chat-card", requestedByUserId: "mark" });
+    expect(turn.requestText).toBe('About the checklist "Launch the malaria search campaign", step 2: Can\'t you set the budget yourself?');
+    // The chat hears the card is closed and that a new checklist is how to bring it back.
+    expect(calls.at(-1)).toContain('closed the checklist "Launch the malaria search campaign" (1 of 3 steps ticked) by asking about it');
+    expect(calls.at(-1)).toContain("send a new checklist");
+    // Closed now: asking again, ticking and putting it away are refused.
+    await ask({ message: "Again?" }).expect(409);
+    await tick(list.id, list.steps[1]!.id, { done: true }).expect(409);
+    await request(appFor(PERSON)).post(`/api/tethr/${companyId}/checklists/${list.id}/dismiss`).send({}).expect(409);
+  });
+
   // Phase 35: a step can name the page it happens on; the card opens it.
   it("keeps a step's page and shows it on the card; a page that isn't plain https is refused", async () => {
     const turn = await say("Fix the URLs for me");

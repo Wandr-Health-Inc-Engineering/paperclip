@@ -53,6 +53,8 @@ export interface Checklist {
   status: "open" | "done" | "dismissed";
   createdAt: string;
   doneAt: string | null;
+  /** Phase 37: put away because the person asked its chat about it (the card's Ask): when. */
+  askedAt?: string | null;
 }
 
 interface ChecklistsState {
@@ -221,19 +223,41 @@ export async function setChecklistStep(
   return result!;
 }
 
-/** Put a checklist away unfinished: it leaves Needs you, and its chat is told not to bring it up again. */
-export async function dismissChecklist(companyId: string, id: string): Promise<Checklist> {
+/**
+ * Put a checklist away unfinished: it leaves Needs you, and its chat is told not to bring it up again.
+ * `asked` (phase 37, Mark: asking the agent about a card should close it, like a comment on an approval
+ * card): it was put away because the person asked its chat about it.
+ */
+export async function dismissChecklist(companyId: string, id: string, opts: { asked?: boolean; now?: Date } = {}): Promise<Checklist> {
   let result: Checklist | null = null;
   await checklistStore.update(companyId, (s) => {
     const list = s.checklists ?? [];
     const c = list.find((x) => x.id === id);
     if (!c || c.status !== "open") return s;
-    result = { ...c, status: "dismissed" };
+    result = { ...c, status: "dismissed", ...(opts.asked ? { askedAt: (opts.now ?? new Date()).toISOString() } : {}) };
     return { ...s, checklists: list.map((x) => (x.id === id ? result! : x)) };
   });
   if (!result) throw new ChecklistInputError("That checklist is already done or put away.");
   waitingChanged(companyId);
   return result;
+}
+
+/** The message the card's Ask sends into its chat, as the person's: which checklist, and the step they're on. */
+export function checklistAskText(c: Checklist, message: string): string {
+  const about = c.title.length > 120 ? `${c.title.slice(0, 120)}…` : c.title;
+  const next = c.steps.findIndex((s) => !s.done);
+  return `About the checklist "${about}"${next >= 0 ? `, step ${next + 1}` : ""}: ${message}`;
+}
+
+/** What the chat hears with that message: the card is closed, and a new checklist is how to bring it back. */
+export function checklistAskedNote(c: Checklist): string {
+  const done = c.steps.filter((s) => s.done).length;
+  return `The person closed the checklist "${c.title}" (${done} of ${c.steps.length} steps ticked) by asking about it in the message that follows. Answer them. If something on it still needs them after that, send a new checklist; don't bring the old one up again.`;
+}
+
+/** If the question couldn't go in as a message, it waits as a note for the chat's next turn. */
+export function checklistAskFallbackNote(c: Checklist, message: string): string {
+  return `The person closed the checklist "${c.title}" and asked about it (it couldn't be sent as a message): ${message}`;
 }
 
 /** The note the chat gets when its checklist is put away unfinished. */

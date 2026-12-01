@@ -387,6 +387,8 @@ export interface TethrChecklist {
   status: "open" | "done" | "dismissed";
   createdAt: string;
   doneAt: string | null;
+  /** Put away because the person asked its chat about it (the card's Ask). */
+  askedAt?: string | null;
   decide?: TethrDecide;
 }
 
@@ -1876,6 +1878,9 @@ export const tethrApi = {
   tickChecklistStep: (c: string, id: string, stepId: string, done: boolean) =>
     api.post<{ checklist: TethrChecklist; routeRunId: string | null }>(`/tethr/${c}/checklists/${id}/steps/${stepId}`, { done }),
   dismissChecklist: (c: string, id: string) => api.post<{ checklist: TethrChecklist }>(`/tethr/${c}/checklists/${id}/dismiss`, {}),
+  /** Ask a checklist's chat about it: the card closes and the question goes in as your message. */
+  askAboutChecklist: (c: string, id: string, message: string) =>
+    api.post<{ checklist: TethrChecklist; routeRunId: string | null; threadId: string }>(`/tethr/${c}/checklists/${id}/ask`, { message }),
   recheckConnections: (c: string) => api.post<{ closed: number; startedTasks: number }>(`/tethr/${c}/team/recheck`, {}),
   /** A message still waiting behind another turn: change its words, or take it back. 409 once it has started. */
   editQueuedTurn: (c: string, runId: string, text: string) => api.patch<{ ok: true }>(`/tethr/${c}/chat-turns/${runId}`, { text }),

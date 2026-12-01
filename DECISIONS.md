@@ -1081,6 +1081,8 @@ in; a single-user install behaves as before. Tests: `tethr-security-people.test.
 - **36L.5 The default folder is read only when a person presses Check connectors or Switch back** (no model call);
   background work never reads it while the own folder is on.
 - **36.1 A switch forgets what loaded on the old sign-in** (`forgetLoadedOnLogin`): the next turn is the evidence.
+- **37.1 Asking about a checklist closes it**, like a comment closes an approval card: the agent answers and sends a
+  new checklist if something still needs the person. The question goes in as a card answer (`chat-card`), like a comment.
 
 ## Security audit fixes, 2026-11-18 (the 2026-11-11 report's open items)
 

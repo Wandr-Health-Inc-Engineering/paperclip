@@ -1865,6 +1865,12 @@ its folder with approval, it's just gonna end up getting clogged."
   (the tick that completes it sends `checklistDoneText` into that chat as the person's message) and
   `POST /checklists/:id/dismiss` (a note for the chat, no turn). Runs carry `checklists`; Needs you has
   a "For you to do" group and counts them; an agent's newest report card carries its open ones.
+  **Asking closes the card** (phase 37, 2026-12-01, Mark: "if I hit ask paid agents… it doesn't dismiss the
+  card then I have to hit not now"): the card's "Ask @agent" posts `POST /checklists/:id/ask {message}` (the
+  `work` right + `mayAnswer`, ≤ 4,000 characters), which puts it away (`dismissChecklist(…, {asked: true})`,
+  `askedAt`), adds `checklistAskedNote` (closed by the question; send a new checklist if it's still needed) and
+  sends `checklistAskText` ("About the checklist "…", step N: …") as the person's card answer (`chat-card`);
+  if that send fails the question waits as a note. The closed line reads "You asked @agent".
 - **Playbooks are loaded first** (Mark: "ensure it's invoking skills… not sure it's using its paid ads
   expertise"): `growth-map/playbooks.ts` (`installedPlaybooks`, `playbooksContextText`,
   `playbooksForJob`) gives CLAUDE.md v9 a "## Playbooks" section (installed skills per area; load in that

@@ -50,7 +50,7 @@ import { runTethrTool, TETHR_TOOL_DEFS, TETHR_TOOLS_LABEL, TETHR_TOOLS_SERVER } 
 import { classify, decide, kindsForConnector } from "../tethr/assistant/policy.js";
 import { AGENT_ALWAYS_TOOLS, agentToolRefusal, TEAM_TOOL_NAMES, TeamInputError } from "../tethr/team-spec.js";
 import { closeQuestionsAnsweredInChat, QUESTION_LIMITS, questionsByRun } from "../tethr/assistant/questions.js";
-import { checklistDismissedNote, checklistDoneText, ChecklistInputError, checklistsByRun, dismissChecklist, getChecklist, setChecklistStep } from "../tethr/assistant/checklists.js";
+import { checklistAskedNote, checklistAskFallbackNote, checklistAskText, checklistDismissedNote, checklistDoneText, ChecklistInputError, checklistsByRun, dismissChecklist, getChecklist, setChecklistStep } from "../tethr/assistant/checklists.js";
 import { withAccess } from "../tethr/team-needs.js";
 import { AnswerRefused, answerQuestionAs, sendCardAnswer as sendCardAnswerInChat } from "../tethr/answer-question.js";
 import { connectionCardsOnCreationTurns, needsYouOnReportCards } from "../tethr/needs-you.js";
@@ -1176,6 +1176,48 @@ export function tethrRoutes(db: Db) {
         return;
       }
       throw err;
+    }
+  });
+
+  // Phase 37 (Mark: "if I hit ask paid agents… it doesn't dismiss the card then I have to hit not now"):
+  // asking a checklist's chat about it closes the card, the way a comment closes an approval card. The
+  // question goes in as the person's answer to the card; if it can't, it waits as a note.
+  router.post("/tethr/:companyId/checklists/:id/ask", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const caller = await requireRight(req, res, db, companyId, "work", "ask about a checklist");
+    if (!caller) return;
+    const actor = getActorInfo(req);
+    const message = String(req.body?.message ?? "").trim();
+    if (!message) {
+      res.status(400).json({ error: "Write your question first." });
+      return;
+    }
+    if (refuseTooLong(res, message, CARD_NOTE_MAX, "question")) return;
+    const list = getChecklist(companyId, req.params.id as string);
+    if (!list) {
+      res.status(404).json({ error: "Checklist not found" });
+      return;
+    }
+    if (!(await mayAnswer(caller, companyId, list, res))) return;
+    let checklist;
+    try {
+      checklist = await dismissChecklist(companyId, list.id, { asked: true });
+    } catch (err) {
+      if (err instanceof ChecklistInputError) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+    await chats.addNote(companyId, checklist.threadId, checklistAskedNote(checklist)).catch(logFailure("noting a checklist closed by a question"));
+    try {
+      const ids = await sendCardAnswer(caller, companyId, checklist.threadId, checklistAskText(checklist, message), actor.actorType === "user" ? actor.actorId : null);
+      res.json({ checklist, ...ids });
+    } catch (err) {
+      logger.warn({ err, companyId, checklistId: checklist.id }, "tethr: a question about a checklist couldn't be sent; kept as a note");
+      await chats.addNote(companyId, checklist.threadId, checklistAskFallbackNote(checklist, message));
+      res.json({ checklist, routeRunId: null, threadId: checklist.threadId });
     }
   });
 

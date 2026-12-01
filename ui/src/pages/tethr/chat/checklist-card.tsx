@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Copy, CornerUpLeft, ExternalLink, ListChecks } from "lucide-react";
 import { formatRelative } from "@/components/tethr/primitives";
 import { refreshAfterDecision, tethrApi, tethrKeys, type TethrChecklist } from "@/api/tethr";
-import { checklistProgress, checklistQuestionText } from "@/lib/tethr-cards";
+import { checklistProgress } from "@/lib/tethr-cards";
 import { cn } from "@/lib/utils";
 import { linkHost, safeHttpsUrl } from "@/lib/tethr-links";
 import { waitingOnLine } from "@/lib/tethr-rights";
@@ -79,9 +79,9 @@ function ClosedChecklist({ checklist }: { checklist: TethrChecklist }) {
     <div className="flex min-w-0 max-w-[var(--tethr-card-max,42rem)] flex-col gap-1.5 text-[12.5px]">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex min-w-0 items-center gap-2 text-left">
         {done ? <Check className="h-3.5 w-3.5 shrink-0 tethr-text-3" /> : <ListChecks className="h-3.5 w-3.5 shrink-0 tethr-text-3" />}
-        <span className="shrink-0 font-medium">{done ? "Done" : "Put away"}</span>
+        <span className="shrink-0 font-medium">{done ? "Done" : checklist.askedAt ? `You asked ${checklist.agentTag ?? "tethr"}` : "Put away"}</span>
         <span className="min-w-0 truncate text-muted-foreground">{checklist.title}</span>
-        {checklist.doneAt ? <span className="shrink-0 font-mono text-[10.5px] tethr-text-3">{formatRelative(checklist.doneAt)}</span> : null}
+        {checklist.doneAt || checklist.askedAt ? <span className="shrink-0 font-mono text-[10.5px] tethr-text-3">{formatRelative((checklist.doneAt ?? checklist.askedAt)!)}</span> : null}
         <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 tethr-text-3 transition-transform", open && "rotate-180")} />
       </button>
       {open ? (
@@ -124,11 +124,12 @@ export function ChecklistCard({ checklist, companyId, from }: { checklist: Tethr
     onSettled: refresh,
   });
   const putAway = useMutation({ mutationFn: () => tethrApi.dismissChecklist(companyId, checklist.id), onSettled: refresh });
+  // Phase 37: asking closes the card (like a comment on an approval card); the question goes to the chat.
   const ask = useMutation({
-    mutationFn: (message: string) => tethrApi.sendChatMessage(companyId, checklist.threadId, checklistQuestionText(checklist.title, progress.next >= 0 ? progress.next : null, message)),
+    mutationFn: (message: string) => tethrApi.askAboutChecklist(companyId, checklist.id, message),
     onSuccess: () => {
       setAsking(false);
-      queryClient.invalidateQueries({ queryKey: tethrKeys.chatRuns(companyId, checklist.threadId) });
+      refresh();
     },
   });
 
@@ -212,7 +213,7 @@ export function ChecklistCard({ checklist, companyId, from }: { checklist: Tethr
         <CommentBox
           placeholder={progress.next >= 0 ? `Ask about step ${progress.next + 1}, or anything on this…` : "Ask about this checklist…"}
           label={`Ask ${who} about this checklist`}
-          note="The checklist stays here; tick steps as you go."
+          note={`Closes this checklist; your question goes to ${who}, who sends a new one if it's still needed.`}
           pending={ask.isPending}
           error={ask.isError ? (ask.error instanceof Error ? ask.error.message : "That didn't send.") : null}
           onSend={(message) => ask.mutate(message)}

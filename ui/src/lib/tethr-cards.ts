@@ -181,12 +181,6 @@ export function checklistProgress(steps: Array<{ done: boolean }>): { done: numb
   return { done, total: steps.length, next: steps.findIndex((s) => !s.done) };
 }
 
-/** The message "Ask about it" sends, so tethr knows which checklist (and step) it's about. */
-export function checklistQuestionText(title: string, step: number | null, message: string): string {
-  const about = title.length > 120 ? `${title.slice(0, 120)}…` : title;
-  return `About the checklist "${about}"${step !== null ? `, step ${step + 1}` : ""}: ${message}`;
-}
-
 /** How many things a card holds that wait on a person (approvals, questions, checklists). */
 export function waitingCount(needs: { approvals: unknown[]; questions: unknown[]; checklists?: unknown[] } | null | undefined): number {
   if (!needs) return 0;
