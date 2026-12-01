@@ -123,6 +123,20 @@ export function loadedOnLogin(companyId: string, loginId: string): Record<string
   return { ...(store.get(companyId).loaded?.[loginId] ?? {}) };
 }
 
+/**
+ * Forget what a login's turns found loaded (phase 36): when this computer's login
+ * moves to another Claude sign-in, what the old sign-in had says nothing about
+ * the new one, so the next turn there is the evidence.
+ */
+export async function forgetLoadedOnLogin(companyId: string, loginId: string): Promise<void> {
+  if (!store.get(companyId).loaded?.[loginId]) return;
+  await store.update(companyId, (s) => {
+    const loaded = { ...(s.loaded ?? {}) };
+    delete loaded[loginId];
+    return { ...s, loaded };
+  });
+}
+
 // ---- loans -------------------------------------------------------------------------------
 
 /** The agents a login's person lent this connection to. */

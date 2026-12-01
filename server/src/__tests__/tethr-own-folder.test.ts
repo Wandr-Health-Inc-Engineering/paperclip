@@ -42,7 +42,7 @@ import { assistantRunner, resetAssistantRunnerForTests, setAssistantRunnerForTes
 import { loginUsage, setUsageReaderForTests } from "../tethr/assistant/usage.ts";
 import { getSession, setSession } from "../tethr/chats.ts";
 import { claudeCheck } from "../tethr/connections.ts";
-import { lenderOf, setLoan } from "../tethr/connections/loans.ts";
+import { lenderOf, loadedOnLogin, noteLoadedOnLogin, setLoan } from "../tethr/connections/loans.ts";
 import { recentChanges } from "../tethr/facts/changes.ts";
 import { stableThreadId } from "../tethr/ids.ts";
 import { seedTethrCore } from "../tethr/seed/tethr-core.ts";
@@ -83,7 +83,7 @@ describe("what `claude mcp list` says, as names and states", () => {
       { name: "claude.ai Google Calendar", label: "Google Calendar", state: "connected", claudeAi: true },
       { name: "claude.ai Mercury", label: "Mercury", state: "connected", claudeAi: true },
       // A server added to Claude Code itself keeps its own name until connections/labels.ts names it (the "PostHog" lane).
-      { name: "posthog", label: "posthog", state: "connected", claudeAi: false },
+      { name: "posthog", label: "PostHog", state: "connected", claudeAi: false },
       { name: "asana", label: "asana", state: "needs_auth", claudeAi: false },
       { name: "local-notes", label: "local-notes", state: "failed", claudeAi: false },
     ]);
@@ -220,7 +220,7 @@ describe("tethr's own folder for this computer's login", () => {
         { name: "claude.ai Google Calendar", label: "Google Calendar", state: "needs_auth", claudeAi: true },
       ],
     });
-    expect(folder.computerConnectors!.servers!.map((s) => s.label)).toEqual(["Gmail", "Google Calendar", "Mercury", "posthog", "asana", "local-notes"]);
+    expect(folder.computerConnectors!.servers!.map((s) => s.label)).toEqual(["Gmail", "Google Calendar", "Mercury", "PostHog", "asana", "local-notes"]);
     expect(fs.readFileSync(process.env.TETHR_LOGINS_FILE!, "utf8")).not.toContain("secret-in-query");
     // A CLI that isn't there says so, plainly.
     setMcpListRunnerForTests(async () => {
@@ -499,14 +499,18 @@ describePg("switching tethr onto its own sign-in, on real turns", () => {
     expect(folderOf(alecBefore.ctx!)).toBeNull();
     await savedSession(thread("alec"), "sess-2");
     await recordHold(companyId, MAC_BRAIN, { kind: "session", resetsAt: new Date(Date.now() + 3_600_000).toISOString() });
+    // What loaded on the computer's own sign-in (PostHog wasn't there).
+    await noteLoadedOnLogin(companyId, MAC_LOGIN_ID, { Gmail: "connected", PostHog: "missing" });
+    expect(Object.keys(loadedOnLogin(companyId, MAC_LOGIN_ID))).toEqual(["Gmail", "PostHog"]);
 
     // The computer's own sign-in, as Check last saw it (the feed names the account it leaves).
     setAuthStatusRunnerForTests(async (configDir) => JSON.stringify(configDir ? TEAM_ACCOUNT : OWN_ACCOUNT));
     await checkLogin(companyId, MAC_LOGIN_ID);
     const switched = await switchOn();
     expect(switched).toMatchObject({ changed: true, sessionsStartedOver: 2 });
-    // The holds were the other account's limits.
+    // The holds were the other account's limits, and what loaded there says nothing about this one.
     expect(activeHolds(companyId)).toEqual([]);
+    expect(loadedOnLogin(companyId, MAC_LOGIN_ID)).toEqual({});
     // Nothing else about brains changed: not "set up", the same person's, nothing lent moved.
     expect(brainsWereSetUp(companyId)).toBe(false);
     expect(getLogin(companyId, MAC_LOGIN_ID)).toMatchObject({ memberId: null, configDir: folderDir() });

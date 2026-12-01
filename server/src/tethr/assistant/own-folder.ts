@@ -223,6 +223,9 @@ export async function switchOwnFolder(db: Db, companyId: string, input: { on: bo
   const switched = (await updateOwnFolder(companyId, (known) => (known ? { ...known, on: input.on, since: now.toISOString() } : known)))!;
   const sessionsStartedOver = await chats.clearSessionsOnBrain(companyId, brainKey(MAC_BRAIN));
   await clearHolds(companyId, MAC_BRAIN);
+  // What loaded on the other sign-in says nothing about this one: the next turn is the evidence.
+  const { forgetLoadedOnLogin } = await import("../connections/loans.js");
+  await forgetLoadedOnLogin(companyId, MAC_LOGIN_ID).catch(logFailure("forgetting what loaded on this computer's login", { companyId }));
   // Back on the computer's own sign-in: see whether it is still signed in.
   if (!input.on) await checkLogin(companyId, MAC_LOGIN_ID, now).catch(logFailure("checking this computer's own Claude sign-in", { companyId }));
   const { recordChangeSafely } = await import("../facts/changes.js");
