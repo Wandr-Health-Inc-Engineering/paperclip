@@ -2763,6 +2763,52 @@ M2, M5, M7, M8, M9 and several lows (DECISIONS "Security audit fixes, 2026-11-18
   `backup.ts recentDatabaseBackup`. **The terminal client** cleans every answer (`cleanAnswer`).
 - Still open: symlinks followed outside a folder, alias fields on approval cards, the keyword medical gate.
 
+## PostHog stops asking, and tethr gets its own Claude sign-in (phase 36, 2026-12-01)
+
+Mark: "I keep getting prompts to connect posthog... over and over again", and "start the transition to allow
+for my team account to be the main LLM engine instead of my personal... make sure it doesnt affect my work".
+Plan and findings: `tasks/phase-36.md`; DECISIONS 36P.1 to 36.1. No migration, no core file.
+- **Why PostHog kept asking:** claude.ai had no PostHog on this Mac's login; the PostHog that worked was the server
+  added to Claude Code itself (`posthog`, `https://mcp.posthog.com/mcp`), which tethr denied to every turn; tethr
+  counted PostHog as connected whenever its mode wasn't Off; with three people on the team the loan rules refused
+  sub-agents work their lead handed them; and every cause made the same per-agent "connect it" card.
+- **The Claude Code `posthog` server is the PostHog connection** (`CLAUDE_CODE_CONNECTOR_SERVERS` in
+  `packages/shared/src/tethr-activity.ts`, the only list of Claude Code servers tethr trusts; mapped in
+  `connections/labels.ts`: `labelOfServer`, `serversOfLabel`, `loginServersOfLabel`, `isLoginConnectorServer`,
+  `labelOfStartupServer`). Class, PostHog's `exec` rules, taint, discovery, the feed and the map treat
+  `mcp__posthog__*` like the claude.ai connector; Off and an agent without PostHog deny both servers.
+- **What loaded, from the CLI's startup line** (`events.ts connectorsAtStartup`: the init event's `mcp_servers`):
+  noted for the running turn (`connections/loaded.ts`) and recorded per login at turn end in
+  `tethr-connection-owners.json` `loaded` (connected / needs_auth / failed / missing; names and states only;
+  `loadedOnLogin`). The Connections section of CLAUDE.md says when a connector didn't load at the last turn.
+- **need_connection says the real cause** (`team.ts NeedCause`, `team-needs.ts`): didn't load on the turn's login →
+  ONE card per connection and login, other agents join it quietly, and it closes by itself (releasing held work)
+  when a later turn there finds it loaded; loaded but blocked (`ConnectionBlock`: not lent, lent for another
+  person, asked by someone else) → a card that says whose it is and who can lend it on Integrations; not one of the
+  agent's tools → the access card. "Carry on without it" on a shared card settles only the agents the answerer may
+  change. **A lead's sub-task is asked by whoever asked the lead** (`askerOfAgentTurn`).
+- **tethr's own sign-in** (`assistant/own-folder.ts`, `mcp-list.ts`, `routes/tethr-own-folder.ts`, UI
+  `settings/OwnFolderSection.tsx`, `lib/tethr-own-folder.ts`): "This computer's login" can get a Claude folder of its
+  own, `<logins>/claude-tethr` (mode 700, skills linked), signed in separately (a separate `CLAUDE_CONFIG_DIR` keeps
+  its own keychain entry, so `~/.claude` is untouched). Steps on Integrations → Logins and usage: make it, the
+  sign-in command (pick the Team organization in the browser), Check (org and plan), Check connectors (`claude mcp
+  list` for both folders side by side, no model call, in the background), Switch / Switch back. **Switched on, this
+  computer's login IS the folder** (`macLogin.configDir`), so turns, usage readings, checks, the health check and
+  the classic engine's Claude Code backend all use it, and agents, loans, teammates' chats, schedules and Sage move
+  together; owner, loans and "set up" are untouched. A switch starts that login's saved sessions over (recap), clears
+  its holds, forgets what loaded there, and writes one change-feed row and activity entry (organization and plan,
+  never an email). Routes need the `integrations` right or this login's person; agents 403.
+- **Keep true:** only listed Claude Code servers count as connections; startup states are names only; a not-loaded
+  need is met only by a later turn's "connected" on that login or a person; a blocked need stays confirmFirst; while
+  the own folder is on, nothing tethr runs on this computer's login uses the default folder (a new place that starts
+  `claude` for a login takes that login's `configDir`); a switch never changes the owner, loans or "set up".
+- Mark's steps: MANUAL-STEPS **C6s** (the Team sign-in) and **C6t** (clear the old PostHog cards, lend PostHog to
+  @error-reports).
+- **Not verified:** no real sign-in of the folder, no `claude mcp list` against a signed-in folder, no real turn in
+  it; the startup line's shape is from a real run log (May) and the CLI binary's strings, not a live tethr turn.
+- Tests: `tethr-connection-truth.test.ts` (15), `tethr-own-folder.test.ts` (15); UI `lib/tethr-cards.test.ts` (+3),
+  `lib/tethr-own-folder.test.ts` (5), `settings/OwnFolderSection.test.tsx` (7).
+
 ## Six UI notes: cards that fold, agents that say when they run, level-ups, a lighter sidebar (2026-11-10)
 
 Mark's notes after using the chat with his first agents. Verified on a throwaway (tethr-verify) in Night,
@@ -3778,6 +3824,9 @@ checks. Nothing is pushed.
 **Phase 35 (2026-11-17)**, built and merged into `mark-sandbox`: full ads control, Slack worth reading
 with real files, agents open their chat, links and the desktop browser panel (its own section above).
 Mark's steps: MANUAL-STEPS C6p to C6r.
+
+**Phase 36 (2026-12-01)**, built and merged into `mark-sandbox`: PostHog stops asking (connections tell the
+truth) and tethr's own Claude sign-in for the Team account (its own section above). Mark's steps: C6s, C6t.
 
 Full run instructions: `docs/tethr-buildout/RUN-ALL-PROMPT.md`. Remaining human actions
 (the deliverable Mark cares about most): `docs/tethr-buildout/MANUAL-STEPS.md`.

@@ -535,6 +535,39 @@ open it again to get it. Then:
 3. The "Tethr is online / offline" posts in #tethr are off now. Tethr menu → "Post to Slack When tethr
    Starts and Stops" brings them back.
 
+### C6s · Give tethr its own Claude sign-in: the Team account (phase 36) — ~10 min, yours alone
+
+Today every tethr turn (your chats, Alec's and Frank's Slack asks, every agent, Sage, schedules) runs on the
+same Claude login as your own Claude Code work: org Wandr, Max plan. This moves tethr to the Team account
+without touching your own sign-in. A separate folder keeps its own sign-in in its own keychain entry, so
+`claude` in your own Terminal stays on your account.
+
+1. Integrations → Logins and usage → This computer's login → **Give tethr its own sign-in** → Make tethr's folder.
+2. Copy the command (`CLAUDE_CONFIG_DIR="…/logins/claude-tethr" claude auth login`) and run it in Terminal. In
+   the browser, **pick the Team organization**.
+3. Press **Check**. It should name the Team organization and the team plan. If it shows Max, sign in again
+   and pick the other organization.
+4. Connectors belong to the organization: while signed in to claude.ai in the **Team** organization, connect
+   what the agents use (Gmail, Google Drive, Calendar, Sheets, Stripe, Slack, Mercury, PostHog…). For PostHog
+   added to Claude Code itself, run in Terminal:
+   `CLAUDE_CONFIG_DIR="…/logins/claude-tethr" claude mcp add --transport http --scope user posthog https://mcp.posthog.com/mcp`
+   and then sign PostHog in once (`CLAUDE_CONFIG_DIR="…/logins/claude-tethr" claude`, then `/mcp`).
+5. Press **Check connectors**. The two lists sit side by side; fix whatever shows as "Not on … yet".
+6. Press **Switch tethr to its own sign-in**. Saved conversations start over (each gets a short recap); your
+   loans, agents and teammates move with it. Check: a chat reply works, the row says "tethr signs in
+   separately (… team plan)", and `claude auth status` in your own Terminal still shows your own account.
+7. To undo: **Switch back to your own sign-in**. tethr's folder stays signed in for later.
+
+### C6t · Clear the PostHog cards, and lend PostHog where it's needed (phase 36) — ~2 min
+
+tethr now uses the PostHog you connected in Claude Code (the `posthog` server), which it used to block.
+
+1. Answer the open PostHog cards from Nov 30 with **I've connected it** (once each). From now on a new card
+   comes once per connection, says the real reason, and closes by itself when PostHog loads again.
+2. @error-reports has PostHog in its tools but nobody lent it yours: Integrations → whose connections →
+   Yours → PostHog → **Lend to** @error-reports (or make it answer to you), if it should use your PostHog.
+3. If you switch tethr to the Team sign-in (C6s), PostHog has to be connected there too (step 4 of C6s).
+
 ### C7 · Deferred (no action needed now)
 
 - **Ads pair (Tailwind/Ledger):** excluded until Google Ads MCP auth + Chrome-action layer works

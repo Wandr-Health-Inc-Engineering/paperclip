@@ -1054,6 +1054,34 @@ in; a single-user install behaves as before. Tests: `tethr-security-people.test.
 - **35.1 In Slack, a tethr page link goes to tethr's public address, or is just its words without one;** a
   `files/…` link is its words (the file is attached or in tethr). A web link still shows its address.
 
+## Phase 36 decisions (2026-12-01)
+
+- **36P.1 The Claude Code `posthog` server is trusted by exact name as PostHog** (`CLAUDE_CODE_CONNECTOR_SERVERS`).
+  No other server in a login's folder is. The blanket `mcp__posthog` deny from phase 18.2 is gone; Off denies both
+  of PostHog's servers.
+- **36P.2 "Missing" is asserted only for labels the turn could use** (not Off; an agent's own tools), so deny rules
+  can't fake it.
+- **36P.3 A connector that didn't load is met by evidence:** a later turn's startup line on that login closes its card
+  and releases the waiting work. Needs raised without evidence, and blocked ones, still need a person's word. Cards
+  made before this aren't auto-closed.
+- **36P.4 One open card per connection and login.** "I've connected it" settles every agent waiting on it (a fact
+  about the login); "carry on without it" only the agents the answerer may change.
+- **36P.5 A lead's sub-task is asked by whoever asked the lead** (`askerOfAgentTurn`, the gate's own rule), so a
+  sub-agent's work for its lead counts as that person's ask; edited, reassigned and Issues-page tasks still get
+  nothing.
+- **36L.1 tethr's own sign-in is "This computer's login" with a folder, not an added login.** An added login named
+  as Mark's would take over his chats, fall back to his personal login when out, strand loans on `mac` and mark
+  brains "set up". Keeping it `mac` moves everything that ran there, and nothing else.
+- **36L.2 While on, `macLogin.configDir` is the folder**, so every existing path follows it; the two places that
+  used `configDir === null` to mean this computer's login now test the id.
+- **36L.3 A switch starts saved sessions on that login over**, and a session made after it records `inOwnFolder`, so
+  it is never resumed in the wrong folder. A turn that crossed a switch neither holds nor signs out the new account.
+- **36L.4 `TETHR_ASSISTANT_BILLING=api` doesn't apply in the own folder**; the classic engine's Claude Code backend
+  uses the folder too.
+- **36L.5 The default folder is read only when a person presses Check connectors or Switch back** (no model call);
+  background work never reads it while the own folder is on.
+- **36.1 A switch forgets what loaded on the old sign-in** (`forgetLoadedOnLogin`): the next turn is the evidence.
+
 ## Security audit fixes, 2026-11-18 (the 2026-11-11 report's open items)
 
 Mediums M2, M5, M7, M8, M9 and several lows of `tasks/security-audit-2026-11-11.md`. Tests:
