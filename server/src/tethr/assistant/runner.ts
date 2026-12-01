@@ -658,8 +658,9 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
     }
     // A session made with another model, or on another brain (its transcript is in
     // that login's folder), isn't resumed either: the turn starts fresh, with the
-    // recap. A change of effort never resets a session.
-    if (session && (!sessionFitsChoice(companyId, session, choice) || !sessionOnBrain(session, picked.brain))) {
+    // recap. A change of effort never resets a session. Nor does this computer's
+    // login resume one made in its other Claude folder (phase 36).
+    if (session && (!sessionFitsChoice(companyId, session, choice) || !sessionOnBrain(session, picked.brain, picked.ownFolder))) {
       await chats.clearSession(companyId, threadId);
       session = null;
       rotated = true;
@@ -963,6 +964,7 @@ export function assistantRunner(db: Db, deps: { execute?: ExecuteFn } = {}) {
           instructions,
           model: choice.model,
           brain: brainKey(picked.brain),
+          ...(picked.ownFolder ? { inOwnFolder: true } : {}),
         });
       }
     }

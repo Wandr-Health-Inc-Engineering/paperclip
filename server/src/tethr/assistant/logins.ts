@@ -6,7 +6,9 @@ import path from "node:path";
 import { TETHR_MODEL_JOBS, type TethrModelJob } from "@paperclipai/shared";
 import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
 import { companyStore } from "../company-store.js";
+import { readStore } from "../store-file.js";
 import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "./child-env.js";
+import type { ConnectorsReading } from "./mcp-list.js";
 
 // Claude logins tethr can run on (phase 32). "This computer's login" is the CLI's own
 // sign-in on this computer and always exists. Each added login is its own
@@ -15,6 +17,14 @@ import { blankedSecrets, CLAUDE_OAUTH_TOKEN } from "./child-env.js";
 // never opens a credentials file. The store also keeps which brain each kind
 // of work runs on, the company key's limits, and the holds (a brain that ran
 // out, until when).
+//
+// Phase 36: "This computer's login" can have a folder of its own, for tethr only
+// (OwnFolder): signed in to another organization (a Team account, say), while
+// the person's own Claude Code keeps the computer's default folder. Switched on,
+// every turn that runs on this computer's login runs in that folder: its
+// `configDir` is that folder, so the turn's environment, the sign-in check, the
+// usage reader and the sign-in command all follow it, and nothing falls back to
+// the default folder by surprise.
 
 /** A brain a turn can run on: a Claude login, or the company's own API key. */
 export type Brain = { kind: "login"; loginId: string } | { kind: "company_key" };
@@ -54,7 +64,7 @@ export interface LoginStatus {
 export interface Login {
   id: string;
   label: string;
-  /** Its Claude folder; null for this Mac's own login. */
+  /** Its Claude folder; null for this Mac's own login (tethr's own folder for it, while that is switched on: phase 36). */
   configDir: string | null;
   /** The person it belongs to (a tethr_members id), or null. This Mac's login with nobody named is the first admin's. */
   memberId: string | null;
@@ -107,10 +117,33 @@ export interface BrainSettings {
 export const DEFAULT_BRAIN_SETTINGS: BrainSettings = { onLimit: "ask", runsOn: {}, keyMonthlyLimitUsd: 300, keyForChats: false, personMonthlyCapUsd: 50 };
 export const BRAIN_SETTING_LIMITS = { keyMonthlyLimitUsd: 100_000, personMonthlyCapUsd: 10_000 } as const;
 
+/**
+ * Phase 36: a Claude folder of tethr's own for this computer's login, apart from
+ * the computer's own Claude Code sign-in. Made off; switched on only once it
+ * answers signed in. Switching back leaves it, and its sign-in, where it is.
+ */
+export interface OwnFolder {
+  dir: string;
+  /** Turns on this computer's login run in this folder (else in the CLI's default folder, as before). */
+  on: boolean;
+  /** What `claude auth status` said about this folder the last time it was checked. */
+  status: LoginStatus | null;
+  /** What `claude mcp list` said about this folder's connectors (names and states only). */
+  connectors: ConnectorsReading | null;
+  /** The same reading of the computer's own default folder, to compare the two. */
+  computerConnectors: ConnectorsReading | null;
+  createdAt: string;
+  /** When it was last switched on or off (when it was made, until then). */
+  since: string;
+}
+
+/** The folder's name under the logins folder. */
+export const OWN_FOLDER_NAME = "claude-tethr";
+
 interface LoginsState {
   logins?: SavedLogin[];
   /** What a person changed about this Mac's login (it has no folder of its own to hold it). */
-  mac?: { label?: string; memberId?: string | null; firstOwner?: string; namedAt?: string; status?: LoginStatus | null };
+  mac?: { label?: string; memberId?: string | null; firstOwner?: string; namedAt?: string; status?: LoginStatus | null; ownFolder?: OwnFolder };
   holds?: Hold[];
   settings?: Partial<BrainSettings>;
   /** The company key's month and the marks (80, 100) the admins were already told about. */
@@ -154,16 +187,53 @@ export const signOutCommand = (login: Pick<Login, "configDir">): string => inFol
 // ---- reading ----------------------------------------------------------------------
 
 function macLogin(state: LoginsState): Login {
+  // Switched onto tethr's own folder, this computer's login is that folder: its turns, its check and its sign-in.
+  const own = state.mac?.ownFolder?.on ? state.mac.ownFolder : null;
   return {
     id: MAC_LOGIN_ID,
     label: state.mac?.label || MAC_LOGIN_LABEL,
-    configDir: null,
+    configDir: own?.dir ?? null,
     memberId: state.mac?.memberId ?? null,
     ...(state.mac?.firstOwner ? { firstOwner: state.mac.firstOwner } : {}),
     ...(state.mac?.namedAt ? { namedAt: state.mac.namedAt } : {}),
-    status: state.mac?.status ?? null,
+    status: own ? (own.status ?? null) : (state.mac?.status ?? null),
     createdAt: null,
   };
+}
+
+/** This computer's login's own folder (phase 36), made or not, on or off. */
+export function getOwnFolder(companyId: string): OwnFolder | null {
+  return loginsStore.get(companyId).mac?.ownFolder ?? null;
+}
+
+/** What the last check said about the computer's own default Claude folder (this computer's login with its own folder off). */
+export function computerFolderStatus(companyId: string): LoginStatus | null {
+  return loginsStore.get(companyId).mac?.status ?? null;
+}
+
+/** Change the own folder's record. The function gets null when there is none yet. */
+export async function updateOwnFolder(companyId: string, fn: (folder: OwnFolder | null) => OwnFolder | null): Promise<OwnFolder | null> {
+  let next: OwnFolder | null = null;
+  await loginsStore.update(companyId, (s) => {
+    next = fn(s.mac?.ownFolder ?? null);
+    const { ownFolder: _old, ...mac } = s.mac ?? {};
+    return { ...s, mac: next ? { ...mac, ownFolder: next } : mac };
+  });
+  return next;
+}
+
+/**
+ * The own folder of this computer's login, when any company switched onto it
+ * (the classic engine's Claude Code backend runs for the whole server, not one
+ * company). The folder is the same on every company: one per computer.
+ */
+export function ownFolderInUse(): string | null {
+  const all = readStore<LoginsState>(loginsStore.ref);
+  for (const state of Object.values(all)) {
+    const own = state?.mac?.ownFolder;
+    if (own?.on && own.dir) return own.dir;
+  }
+  return null;
 }
 
 /** Every login: this Mac's first, then the added ones, oldest first. */
@@ -222,7 +292,7 @@ export async function addLogin(companyId: string, input: { label: unknown; membe
 }
 
 /** Link the skills installed for this computer's Claude into a login's folder. Without them the login still works. */
-async function linkSkills(configDir: string): Promise<void> {
+export async function linkSkills(configDir: string): Promise<void> {
   const source = path.join(defaultClaudeDir(), "skills");
   try {
     await fsp.access(source);
@@ -359,27 +429,45 @@ export function parseAuthStatus(stdout: string, now: Date = new Date()): LoginSt
 
 const MISSING_CLI = "Claude Code isn't installed on this computer (the claude command wasn't found).";
 
+/**
+ * Ask the CLI whether the sign-in in a Claude folder (null: the computer's default
+ * folder) is signed in. Null when nothing may be asked (under tests, unless a test
+ * stands in for the CLI).
+ */
+export async function askAuthStatus(configDir: string | null, now: Date = new Date()): Promise<LoginStatus | null> {
+  const runner = authStatusRunner ?? (process.env.VITEST ? null : runAuthStatus);
+  if (!runner) return null;
+  try {
+    return parseAuthStatus(await runner(configDir), now);
+  } catch (err) {
+    const missing = (err as NodeJS.ErrnoException)?.code === "ENOENT";
+    return { checkedAt: now.toISOString(), signedIn: false, email: null, organization: null, plan: null, error: missing ? MISSING_CLI : "tethr couldn't ask Claude whether it's signed in." };
+  }
+}
+
 /** Ask the CLI whether a login is signed in, and keep what it says. Never runs under tests unless a test stands in for the CLI. */
 export async function checkLogin(companyId: string, id: string, now: Date = new Date()): Promise<Login> {
   const login = getLogin(companyId, id);
   if (!login) throw new LoginInputError("That login isn't in tethr.");
-  const runner = authStatusRunner ?? (process.env.VITEST ? null : runAuthStatus);
-  if (!runner) return login;
-  let status: LoginStatus;
-  try {
-    status = parseAuthStatus(await runner(login.configDir), now);
-  } catch (err) {
-    const missing = (err as NodeJS.ErrnoException)?.code === "ENOENT";
-    status = { checkedAt: now.toISOString(), signedIn: false, email: null, organization: null, plan: null, error: missing ? MISSING_CLI : "tethr couldn't ask Claude whether it's signed in." };
-  }
-  await saveStatus(companyId, id, status);
+  const status = await askAuthStatus(login.configDir, now);
+  if (!status) return login;
+  await saveStatus(companyId, id, status, login.configDir);
   return { ...login, status };
 }
 
-async function saveStatus(companyId: string, id: string, status: LoginStatus): Promise<void> {
-  await loginsStore.update(companyId, (s) =>
-    id === MAC_LOGIN_ID ? { ...s, mac: { ...(s.mac ?? {}), status } } : { ...s, logins: (s.logins ?? []).map((l) => (l.id === id ? { ...l, status } : l)) },
-  );
+/**
+ * Keep what a check said, for the folder that was checked: this computer's login
+ * keeps its default folder's status and its own folder's apart (phase 36), so a
+ * check that finishes after a switch never lands on the other one.
+ */
+async function saveStatus(companyId: string, id: string, status: LoginStatus, configDir: string | null): Promise<void> {
+  await loginsStore.update(companyId, (s) => {
+    if (id !== MAC_LOGIN_ID) return { ...s, logins: (s.logins ?? []).map((l) => (l.id === id ? { ...l, status } : l)) };
+    const own = s.mac?.ownFolder;
+    if (configDir === null) return { ...s, mac: { ...(s.mac ?? {}), status } };
+    if (own && own.dir === configDir) return { ...s, mac: { ...(s.mac ?? {}), ownFolder: { ...own, status } } };
+    return s;
+  });
 }
 
 /** How old this Mac's login's status may be before the setup page asks again. */
@@ -396,7 +484,7 @@ export async function refreshMacLogin(companyId: string, now: Date = new Date())
 export async function markSignedOut(companyId: string, id: string, now: Date = new Date()): Promise<void> {
   const login = getLogin(companyId, id);
   if (!login) return;
-  await saveStatus(companyId, id, { ...(login.status ?? { email: null, organization: null, plan: null, error: null }), checkedAt: now.toISOString(), signedIn: false });
+  await saveStatus(companyId, id, { ...(login.status ?? { email: null, organization: null, plan: null, error: null }), checkedAt: now.toISOString(), signedIn: false }, login.configDir);
 }
 
 // ---- settings ------------------------------------------------------------------------

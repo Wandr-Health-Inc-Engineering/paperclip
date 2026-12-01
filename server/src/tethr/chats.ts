@@ -49,6 +49,10 @@ export interface ChatSession {
    * brainKey). A turn on another brain starts a fresh session. Missing on sessions saved
    * before this: they were made on this Mac's login. */
   brain?: string;
+  /** Phase 36: made on this computer's login while it ran in tethr's own Claude folder
+   * (assistant/logins.ts OwnFolder). Its transcript is in that folder, so a turn in the
+   * other folder starts fresh. Missing: made in the computer's default folder. */
+  inOwnFolder?: boolean;
 }
 
 interface CompanyChats {
@@ -207,6 +211,24 @@ export function clearSession(companyId: string, threadId: string): Promise<void>
     const { [threadId]: _dropped, ...rest } = c.sessions;
     data[companyId] = { ...c, sessions: rest };
     return { value: undefined, changed: true };
+  });
+}
+
+/**
+ * Phase 36: drop every saved session made on one brain ("login:mac", say), in every
+ * chat: their transcripts are in a Claude folder the brain no longer uses. Each chat's
+ * next turn starts fresh, with the recap. A session saved before brains were recorded
+ * was made on this computer's login. Returns how many were dropped.
+ */
+export function clearSessionsOnBrain(companyId: string, brain: string): Promise<number> {
+  return mutate((data) => {
+    const c = data[companyId];
+    const sessions = c?.sessions ?? {};
+    const kept = Object.fromEntries(Object.entries(sessions).filter(([, s]) => (s.brain ?? "login:mac") !== brain));
+    const dropped = Object.keys(sessions).length - Object.keys(kept).length;
+    if (!c || !dropped) return { value: 0, changed: false };
+    data[companyId] = { ...c, sessions: kept };
+    return { value: dropped, changed: true };
   });
 }
 

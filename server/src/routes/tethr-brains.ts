@@ -34,6 +34,7 @@ import { actedBy, callerOf, firstAdmin, memberById, type Caller } from "../tethr
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { refuse, requirePerson, requireRight } from "./tethr-people.js";
 import { chatGuards } from "./tethr-chat-access.js";
+import { tethrOwnFolderRoutes } from "./tethr-own-folder.js";
 
 // Phase 32: the brains tethr runs on. Claude logins (add, check, link, forget),
 // which brain each kind of work runs on, the company key's limits, usage, and
@@ -47,6 +48,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export function tethrBrainRoutes(db: Db): Router {
   const router = Router();
+  // Phase 36: tethr's own Claude sign-in for this computer's login.
+  router.use(tethrOwnFolderRoutes(db));
 
   /** Send a login problem as a 400, anything else on. */
   function badInput(res: Response, err: unknown): void {
