@@ -1253,6 +1253,16 @@ moves unless something is really happening, every pulse is explained in words. P
   `team/LiveFeed.test.tsx` (10), `team/LiveMap.test.tsx` (6), `team/live-hooks.test.tsx` (4: playback, the
   arrival rule, reduced motion, Replay), `team/view-switch.test.tsx` (3), `chat/chat-map.test.tsx` (5).
 
+## The iOS app (`ios/`, 2026-12-04)
+
+tethr's iPhone app (SwiftUI, iOS 18+, XcodeGen) is in `ios/`, with its own `ios/CLAUDE.md`, vision
+(`ios/docs/design/TETHR_VISION.md`) and phone gate (`ios/gate/`). It talks to tethr only through the REST
+surface above and adds nothing to the server. Work on it happens in the local repo `~/git/tethr-ios`
+(full history); `ios/` is a copy of that repo's files at a commit (first: `bbf1bae`), brought over when
+Mark asks for it to be pushed. The Pixlpin reference clips (other designers' work) stay in the local
+repo only; `ios/docs/design/pixlpin-reference/screens.md` keeps the notes and links. Neither pnpm nor
+vitest reaches `ios/` (both list their folders by name).
+
 ## Version number (2026-11-11)
 
 tethr's own version is **`TETHR_VERSION`** in `packages/shared/src/tethr.ts` (started at **1.02**, Mark's

@@ -1,0 +1,92 @@
+name: Tethr
+options:
+  bundleIdPrefix: com.wandr
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.02"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Tethr:
+    type: application
+    platform: iOS
+    sources:
+      - path: Tethr
+    preBuildScripts:
+      - name: Brand, motion and safety lint
+        script: |
+          "$SRCROOT/scripts/brand-lint.sh"; brand=$?; "$SRCROOT/scripts/motion-lint.sh"; motion=$?; "$SRCROOT/scripts/safety-lint.sh"; safety=$?; exit $(( brand || motion || safety ))
+        basedOnDependencyAnalysis: false
+    info:
+      path: Tethr/Info.plist
+      properties:
+        CFBundleDisplayName: tethr
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen:
+          UIColorName: LaunchGround
+        # Core Animation may run at 120 Hz on ProMotion phones.
+        CADisableMinimumFrameDurationOnPhone: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: tethr connects to your tethr server on this network.
+        NSPhotoLibraryUsageDescription: Attach a photo to a message for tethr.
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wandr.tethr.ios
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+        # The lints read the source folder.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+  TethrTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: TethrTests
+        excludes:
+          - "Snapshots/__baselines__/**"
+          - "Snapshots/__failures__/**"
+    dependencies:
+      - target: Tethr
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wandr.tethr.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Tethr.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Tethr
+        BUNDLE_LOADER: $(TEST_HOST)
+  TethrUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: TethrUITests
+    dependencies:
+      - target: Tethr
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wandr.tethr.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Tethr
+schemes:
+  Tethr:
+    build:
+      targets:
+        Tethr: all
+        TethrTests: [test]
+        TethrUITests: [test]
+    test:
+      targets:
+        - TethrTests
+        - TethrUITests

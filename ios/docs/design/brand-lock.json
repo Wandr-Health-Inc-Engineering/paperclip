@@ -1,0 +1,54 @@
+{
+  "about": "tethr's locked brand tokens for iOS. TethrTests/BrandLockTests.swift fails if Tethr/Design/Tokens.swift or the asset colours drift from this file. Change a value here only with Mark's say (docs/design/TETHR_VISION.md). Entries under 'pending' are kept exactly as the prototype had them until Mark answers the B-items in docs/design/MOTION_PLAN.md, section 4.7.",
+  "colors": {
+    "ground": { "day": "D9D6D1", "night": "0F0D0B" },
+    "card": { "day": "F4F3F0", "night": "151311" },
+    "text": { "day": "161412", "night": "EEE9E2" },
+    "text2": { "day": "4E4943", "night": "A39C92", "highDay": "3A3632", "highNight": "C4BDB2" },
+    "text3": { "day": "605B54", "night": "857E75", "highDay": "4E4943", "highNight": "A39C92" },
+    "primary": { "day": "161412", "night": "ECE6DC" },
+    "onPrimary": { "day": "F4F2EE", "night": "12100E" },
+    "rim": { "day": "161412", "night": "FFF4E6", "dayAlpha": 0.09, "nightAlpha": 0.10, "highDayAlpha": 0.3, "highNightAlpha": 0.32 },
+    "rimStrong": { "day": "161412", "night": "FFF4E6", "dayAlpha": 0.17, "nightAlpha": 0.18, "highDayAlpha": 0.45, "highNightAlpha": 0.45 },
+    "rimHi": { "day": "FFFFFF", "night": "FFF4E6", "dayAlpha": 0.85, "nightAlpha": 0.08 },
+    "frost": { "day": "FFFFFF", "night": "FFF4E6", "dayAlpha": 0.46, "nightAlpha": 0.035, "highDayAlpha": 0.7, "highNightAlpha": 0.09 },
+    "inset": { "day": "161412", "night": "000000", "dayAlpha": 0.045, "nightAlpha": 0.28 },
+    "ok": { "day": "2F6B45", "night": "8FB59A" },
+    "warn": { "day": "8A5A12", "night": "D9AE6A" },
+    "bad": { "day": "9A3B25", "night": "D98A73" },
+    "live": { "day": "2D63B5", "night": "8FB0E3" },
+    "idle": { "day": "8C867E", "night": "7A746C" }
+  },
+  "type": {
+    "title": { "style": "body", "weight": "medium" },
+    "body": { "style": "subheadline", "weight": "regular" },
+    "bodyMedium": { "style": "subheadline", "weight": "medium" },
+    "small": { "style": "footnote", "weight": "regular" },
+    "smallMedium": { "style": "footnote", "weight": "medium" },
+    "caption": { "style": "caption", "weight": "regular" },
+    "eyebrow": { "style": "caption2", "weight": "medium", "design": "monospaced" },
+    "mono": { "style": "caption", "weight": "regular", "design": "monospaced" }
+  },
+  "display": { "hero": 40, "page": 30, "sheet": 24 },
+  "figure": { "tile": 30, "metric": 38 },
+  "assets": {
+    "LaunchGround": { "day": "D9D6D1", "night": "0F0D0B" }
+  },
+  "pending": {
+    "colors": {
+      "page": { "day": "E9E7E3", "night": "0B0A09", "item": "B2" },
+      "shadow": { "day": "000000", "night": "000000", "dayAlpha": 0.10, "nightAlpha": 0.10, "item": "B14" },
+      "cardVeil": { "day": "F4F3F0", "night": "151311", "dayAlpha": 0.78, "nightAlpha": 0.78, "item": "B14" },
+      "chartFillTop": { "day": "161412", "night": "EEE9E2", "dayAlpha": 0.12, "nightAlpha": 0.12, "item": "B14" },
+      "chartFillBottom": { "day": "161412", "night": "EEE9E2", "dayAlpha": 0, "nightAlpha": 0, "item": "B14" }
+    },
+    "type": {
+      "heading": { "style": "title3", "weight": "medium", "item": "B12" }
+    },
+    "displayTracking": { "hero": -1, "page": -0.6, "sheet": 0, "item": "B7" },
+    "glyphSizes": { "sizes": [9, 10, 11, 12, 15, 16, 20], "item": "B11" },
+    "assets": {
+      "AccentColor": { "day": "0B0A09", "night": "E9E7E3", "item": "B1" }
+    }
+  }
+}
